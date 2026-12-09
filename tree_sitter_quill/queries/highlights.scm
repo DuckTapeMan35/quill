@@ -1,0 +1,61 @@
+(identifier) @variable
+
+((identifier) @type
+  (#match? @type "^[A-Z]"))
+
+; Effects. Everything in an effect position is a type-like name; the effects
+; the compiler defines itself stand out from user types.
+(effect name: (identifier) @type)
+
+((effect name: (identifier) @type.builtin)
+  (#any-of? @type.builtin "i8" "i16" "i32" "i64" "u8" "u16" "u32" "u64" "f32" "f64" "bool" "void"))
+
+((effect name: (identifier) @attribute)
+  (#any-of? @attribute
+    "own" "ref" "refmut" "keeps" "frees" "fails" "io" "from" "nullable" "fresh"
+    "cannot_be_rolled_back" "has"))
+
+(mutable) @keyword.modifier
+
+(struct_declaration name: (identifier) @type)
+(function_declaration name: (identifier) @function)
+(parameter name: (identifier) @variable.parameter)
+(field_declaration name: (identifier) @property)
+(field_initializer name: (identifier) @property)
+(field_expression field: (identifier) @property)
+
+(call_expression function: (identifier) @function.call)
+(call_expression
+  function: (field_expression field: (identifier) @function.method.call))
+
+(self) @variable.builtin
+(fail_statement error: (identifier) @constant)
+
+"fn" @keyword.function
+"struct" @keyword.type
+["const" "pub"] @keyword.modifier
+["if" "else"] @keyword.conditional
+"while" @keyword.repeat
+"return" @keyword.return
+["try" "catch" "fail"] @keyword.exception
+
+(integer) @number
+(float) @number.float
+(string) @string
+(boolean) @boolean
+(null) @constant.builtin
+(comment) @comment @spell
+
+["=" "+=" "-=" "*=" "/=" "==" "!=" "<" ">" "<=" ">=" "+" "-" "*" "/" "%" "&&" "||" "&" "->"]
+  @operator
+
+(unary_expression operator: "!" @operator)
+
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
+(effect_arguments ["<" ">"] @punctuation.bracket)
+["," ";" ":" "."] @punctuation.delimiter
+
+; `!`, `?` and `&` in effect positions are effects, not operators.
+(fails_marker) @attribute
+(nullable_marker) @attribute
+(effect "&" @attribute)

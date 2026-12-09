@@ -1,0 +1,51 @@
+const Bar = struct {
+    x: i64 = 0,
+    y: f64,
+
+    pub fn init() -> !own<Bar> {
+        Bar bar = try alloc(.{ .x = 1, .y = 2.5 });
+        return bar;
+    }
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {
+        free(self);
+    }
+
+    fn get_x(self: &Bar) -> i64 {
+        return self.x;
+    }
+};
+
+fn first(list: &List) -> &Item from<list> {
+    return list.head;
+}
+
+fn flush(b: [own<Bar>, keeps]) -> [fails, io]: void {
+    if (b.x > 10 && !b.dirty) {
+        fail TooBig;
+    } else if (b.x == 0) {
+        return;
+    }
+    b.x += 1;
+}
+
+fn caller() -> !void {
+    Bar bar = try Bar.init();
+    [own<Bar>, fresh] other = try Bar.init();
+    &Bar r = &bar;
+    &mut Bar m = &mut other;
+    i64 total = r.get_x() * 2 + (3 - 1);
+
+    flush(bar) catch {
+        bar.deinit();
+        return;
+    };
+
+    while (total < 100) {
+        total = total + 1;
+    }
+
+    ?own<Item> maybe = null;
+    bar.deinit();
+    other.deinit();
+}

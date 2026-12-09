@@ -1,0 +1,239 @@
+/**
+ * @file Quill grammar for tree-sitter
+ * @license GPL-3.0-or-later
+ */
+
+/// <reference types="tree-sitter-cli/dsl" />
+// @ts-check
+
+const PREC = {
+  or: 1,
+  and: 2,
+  compare: 3,
+  add: 4,
+  multiply: 5,
+  unary: 6,
+  call: 7,
+};
+
+const commaSep = (rule) => optional(seq(rule, repeat(seq(',', rule)), optional(',')));
+
+module.exports = grammar({
+  name: 'quill',
+
+  extras: ($) => [/\s/, $.comment],
+
+  word: ($) => $.identifier,
+
+  // `Bar bar = ...` and `own<Bar> bar = ...` start like expressions; the parser
+  // keeps both readings until the token after the name settles it.
+  conflicts: ($) => [
+    [$.effect, $._expression],
+  ],
+
+  rules: {
+    source_file: ($) => repeat($._item),
+
+    _item: ($) => choice($.function_declaration, $.struct_declaration),
+
+    comment: (_) => token(seq('//', /.*/)),
+
+    // const Bar = struct { x: i64 = 0, fn init() -> Bar { ... } };
+    struct_declaration: ($) => seq(
+      optional('pub'),
+      'const',
+      field('name', $.identifier),
+      '=',
+      'struct',
+      '{',
+      repeat(choice($.field_declaration, $.function_declaration)),
+      '}',
+      ';',
+    ),
+
+    field_declaration: ($) => seq(
+      field('name', $.identifier),
+      ':',
+      field('effects', $._effects),
+      optional(seq('=', field('default', $._expression))),
+      ',',
+    ),
+
+    function_declaration: ($) => seq(
+      optional('pub'),
+      'fn',
+      field('name', $.identifier),
+      field('parameters', $.parameters),
+      field('return', $.return_spec),
+      field('body', $.block),
+    ),
+
+    parameters: ($) => seq('(', commaSep($.parameter), ')'),
+
+    parameter: ($) => seq(
+      field('name', choice($.identifier, $.self)),
+      ':',
+      field('effects', $._effects),
+    ),
+
+    // -> void    -> !void    -> ?own<Item>    -> [fails, io]: [own<Foo>, fresh]    -> &Item from<list>
+    return_spec: ($) => seq(
+      '->',
+      optional(seq(field('call_effects', $.effect_list), ':')),
+      optional(field('fails', $.fails_marker)),
+      field('value', $._effects),
+    ),
+
+    fails_marker: (_) => '!',
+    nullable_marker: (_) => '?',
+
+    // `?` marks a value that may be null, wherever the value's effects are written.
+    _effects: ($) => seq(
+      optional(field('nullable', $.nullable_marker)),
+      choice($.effect_list, repeat1($.effect)),
+    ),
+
+    effect_list: ($) => seq('[', commaSep($.effect), ']'),
+
+    effect: ($) => choice(
+      seq(field('name', $.identifier), optional($.effect_arguments)),
+      seq('&', optional($.mutable), field('target', $.effect)),
+    ),
+
+    effect_arguments: ($) => seq('<', commaSep($.effect), '>'),
+
+    mutable: (_) => 'mut',
+
+    block: ($) => seq('{', repeat($._statement), '}'),
+
+    _statement: ($) => choice(
+      $.declaration,
+      $.assignment,
+      $.expression_statement,
+      $.if_statement,
+      $.while_statement,
+      $.return_statement,
+      $.fail_statement,
+      $.block,
+    ),
+
+    // Bar bar = Bar.init();
+    declaration: ($) => prec.dynamic(1, seq(
+      optional(field('nullable', $.nullable_marker)),
+      field('effects', choice($.effect_list, $.effect)),
+      field('name', $.identifier),
+      '=',
+      field('value', $._expression),
+      ';',
+    )),
+
+    assignment: ($) => seq(
+      field('target', $._expression),
+      field('operator', choice('=', '+=', '-=', '*=', '/=')),
+      field('value', $._expression),
+      ';',
+    ),
+
+    expression_statement: ($) => seq($._expression, ';'),
+
+    if_statement: ($) => prec.right(seq(
+      'if',
+      '(',
+      field('condition', $._expression),
+      ')',
+      field('consequence', $.block),
+      optional(seq('else', field('alternative', choice($.block, $.if_statement)))),
+    )),
+
+    while_statement: ($) => seq(
+      'while',
+      '(',
+      field('condition', $._expression),
+      ')',
+      field('body', $.block),
+    ),
+
+    return_statement: ($) => seq('return', optional($._expression), ';'),
+
+    fail_statement: ($) => seq('fail', field('error', $.identifier), ';'),
+
+    _expression: ($) => choice(
+      $.identifier,
+      $.self,
+      $.integer,
+      $.float,
+      $.string,
+      $.boolean,
+      $.null,
+      $.field_expression,
+      $.call_expression,
+      $.borrow_expression,
+      $.unary_expression,
+      $.binary_expression,
+      $.try_expression,
+      $.catch_expression,
+      $.struct_literal,
+      $.parenthesized_expression,
+    ),
+
+    field_expression: ($) => prec(PREC.call, seq(
+      field('value', $._expression),
+      '.',
+      field('field', $.identifier),
+    )),
+
+    call_expression: ($) => prec(PREC.call, seq(
+      field('function', $._expression),
+      field('arguments', $.arguments),
+    )),
+
+    arguments: ($) => seq('(', commaSep($._expression), ')'),
+
+    // &x    &mut x
+    borrow_expression: ($) => prec(PREC.unary, seq('&', optional($.mutable), field('value', $._expression))),
+
+    unary_expression: ($) => prec(PREC.unary, seq(
+      field('operator', choice('-', '!')),
+      field('value', $._expression),
+    )),
+
+    binary_expression: ($) => {
+      const table = [
+        [PREC.or, '||'],
+        [PREC.and, '&&'],
+        [PREC.compare, choice('==', '!=', '<', '>', '<=', '>=')],
+        [PREC.add, choice('+', '-')],
+        [PREC.multiply, choice('*', '/', '%')],
+      ];
+      return choice(...table.map(([p, op]) => prec.left(p, seq(
+        field('left', $._expression),
+        field('operator', op),
+        field('right', $._expression),
+      ))));
+    },
+
+    try_expression: ($) => prec(PREC.unary, seq('try', field('value', $._expression))),
+
+    // flush(bar) catch { ... }
+    catch_expression: ($) => prec.left(seq(
+      field('value', $._expression),
+      'catch',
+      field('handler', $.block),
+    )),
+
+    // .{ .x = 1, .y = 2 }
+    struct_literal: ($) => seq('.', '{', commaSep($.field_initializer), '}'),
+
+    field_initializer: ($) => seq('.', field('name', $.identifier), '=', field('value', $._expression)),
+
+    parenthesized_expression: ($) => seq('(', $._expression, ')'),
+
+    self: (_) => 'self',
+    boolean: (_) => choice('true', 'false'),
+    null: (_) => 'null',
+    integer: (_) => /\d[\d_]*/,
+    float: (_) => /\d[\d_]*\.\d[\d_]*/,
+    string: (_) => seq('"', repeat(choice(/[^"\\\n]+/, /\\./)), '"'),
+    identifier: (_) => /[a-zA-Z_][a-zA-Z0-9_]*/,
+  },
+});

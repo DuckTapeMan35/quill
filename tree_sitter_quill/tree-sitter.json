@@ -1,0 +1,43 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "quill",
+      "camelcase": "Quill",
+      "title": "quill",
+      "scope": "source.quill",
+      "file-types": [
+        "qu"
+      ],
+      "injection-regex": "^quill$",
+      "class-name": "TreeSitterQuill",
+      "highlights": "queries/highlights.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "GPL-3.0-or-later",
+    "description": "quill grammar for tree-sitter",
+    "authors": [
+      {
+        "name": "duck",
+        "email": "luis.tomas.nogueira@gmail.com",
+        "url": ""
+      }
+    ],
+    "links": {
+      "repository": "https://github.com/DuckTapeMan35/quill",
+      "funding": ""
+    }
+  },
+  "bindings": {
+    "c": true,
+    "go": false,
+    "java": false,
+    "node": false,
+    "python": false,
+    "rust": false,
+    "swift": false,
+    "zig": false
+  }
+}

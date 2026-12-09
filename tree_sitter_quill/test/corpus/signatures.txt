@@ -1,0 +1,59 @@
+============================
+Owned parameter with effects
+============================
+
+fn free_bar(bar: [own<Bar>, frees]) -> void {}
+
+---
+
+(source_file)
+
+===============
+Fallible return
+===============
+
+fn flush(b: [own<Bar>, keeps]) -> !void {}
+
+---
+
+(source_file)
+
+===============
+Nullable return
+===============
+
+fn find(list: &List) -> ?own<Item> {}
+
+---
+
+(source_file)
+
+==============================
+Call effects and value effects
+==============================
+
+fn load(path: i64) -> [fails, io]: [own<Foo>, fresh] {}
+
+---
+
+(source_file)
+
+============================
+Returned reference with from
+============================
+
+fn first(list: &List) -> &Item from<list> {}
+
+---
+
+(source_file)
+
+===========================
+Mutable reference parameter
+===========================
+
+fn touch(b: &mut Bar) -> void {}
+
+---
+
+(source_file)

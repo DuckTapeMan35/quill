@@ -1,0 +1,171 @@
+* Quill
+  A compiled language with an explicit, compile-time effect system. Every function is a failure-atomic
+  transaction: if it returns an error, the caller sees its state exactly as it was before the call.
+
+  Status: proof of concept. The checker is written in Lean 4; code generation (likely to Zig) comes later.
+
+* Core ideas
+  - *Everything is an effect.* Types are effects too: `own<Foo>` says "this value is an owned pointer to a
+    Foo", `i64` says "this value has the i64 layout". Ownership (`keeps`, `frees`), fallibility (`fails`)
+    and I/O are effects of the same kind.
+  - *Effects are checked by systems*, entity-component-system style. Each system claims the effect names it
+    understands and checks them on its own.
+  - *Every body is checked against its own signature.* If `x: [own<Bar>, frees]` and the body doesn't
+    free `x` on every path, that function doesn't compile.
+  - *Calls only read the callee's signature.* Checking a call to `free_bar` uses `free_bar`'s declared
+    effects, never its body. The body's own check already guarantees the two match, and an error in it
+    belongs to `free_bar`, not to its callers.
+  - *So checking is parallel in two ways.* Systems that don't depend on each other can run at the same
+    time, and every function can be checked at the same time, since no check needs another function's body.
+  - *An effect nobody claims is an error.* This catches typos and is where user-defined systems will plug in.
+  - *Failure atomicity.* A function that fails has no effect on its caller's state. Effects in signatures
+    describe the success path only.
+
+  How the systems depend on each other (user systems can read built-in facts but never change them):
+
+  @code d2
+  direction: down
+
+  syntax: Syntax tree
+  types: Type system
+  borrows: Borrows
+  heap: Heap states
+  tx: Transaction planner
+  user: User systems {style.stroke-dash: 3}
+
+  syntax -> types
+  types -> borrows
+  types -> heap
+  borrows -> heap: "live loans block destroy"
+  heap -> tx
+  borrows -> tx
+  types -> user
+  borrows -> user: read-only
+  heap -> user: read-only
+  @end
+
+* Signature syntax
+  Effects sit on the thing they describe: a parameter, the returned value, or the call itself.
+
+  @code quill
+  fn free_bar(bar: [own<Bar>, frees]) -> void
+  fn flush(b: [own<Bar>, keeps]) -> !void
+  fn find(list: [own<List>, keeps]) -> ?own<Item>
+  fn load(path: i64) -> [fails, io]: [own<Foo>, fresh]
+  @end
+
+  - `x: [e1, e2]`: effects on parameter `x`
+  - `x: e`: a single effect can drop the brackets
+  - `-> [e1, e2]: T`: effects of the call, then the returned value's effects
+  - `-> !T`: shorthand for `-> [fails]: T`
+  - `-> ?T`: the returned value may be null, i.e. `T` plus `nullable`
+  - `&T` and `&mut T`: shorthand for `ref<T>` and `refmut<T>`
+
+  `!` describes the call and `?` describes the returned value, so they combine like Zig's: `-> !?own<Item>`.
+
+  Effects that relate two values name the other one, e.g. a returned reference: `-> &Item from<list>`.
+
+* Ownership
+  - Every owned value is in one of three states: *Live*, *Freed* or *Moved*.
+  - The checker tracks the *set* of states a value may be in. Where paths merge, the sets are unioned.
+    Using, destroying or passing a value requires the set to be exactly `{Live}`, so "freed on some paths"
+    is always an error.
+  - Every owned parameter declares exactly one of `keeps` (ends Live) or `frees` (ends Freed). A missing
+    one is an error, and the message suggests the right one.
+  - An owned value can't be passed twice in one call.
+  - Every owned local must be freed (or moved) on every success path, or it leaks.
+
+  @code d2
+  direction: right
+
+  live: Live
+  freed: Freed
+  moved: Moved
+  error: compile error {style.stroke-dash: 3}
+
+  live -> freed: "destroy, frees"
+  live -> moved: move
+  freed -> error: any use
+  moved -> error: any use
+  @end
+
+* Errors and rollback
+  - `f(x);` is only allowed if `f` can't fail.
+  - `try f(x);` passes the error on, so the caller must be fallible.
+  - `f(x) catch { ... }` handles it.
+  - On the error path nothing needs cleaning up: the failed function is rolled back, and so is the caller
+    if the error propagates.
+  - A `catch` handler starts from the state *before* the call, because the call was rolled back. After
+    `try_free_bar(bar)` fails, `bar` is still Live inside the handler.
+
+  @code d2
+  direction: down
+
+  before: "bar: {Live}"
+  call: "try_free_bar(bar) catch { ... }"
+  ok: "success: frees applied\nbar: {Freed}"
+  err: "error: the call was rolled back\nhandler starts with bar: {Live}"
+  merge: "merge: union of both paths"
+
+  before -> call
+  call -> ok
+  call -> err
+  ok -> merge
+  err -> merge
+  @end
+
+* Borrows
+** Built: borrows that last for one call
+   - `&x` lends `x` for reading, `&mut x` for reading and writing. Borrows are written explicitly at the
+     call site.
+   - A borrowed value must be Live. Only its owner can destroy it.
+   - Within one call, a value borrowed with `&mut` can't appear in any other argument. Any number of `&`
+     borrows of the same value are fine.
+   - A reference parameter can be passed on as it is (`len(r)`) or borrowed again (`len(&r)`), but a `&mut`
+     can't be taken from a `&`.
+   - Passing `&mut x` where `&` is expected is an error, not a silent conversion.
+
+** Next: references that outlive the call
+   - `let r = first(&list)` with `-> &Item from<list>`: the result carries a *loan* on `list`.
+   - A loan lasts until the reference's last use, not until the end of the scope.
+   - While a loan on `list` is live, `list` can't be destroyed or given away, and with a `&mut` loan it
+     can't be used at all except through the reference.
+   - Lifetimes are expressed as these relations, not as a separate kind of annotation.
+
+* Irrevocable effects (designed, not built)
+  - `io`: the function may change the outside world.
+  - `cannot_be_rolled_back`: those changes may remain even if the function fails. Required exactly when an
+    irrevocable operation can be followed by a failure. A function that only prints after its last
+    possible failure is still atomic.
+  - Reads that consume input (stdin, sockets) count as irrevocable.
+
+* Traits as effects (designed, not built)
+  A trait is an effect requiring a function to exist, and the requirement can include that function's
+  effects. A `hash` with I/O doesn't satisfy `Hashable`:
+
+  @code quill
+  effect Hashable = has<fn hash(self: [&Self, keeps]) -> u64>   // no `!`, no `io`: must be pure
+  effect Key = [Hashable, Eq]
+  @end
+
+* User-defined systems (designed, not built)
+  - The language lets users add systems, much like Zig comptime code: they declare facts (usually a finite
+    set of states), how operations change them, and requirements.
+  - A user system can only *add* errors. It can read built-in facts but never change them, so a wrong
+    system can reject correct code but can't make unsafe code compile.
+  - Systems see a small, stable set of events (call, assign, create, destroy, scope end, merge), not
+    compiler internals.
+  - The heap checker should eventually be written as one of these systems, to test that the interface is
+    expressive enough.
+
+* Error messages
+  Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Locations
+  come once there is a parser.
+
+* Open questions
+  - ( ) Traits: structural (any type with a matching function) or nominal (types declare what they
+        implement)?
+  - ( ) Code that works for any `Key`: generics, or runtime dispatch?
+  - ( ) `use` doesn't yet distinguish reads from writes, so writing through `&x` isn't caught.
+  - ( ) Should passing `&mut x` where `&` is expected stay an error, or convert silently as in Rust?
+

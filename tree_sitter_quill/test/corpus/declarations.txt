@@ -1,0 +1,72 @@
+======================
+Type-first declaration
+======================
+
+fn f() -> void {
+    Bar bar = Bar.init();
+}
+
+---
+
+(source_file)
+
+==========================
+Generic effect declaration
+==========================
+
+fn f() -> void {
+    own<Bar> bar = x;
+}
+
+---
+
+(source_file)
+
+=======================
+Effect list declaration
+=======================
+
+fn f() -> void {
+    [own<Bar>, fresh] bar = x;
+}
+
+---
+
+(source_file)
+
+=====================
+Borrowed declarations
+=====================
+
+fn f() -> void {
+    &Bar r = &bar;
+    &mut Bar m = &mut bar;
+}
+
+---
+
+(source_file)
+
+====================
+Nullable declaration
+====================
+
+fn f() -> void {
+    ?own<Item> maybe = null;
+}
+
+---
+
+(source_file)
+
+==============================
+Comparison stays an expression
+==============================
+
+fn f() -> void {
+    a < b;
+}
+
+---
+
+(source_file)

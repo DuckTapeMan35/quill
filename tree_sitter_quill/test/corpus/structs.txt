@@ -1,0 +1,28 @@
+================================
+Struct with defaults and methods
+================================
+
+const Bar = struct {
+    x: i64 = 0,
+    y: f64,
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {
+        free(self);
+    }
+};
+
+---
+
+(source_file)
+
+==============
+Struct literal
+==============
+
+fn f() -> void {
+    Bar bar = .{ .x = 1, .y = 2.5 };
+}
+
+---
+
+(source_file)

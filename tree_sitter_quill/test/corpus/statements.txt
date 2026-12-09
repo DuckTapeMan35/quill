@@ -1,0 +1,73 @@
+=================
+If, else if, else
+=================
+
+fn f() -> void {
+    if (a) {
+        return;
+    } else if (b) {
+        fail Oops;
+    } else {
+        x = 1;
+    }
+}
+
+---
+
+(source_file)
+
+=============================
+While and compound assignment
+=============================
+
+fn f() -> void {
+    while (i < 10) {
+        i += 1;
+    }
+}
+
+---
+
+(source_file)
+
+=============
+Try and catch
+=============
+
+fn f() -> !void {
+    try flush(bar);
+    flush(bar) catch {
+        bar.deinit();
+    };
+}
+
+---
+
+(source_file)
+
+===================
+Operator precedence
+===================
+
+fn f() -> void {
+    x = a + b * c - d;
+    y = a || b && !c == d;
+}
+
+---
+
+(source_file)
+
+========
+Comments
+========
+
+// top
+fn f() -> void {
+    // inside
+    x = 1; // trailing
+}
+
+---
+
+(source_file)
