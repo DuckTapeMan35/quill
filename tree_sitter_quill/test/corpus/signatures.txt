@@ -6,7 +6,24 @@ fn free_bar(bar: [own<Bar>, frees]) -> void {}
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect_list
+          (effect
+            (identifier)
+            (effect_arguments
+              (effect
+                (identifier))))
+          (effect
+            (identifier)))))
+    (return_spec
+      (effect
+        (identifier)))
+    (block)))
 
 ===============
 Fallible return
@@ -16,7 +33,25 @@ fn flush(b: [own<Bar>, keeps]) -> !void {}
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect_list
+          (effect
+            (identifier)
+            (effect_arguments
+              (effect
+                (identifier))))
+          (effect
+            (identifier)))))
+    (return_spec
+      (fails_marker)
+      (effect
+        (identifier)))
+    (block)))
 
 ===============
 Nullable return
@@ -26,7 +61,23 @@ fn find(list: &List) -> ?own<Item> {}
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect
+          (effect
+            (identifier)))))
+    (return_spec
+      (nullable_marker)
+      (effect
+        (identifier)
+        (effect_arguments
+          (effect
+            (identifier)))))
+    (block)))
 
 ==============================
 Call effects and value effects
@@ -36,7 +87,29 @@ fn load(path: i64) -> [fails, io]: [own<Foo>, fresh] {}
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect
+          (identifier))))
+    (return_spec
+      (effect_list
+        (effect
+          (identifier))
+        (effect
+          (identifier)))
+      (effect_list
+        (effect
+          (identifier)
+          (effect_arguments
+            (effect
+              (identifier))))
+        (effect
+          (identifier))))
+    (block)))
 
 ============================
 Returned reference with from
@@ -46,7 +119,25 @@ fn first(list: &List) -> &Item from<list> {}
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect
+          (effect
+            (identifier)))))
+    (return_spec
+      (effect
+        (effect
+          (identifier)))
+      (effect
+        (identifier)
+        (effect_arguments
+          (effect
+            (identifier)))))
+    (block)))
 
 ===========================
 Mutable reference parameter
@@ -56,4 +147,17 @@ fn touch(b: &mut Bar) -> void {}
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect
+          (mutable)
+          (effect
+            (identifier)))))
+    (return_spec
+      (effect
+        (identifier)))
+    (block)))

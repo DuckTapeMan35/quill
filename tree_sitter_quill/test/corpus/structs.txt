@@ -13,7 +13,40 @@ const Bar = struct {
 
 ---
 
-(source_file)
+(source_file
+  (struct_declaration
+    (identifier)
+    (field_declaration
+      (identifier)
+      (effect
+        (identifier))
+      (integer))
+    (field_declaration
+      (identifier)
+      (effect
+        (identifier)))
+    (function_declaration
+      (identifier)
+      (parameters
+        (parameter
+          (self)
+          (effect_list
+            (effect
+              (identifier)
+              (effect_arguments
+                (effect
+                  (identifier))))
+            (effect
+              (identifier)))))
+      (return_spec
+        (effect
+          (identifier)))
+      (block
+        (expression_statement
+          (call_expression
+            (identifier)
+            (arguments
+              (self))))))))
 
 ==============
 Struct literal
@@ -25,4 +58,22 @@ fn f() -> void {
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (declaration
+        (effect
+          (identifier))
+        (identifier)
+        (struct_literal
+          (field_initializer
+            (identifier)
+            (integer))
+          (field_initializer
+            (identifier)
+            (float)))))))

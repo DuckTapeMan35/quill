@@ -8,7 +8,23 @@ fn f() -> void {
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (declaration
+        (effect
+          (identifier))
+        (identifier)
+        (call_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (arguments))))))
 
 ==========================
 Generic effect declaration
@@ -20,7 +36,22 @@ fn f() -> void {
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (declaration
+        (effect
+          (identifier)
+          (effect_arguments
+            (effect
+              (identifier))))
+        (identifier)
+        (identifier)))))
 
 =======================
 Effect list declaration
@@ -32,7 +63,25 @@ fn f() -> void {
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (declaration
+        (effect_list
+          (effect
+            (identifier)
+            (effect_arguments
+              (effect
+                (identifier))))
+          (effect
+            (identifier)))
+        (identifier)
+        (identifier)))))
 
 =====================
 Borrowed declarations
@@ -45,7 +94,30 @@ fn f() -> void {
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (declaration
+        (effect
+          (effect
+            (identifier)))
+        (identifier)
+        (borrow_expression
+          (identifier)))
+      (declaration
+        (effect
+          (mutable)
+          (effect
+            (identifier)))
+        (identifier)
+        (borrow_expression
+          (mutable)
+          (identifier))))))
 
 ====================
 Nullable declaration
@@ -57,7 +129,23 @@ fn f() -> void {
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (declaration
+        (nullable_marker)
+        (effect
+          (identifier)
+          (effect_arguments
+            (effect
+              (identifier))))
+        (identifier)
+        (null)))))
 
 ==============================
 Comparison stays an expression
@@ -69,4 +157,15 @@ fn f() -> void {
 
 ---
 
-(source_file)
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (expression_statement
+        (binary_expression
+          (identifier)
+          (identifier))))))
