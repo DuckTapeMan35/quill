@@ -22,7 +22,7 @@ fn first(list: &List) -> &Item from<list> {
 
 fn flush(b: [own<Bar>, keeps]) -> [fails, io]: void {
     if (b.x > 10 && !b.dirty) {
-        fail TooBig;
+        return error.TooBig;
     } else if (b.x == 0) {
         return;
     }

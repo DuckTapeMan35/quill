@@ -6,7 +6,7 @@ fn f() -> void {
     if (a) {
         return;
     } else if (b) {
-        fail Oops;
+        return error.Oops;
     } else {
         x = 1;
     }
@@ -29,8 +29,9 @@ fn f() -> void {
         (if_statement
           (identifier)
           (block
-            (fail_statement
-              (identifier)))
+            (return_statement
+              (error_value
+                (identifier))))
           (block
             (assignment
               (identifier)

@@ -36,7 +36,7 @@ mutual
     | letCall (x : String) (f : String) (args : List Arg) (onError : OnError)  -- let x = f(args);
     | ifElse  (thenB : List Stmt) (elseB : List Stmt)
     | ret
-    | fail    (err : String)
+    | retError (err : String)                     -- return error.Err;
 
   inductive OnError where
     | cannotFail                    -- f(x);
@@ -61,7 +61,7 @@ mutual
     | .call _ args onError => args.map (·.name) ++ onError.mentions
     | .letCall x _ args onError => x :: args.map (·.name) ++ onError.mentions
     | .ifElse thenB elseB => thenB.flatMap Stmt.mentions ++ elseB.flatMap Stmt.mentions
-    | .ret | .fail _ => []
+    | .ret | .retError _ => []
 
   partial def OnError.mentions : OnError → List String
     | .handle handler => handler.flatMap Stmt.mentions

@@ -113,7 +113,6 @@ module.exports = grammar({
       $.if_statement,
       $.while_statement,
       $.return_statement,
-      $.fail_statement,
       $.block,
     ),
 
@@ -155,8 +154,6 @@ module.exports = grammar({
 
     return_statement: ($) => seq('return', optional($._expression), ';'),
 
-    fail_statement: ($) => seq('fail', field('error', $.identifier), ';'),
-
     _expression: ($) => choice(
       $.identifier,
       $.self,
@@ -165,6 +162,7 @@ module.exports = grammar({
       $.string,
       $.boolean,
       $.null,
+      $.error_value,
       $.field_expression,
       $.call_expression,
       $.borrow_expression,
@@ -220,6 +218,9 @@ module.exports = grammar({
       'catch',
       field('handler', $.block),
     )),
+
+    // return error.TooBig;
+    error_value: ($) => seq('error', '.', field('name', $.identifier)),
 
     // .{ .x = 1, .y = 2 }
     struct_literal: ($) => seq('.', '{', commaSep($.field_initializer), '}'),

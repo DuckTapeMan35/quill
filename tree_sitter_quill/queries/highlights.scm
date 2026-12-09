@@ -29,7 +29,7 @@
   function: (field_expression field: (identifier) @function.method.call))
 
 (self) @variable.builtin
-(fail_statement error: (identifier) @constant)
+(error_value name: (identifier) @constant)
 
 "fn" @keyword.function
 "struct" @keyword.type
@@ -37,7 +37,7 @@
 ["if" "else"] @keyword.conditional
 "while" @keyword.repeat
 "return" @keyword.return
-["try" "catch" "fail"] @keyword.exception
+["try" "catch" "error"] @keyword.exception
 
 (integer) @number
 (float) @number.float

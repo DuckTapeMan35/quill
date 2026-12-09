@@ -634,10 +634,6 @@
         },
         {
           "type": "SYMBOL",
-          "name": "fail_statement"
-        },
-        {
-          "type": "SYMBOL",
           "name": "block"
         }
       ]
@@ -904,27 +900,6 @@
         }
       ]
     },
-    "fail_statement": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "fail"
-        },
-        {
-          "type": "FIELD",
-          "name": "error",
-          "content": {
-            "type": "SYMBOL",
-            "name": "identifier"
-          }
-        },
-        {
-          "type": "STRING",
-          "value": ";"
-        }
-      ]
-    },
     "_expression": {
       "type": "CHOICE",
       "members": [
@@ -955,6 +930,10 @@
         {
           "type": "SYMBOL",
           "name": "null"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "error_value"
         },
         {
           "type": "SYMBOL",
@@ -1439,6 +1418,27 @@
           }
         ]
       }
+    },
+    "error_value": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "error"
+        },
+        {
+          "type": "STRING",
+          "value": "."
+        },
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        }
+      ]
     },
     "struct_literal": {
       "type": "SEQ",

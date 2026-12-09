@@ -270,7 +270,18 @@ def tests : List Test := [
     expect := some "`from<l>` must name a reference parameter",
     program := [
       { name := "bad", params := [ownParam "l" "List" "keeps"],
-        returns := [eff "ref" ["Item"], eff "from" ["l"]], body := [] } ] }
+        returns := [eff "ref" ["Item"], eff "from" ["l"]], body := [] } ] },
+
+  { name := "error return needs no cleanup",
+    expect := none,
+    program := [
+      { name := "early_exit", effects := [eff "fails"],
+        body := [.create "x" "Bar", .ifElse [.retError "Oops"] [], .destroy "x"] } ] },
+
+  { name := "error return in a function that cannot fail",
+    expect := some "`return error.Oops` in a function that cannot fail",
+    program := [
+      { name := "infallible", body := [.retError "Oops"] } ] }
 ]
 
 end Quill

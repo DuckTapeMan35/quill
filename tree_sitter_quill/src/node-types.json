@@ -28,6 +28,10 @@
           "named": true
         },
         {
+          "type": "error_value",
+          "named": true
+        },
+        {
           "type": "field_expression",
           "named": true
         },
@@ -129,6 +133,10 @@
             "named": true
           },
           {
+            "type": "error_value",
+            "named": true
+          },
+          {
             "type": "field_expression",
             "named": true
           },
@@ -196,6 +204,10 @@
           },
           {
             "type": "catch_expression",
+            "named": true
+          },
+          {
+            "type": "error_value",
             "named": true
           },
           {
@@ -272,6 +284,10 @@
           },
           {
             "type": "catch_expression",
+            "named": true
+          },
+          {
+            "type": "error_value",
             "named": true
           },
           {
@@ -403,6 +419,10 @@
             "named": true
           },
           {
+            "type": "error_value",
+            "named": true
+          },
+          {
             "type": "field_expression",
             "named": true
           },
@@ -475,10 +495,6 @@
           "named": true
         },
         {
-          "type": "fail_statement",
-          "named": true
-        },
-        {
           "type": "if_statement",
           "named": true
         },
@@ -524,6 +540,10 @@
           },
           {
             "type": "catch_expression",
+            "named": true
+          },
+          {
+            "type": "error_value",
             "named": true
           },
           {
@@ -623,6 +643,10 @@
             "named": true
           },
           {
+            "type": "error_value",
+            "named": true
+          },
+          {
             "type": "field_expression",
             "named": true
           },
@@ -706,6 +730,10 @@
           },
           {
             "type": "catch_expression",
+            "named": true
+          },
+          {
+            "type": "error_value",
             "named": true
           },
           {
@@ -816,6 +844,10 @@
           },
           {
             "type": "catch_expression",
+            "named": true
+          },
+          {
+            "type": "error_value",
             "named": true
           },
           {
@@ -937,6 +969,22 @@
     }
   },
   {
+    "type": "error_value",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "expression_statement",
     "named": true,
     "fields": {},
@@ -962,6 +1010,10 @@
         },
         {
           "type": "catch_expression",
+          "named": true
+        },
+        {
+          "type": "error_value",
           "named": true
         },
         {
@@ -1012,22 +1064,6 @@
     }
   },
   {
-    "type": "fail_statement",
-    "named": true,
-    "fields": {
-      "error": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
     "type": "fails_marker",
     "named": true,
     "fields": {}
@@ -1058,6 +1094,10 @@
           },
           {
             "type": "catch_expression",
+            "named": true
+          },
+          {
+            "type": "error_value",
             "named": true
           },
           {
@@ -1185,6 +1225,10 @@
             "named": true
           },
           {
+            "type": "error_value",
+            "named": true
+          },
+          {
             "type": "field_expression",
             "named": true
           },
@@ -1268,6 +1312,10 @@
           },
           {
             "type": "catch_expression",
+            "named": true
+          },
+          {
+            "type": "error_value",
             "named": true
           },
           {
@@ -1404,6 +1452,10 @@
           },
           {
             "type": "catch_expression",
+            "named": true
+          },
+          {
+            "type": "error_value",
             "named": true
           },
           {
@@ -1556,6 +1608,10 @@
           "named": true
         },
         {
+          "type": "error_value",
+          "named": true
+        },
+        {
           "type": "field_expression",
           "named": true
         },
@@ -1682,6 +1738,10 @@
         },
         {
           "type": "catch_expression",
+          "named": true
+        },
+        {
+          "type": "error_value",
           "named": true
         },
         {
@@ -1830,6 +1890,10 @@
             "named": true
           },
           {
+            "type": "error_value",
+            "named": true
+          },
+          {
             "type": "field_expression",
             "named": true
           },
@@ -1920,6 +1984,10 @@
             "named": true
           },
           {
+            "type": "error_value",
+            "named": true
+          },
+          {
             "type": "field_expression",
             "named": true
           },
@@ -2003,6 +2071,10 @@
           },
           {
             "type": "catch_expression",
+            "named": true
+          },
+          {
+            "type": "error_value",
             "named": true
           },
           {
@@ -2187,7 +2259,7 @@
     "named": false
   },
   {
-    "type": "fail",
+    "type": "error",
     "named": false
   },
   {

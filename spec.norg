@@ -65,6 +65,17 @@
 
   Effects that relate two values name the other one, e.g. a returned reference: `-> &Item from<list>`.
 
+* Body syntax
+  - Source files use the `.qu` extension.
+  - Local declarations are effects, then a name: `Bar bar = Bar.init();`, `[own<Bar>, fresh] b = ...;`,
+    `&Bar r = &bar;`, `?own<Item> maybe = null;`.
+  - Structs follow Zig: `const Bar = struct { x: i64 = 0, y: f64, pub fn deinit(...) -> void { ... } };`
+    with default field values and methods inside the struct. Values are built with `.{ .x = 1, .y = 2.5 }`.
+  - Construction and cleanup are ordinary methods: `Bar.init()` and `bar.deinit()`.
+  - `if` and `while` take a parenthesised condition. `try f(x);` and `f(x) catch { ... };` are expressions.
+  - *One grammar.* The tree-sitter grammar in `tree_sitter_quill/` is the only definition of the syntax.
+    The editor highlights with it, and the compiler will read its output instead of having its own parser.
+
 * Ownership
   - Every owned value is in one of three states: *Live*, *Freed* or *Moved*.
   - The checker tracks the *set* of states a value may be in. Where paths merge, the sets are unioned.
@@ -90,6 +101,8 @@
   @end
 
 * Errors and rollback
+  - A function returns an error like Zig: `return error.TooBig;`. `error` is a keyword, so an error return is
+    always recognisable as the error exit, where everything rolls back.
   - `f(x);` is only allowed if `f` can't fail.
   - `try f(x);` passes the error on, so the caller must be fallible.
   - `f(x) catch { ... }` handles it.
@@ -125,12 +138,18 @@
      can't be taken from a `&`.
    - Passing `&mut x` where `&` is expected is an error, not a silent conversion.
 
-** Next: references that outlive the call
-   - `let r = first(&list)` with `-> &Item from<list>`: the result carries a *loan* on `list`.
+** Built: references that outlive the call
+   - `let r = &x;`, `let r = &mut x;` and `let item = first(&list);` create local references.
+   - A returned reference must say what it borrows from: `-> &Item from<list>`, where `list` is a
+     reference parameter. The result then carries a *loan* on whatever the caller passed as `list`.
+   - Loans pass through chains: if `r` borrows `list` and `item = first(r)`, then `item` borrows `list`.
+   - A reference into a borrowed parameter needs no loan: the caller already guarantees it for the call.
    - A loan lasts until the reference's last use, not until the end of the scope.
-   - While a loan on `list` is live, `list` can't be destroyed or given away, and with a `&mut` loan it
-     can't be used at all except through the reference.
+   - While a loan on `x` is live, `x` can't be destroyed or given away. With a `&` loan, `x` can still be
+     read but not mutably borrowed. With a `&mut` loan, `x` can't be used at all except through the reference.
    - Lifetimes are expressed as these relations, not as a separate kind of annotation.
+   - Gap: return values aren't modelled yet, so the body of a function returning a reference isn't
+     checked against its `from<...>`.
 
 * Irrevocable effects (designed, not built)
   - `io`: the function may change the outside world.

@@ -37,7 +37,7 @@ def joinEnv (a b : Env) : Env :=
                                    loans := (old.loans ++ info.loans).eraseDups }
       | none => acc.insert r info }
 
--- `none` is a path that already ended in `return` or `fail`.
+-- `none` is a path that already ended in `return`.
 def joinPaths : Option Env → Option Env → Option Env
   | none,   b      => b
   | a,      none   => a
@@ -332,9 +332,9 @@ mutual
     | .ret =>
       checkSuccessExit env
       return none
-    | .fail err =>
+    | .retError err =>
       unless (← read).self.canFail do
-        report s!"`fail {err}` in a function that cannot fail" "mark its return with `!`, e.g. `-> !void`"
+        report s!"`return error.{err}` in a function that cannot fail" "mark its return with `!`, e.g. `-> !void`"
       return none
 end
 
