@@ -1,0 +1,5 @@
+// error: `break` outside a loop
+
+fn f() -> void {
+    break;
+}

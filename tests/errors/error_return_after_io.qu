@@ -1,0 +1,14 @@
+// error: `f` can fail after `print` has done `io`, which can't be rolled back
+
+extern fn print(b: &Bar) -> [io]: void;
+
+fn f(b: &Bar, bad: bool) -> [fails, io]: void {
+    print(b);
+    if (bad) {
+        return error.Bad;
+    }
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

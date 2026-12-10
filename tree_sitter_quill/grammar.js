@@ -16,7 +16,8 @@ const PREC = {
   call: 7,
 };
 
-const commaSep = (rule) => optional(seq(rule, repeat(seq(',', rule)), optional(',')));
+const commaSep1 = (rule) => seq(rule, repeat(seq(',', rule)), optional(','));
+const commaSep = (rule) => optional(commaSep1(rule));
 
 module.exports = grammar({
   name: 'quill',
@@ -34,7 +35,7 @@ module.exports = grammar({
   rules: {
     source_file: ($) => repeat($._item),
 
-    _item: ($) => choice($.function_declaration, $.struct_declaration),
+    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration),
 
     comment: (_) => token(seq('//', /.*/)),
 
@@ -68,6 +69,16 @@ module.exports = grammar({
       field('body', $.block),
     ),
 
+    // extern fn alloc() -> !own<Bar>;
+    extern_function: ($) => seq(
+      'extern',
+      'fn',
+      field('name', $.identifier),
+      field('parameters', $.parameters),
+      field('return', $.return_spec),
+      ';',
+    ),
+
     parameters: ($) => seq('(', commaSep($.parameter), ')'),
 
     parameter: ($) => seq(
@@ -76,15 +87,16 @@ module.exports = grammar({
       field('effects', $._effects),
     ),
 
-    // -> void    -> !void    -> ?own<Item>    -> [fails, io]: [own<Foo>, fresh]    -> &Item from<list>
+    // -> void    -> !void    -> $void    -> ?own<Item>    -> io: !void    -> [fails, io]: [own<Foo>, fresh]    -> &Item from<list>
     return_spec: ($) => seq(
       '->',
-      optional(seq(field('call_effects', $.effect_list), ':')),
-      optional(field('fails', $.fails_marker)),
+      optional(seq(field('call_effects', choice($.effect_list, $.effect)), ':')),
+      optional(field('fails', choice($.fails_marker, $.irrevocable_marker))),
       field('value', $._effects),
     ),
 
     fails_marker: (_) => '!',
+    irrevocable_marker: (_) => '$',
     nullable_marker: (_) => '?',
 
     // `?` marks a value that may be null, wherever the value's effects are written.
@@ -112,8 +124,11 @@ module.exports = grammar({
       $.expression_statement,
       $.if_statement,
       $.while_statement,
+      $.break_statement,
+      $.continue_statement,
       $.return_statement,
       $.block,
+      $.for_statement,
     ),
 
     // Bar bar = Bar.init();
@@ -152,7 +167,26 @@ module.exports = grammar({
       field('body', $.block),
     ),
 
+    // for (0..n) |i| { ... }    for (0..n, 0..) |i, j| { ... }
+    for_statement: ($) => seq(
+      'for',
+      '(',
+      commaSep1(field('iterable', choice($.range, $._expression))),
+      ')',
+      '|',
+      commaSep1(field('capture', $.identifier)),
+      '|',
+      field('body', $.block),
+    ),
+
+    // 0..n    0..
+    range: ($) => seq(field('start', $._expression), '..', optional(field('end', $._expression))),
+
     return_statement: ($) => seq('return', optional($._expression), ';'),
+
+    break_statement: (_) => seq('break', ';'),
+
+    continue_statement: (_) => seq('continue', ';'),
 
     _expression: ($) => choice(
       $.identifier,
@@ -212,11 +246,11 @@ module.exports = grammar({
 
     try_expression: ($) => prec(PREC.unary, seq('try', field('value', $._expression))),
 
-    // flush(bar) catch { ... }
+    // flush(bar) catch { ... }    load() catch empty()
     catch_expression: ($) => prec.left(seq(
       field('value', $._expression),
       'catch',
-      field('handler', $.block),
+      field('handler', choice($.block, $._expression)),
     )),
 
     // return error.TooBig;

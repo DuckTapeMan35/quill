@@ -1,0 +1,14 @@
+// error: `free` takes ownership of it; pass `bar`
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    free(&bar);
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

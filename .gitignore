@@ -1,3 +1,31 @@
-# cache and other artifacts produced by Lean's Lake build tool
-.lake/
+# zig
+.zig-cache/
+zig-out/
+zig-pkg/
+
+# build artifacts
+*.o
+*.obj
+*.a
+*.lib
+*.dll
+*.dylib
+*.exe
+*.so
+*.pdb
+
+# editor
+.vscode/
+.idea/
+
+# nix
+result
+result-*
 .direnv/
+
+# tree-sitter
+node_modules/
+tree_sitter_quill/src/parser.c
+tree_sitter_quill/src/grammar.json
+tree_sitter_quill/src/node-types.json
+tree_sitter_quill/src/tree_sitter/

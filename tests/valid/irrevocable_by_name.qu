@@ -1,0 +1,12 @@
+extern fn check(b: &Bar) -> !void;
+extern fn print(b: &Bar) -> [io]: void;
+
+// The same as `-> $void`: `irrevocable` implies `fails` and `io`
+fn report(b: &Bar) -> irrevocable: void {
+    print(b);
+    try check(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

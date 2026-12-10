@@ -1,0 +1,21 @@
+// error: `bar` may still be Live at exit, so it leaks
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn flush(b: [own<Bar>, keeps]) -> !void;
+
+fn try_free_bar(bar: [own<Bar>, frees]) -> !void {
+    try flush(bar);
+    free(bar);
+}
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    try_free_bar(bar) catch {
+        bar.x = 0;
+    };
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

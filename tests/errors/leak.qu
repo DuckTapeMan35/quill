@@ -1,0 +1,12 @@
+// error: `bar` may still be Live at exit, so it leaks
+
+extern fn alloc() -> !own<Bar>;
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    bar.x = 1;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

@@ -1,0 +1,4 @@
+fn count() -> void {
+    i64 n = 1;
+    n = n + 1;
+}

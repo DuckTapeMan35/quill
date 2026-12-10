@@ -1,3 +1,6 @@
+extern fn alloc(init: Bar) -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
 const Bar = struct {
     x: i64 = 0,
     y: f64,
@@ -16,6 +19,14 @@ const Bar = struct {
     }
 };
 
+const Item = struct {
+    value: i64 = 0,
+};
+
+const List = struct {
+    head: Item,
+};
+
 fn first(list: &List) -> &Item from<list> {
     return list.head;
 }
@@ -29,15 +40,16 @@ fn flush(b: [own<Bar>, keeps]) -> [fails, io]: void {
     b.x += 1;
 }
 
-fn caller() -> !void {
+fn caller() -> [fails, io]: void {
     Bar bar = try Bar.init();
-    [own<Bar>, fresh] other = try Bar.init();
+    own<Bar> other = try Bar.init();
     &Bar r = &bar;
     &mut Bar m = &mut other;
     i64 total = r.get_x() * 2 + (3 - 1);
 
     flush(bar) catch {
         bar.deinit();
+        other.deinit();
         return;
     };
 

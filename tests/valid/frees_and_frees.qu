@@ -1,0 +1,9 @@
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn free_bar(bar: [own<Bar>, frees]) -> void {
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

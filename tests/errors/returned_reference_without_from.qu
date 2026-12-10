@@ -1,0 +1,7 @@
+// error: `bad` returns a reference but doesn't say what it borrows from
+
+extern fn bad(b: &Bar) -> &Bar;
+
+const Bar = struct {
+    x: i64 = 0,
+};

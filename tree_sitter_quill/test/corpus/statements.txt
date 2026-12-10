@@ -173,3 +173,91 @@ fn f() -> void {
         (identifier)
         (integer))
       (comment))))
+
+================
+Catch with value
+================
+
+fn f() -> void {
+    Bar bar = load() catch empty();
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (declaration
+        (effect
+          (identifier))
+        (identifier)
+        (catch_expression
+          (call_expression
+            (identifier)
+            (arguments))
+          (call_expression
+            (identifier)
+            (arguments)))))))
+
+==================
+Break and continue
+==================
+
+fn f() -> void {
+    while (c) {
+        break;
+        continue;
+    }
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (while_statement
+        (identifier)
+        (block
+          (break_statement)
+          (continue_statement))))))
+
+==========
+Range loop
+==========
+
+fn f() -> void {
+    for (0..n, 0..) |i, j| {
+        break;
+    }
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (for_statement
+        (range
+          (integer)
+          (identifier))
+        (range
+          (integer))
+        (identifier)
+        (identifier)
+        (block
+          (break_statement))))))

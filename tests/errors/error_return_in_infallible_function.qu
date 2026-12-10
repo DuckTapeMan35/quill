@@ -1,0 +1,5 @@
+// error: `return error.Oops` in a function that cannot fail
+
+fn infallible() -> void {
+    return error.Oops;
+}

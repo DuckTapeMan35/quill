@@ -1,0 +1,11 @@
+extern fn check(b: &Bar) -> !void;
+extern fn print(b: &Bar) -> [io]: void;
+
+fn report(b: &Bar) -> [fails, io, irrevocable]: void {
+    print(b);
+    try check(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

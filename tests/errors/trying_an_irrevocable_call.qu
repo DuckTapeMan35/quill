@@ -1,0 +1,12 @@
+// error: `f` can fail after `save` has done `io`, which can't be rolled back
+
+extern fn save(b: &Bar) -> $void;
+
+// If `save` fails, it may already have changed the outside world, and so has `f`
+fn f(b: &Bar) -> [fails, io]: void {
+    try save(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

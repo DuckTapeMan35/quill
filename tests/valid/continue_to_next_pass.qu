@@ -1,0 +1,17 @@
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f(c: bool, d: bool) -> !void {
+    while (c) {
+        Bar b = try alloc();
+        if (d) {
+            free(b);
+            continue;
+        }
+        free(b);
+    }
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

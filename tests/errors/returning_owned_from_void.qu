@@ -1,0 +1,12 @@
+// error: `return bar` gives away `bar`, but `f` doesn't return an owned value
+
+extern fn alloc() -> !own<Bar>;
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    return bar;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

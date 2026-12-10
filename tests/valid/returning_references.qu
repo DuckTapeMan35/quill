@@ -1,0 +1,12 @@
+fn same(b: &Bar) -> &Bar from<b> {
+    return b;
+}
+
+fn first(list: &Bar) -> &Bar from<list> {
+    &Bar r = &list;
+    return r;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

@@ -1,0 +1,15 @@
+// error: borrowing it for `show` needs `bar` to be Live, but it may be {Freed}
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn show(b: &Bar) -> void;
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    free(bar);
+    show(&bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

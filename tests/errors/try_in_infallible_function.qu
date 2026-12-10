@@ -1,0 +1,11 @@
+// error: `try` passes the error on, but `oops` cannot fail
+
+extern fn flush(b: [own<Bar>, keeps]) -> !void;
+
+fn oops(b: [own<Bar>, keeps]) -> void {
+    try flush(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

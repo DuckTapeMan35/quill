@@ -1,0 +1,11 @@
+// error: `m` is passed to `copy_into` twice, as `m` and `&m`
+
+extern fn copy_into(to: &mut Bar, from: &Bar) -> void;
+
+fn twice_mut(m: &mut Bar) -> void {
+    copy_into(m, &m);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

@@ -1,0 +1,15 @@
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn make() -> own<Bar>;
+extern fn size(b: &Bar) -> i64;
+
+fn f() -> !void {
+    free(make());
+    Bar bar = try alloc();
+    i64 n = size(&bar) * 2 + 1;
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

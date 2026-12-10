@@ -1,0 +1,11 @@
+// error: `f` calls `print`, which does `io`, so `f` does `io` too
+
+extern fn print(b: &Bar) -> [io]: void;
+
+fn f(b: &Bar) -> void {
+    print(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

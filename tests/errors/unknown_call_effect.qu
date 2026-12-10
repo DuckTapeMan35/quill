@@ -1,0 +1,3 @@
+// error: unknown call effect `loud`
+
+fn f() -> [fails, loud]: void {}

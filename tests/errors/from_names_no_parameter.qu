@@ -1,0 +1,7 @@
+// error: `from<x>` names no parameter of `bad`
+
+extern fn bad(b: &Bar) -> &Bar from<x>;
+
+const Bar = struct {
+    x: i64 = 0,
+};

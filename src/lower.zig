@@ -1,0 +1,555 @@
+const std = @import("std");
+const ts = @import("tree-sitter");
+const syntax = @import("syntax.zig");
+
+const Allocator = std.mem.Allocator;
+const Effect = syntax.Effect;
+const Param = syntax.Param;
+const Arg = syntax.Arg;
+const Call = syntax.Call;
+const Stmt = syntax.Stmt;
+const FnDecl = syntax.FnDecl;
+const StructDecl = syntax.StructDecl;
+
+pub const Diagnostic = struct {
+    line: u32,
+    column: u32,
+    message: []const u8,
+
+    pub fn format(d: Diagnostic, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.print("{d}:{d}: {s}", .{ d.line, d.column, d.message });
+    }
+};
+
+pub const Program = struct {
+    structs: []const StructDecl,
+    fns: []const FnDecl,
+    diagnostics: []const Diagnostic,
+};
+
+// Names and effects are slices of `src`, so the tree can be destroyed afterwards
+pub fn lower(arena: Allocator, src: []const u8, root: ts.Node) Allocator.Error!Program {
+    var l: Lowerer = .{ .arena = arena, .src = src };
+    try l.collect_structs(root);
+    var fns: std.ArrayList(FnDecl) = .empty;
+    var structs: std.ArrayList(StructDecl) = .empty;
+    var i: u32 = 0;
+    while (root.namedChild(i)) |item| : (i += 1) {
+        switch (kind(item)) {
+            .extern_function => try fns.append(arena, try l.signature(item)),
+            .function_declaration => try fns.append(arena, try l.function(item, null)),
+            .struct_declaration => {
+                const owner = l.text(item.childByFieldName("name").?);
+                var fields: std.ArrayList(Param) = .empty;
+                var j: u32 = 0;
+                while (item.namedChild(j)) |member| : (j += 1) {
+                    switch (kind(member)) {
+                        .field_declaration => try fields.append(arena, .{
+                            .name = l.text(member.childByFieldName("name").?),
+                            .effects = try l.field_effects(member, "effects"),
+                        }),
+                        .function_declaration => try fns.append(arena, try l.function(member, owner)),
+                        else => {},
+                    }
+                }
+                try structs.append(arena, .{ .name = owner, .fields = fields.items });
+            },
+            else => {},
+        }
+    }
+    return .{ .structs = structs.items, .fns = fns.items, .diagnostics = l.diagnostics.items };
+}
+
+// The tree-sitter node kinds lowering tells apart; every other kind is `other`
+const Kind = enum {
+    extern_function,
+    function_declaration,
+    struct_declaration,
+    field_declaration,
+    declaration,
+    expression_statement,
+    assignment,
+    if_statement,
+    while_statement,
+    for_statement,
+    break_statement,
+    continue_statement,
+    return_statement,
+    block,
+    identifier,
+    self,
+    integer,
+    float,
+    string,
+    boolean,
+    null,
+    error_value,
+    comment,
+    field_expression,
+    field_initializer,
+    binary_expression,
+    unary_expression,
+    parenthesized_expression,
+    struct_literal,
+    borrow_expression,
+    call_expression,
+    try_expression,
+    catch_expression,
+    range,
+    effect,
+    nullable_marker,
+    irrevocable_marker,
+    mutable,
+    other,
+};
+
+fn kind(node: ts.Node) Kind {
+    return std.meta.stringToEnum(Kind, node.kind()) orelse .other;
+}
+
+const Var = struct { type: []const u8, is_ref: bool };
+
+const Receiver = struct { type: ?[]const u8, kind: Arg.Kind };
+
+const Lowerer = struct {
+    arena: Allocator,
+    src: []const u8,
+    diagnostics: std.ArrayList(Diagnostic) = .empty,
+    types: std.array_hash_map.String(void) = .empty,
+    receivers: std.array_hash_map.String(?Receiver) = .empty,
+    vars: std.array_hash_map.String(Var) = .empty,
+    locals: std.ArrayList(Param) = .empty,
+    loop_depth: u32 = 0,
+
+    fn text(l: *Lowerer, node: ts.Node) []const u8 {
+        return l.src[node.startByte()..node.endByte()];
+    }
+
+    fn report(l: *Lowerer, node: ts.Node, message: []const u8) Allocator.Error!void {
+        const p = node.startPoint();
+        try l.diagnostics.append(l.arena, .{ .line = p.row + 1, .column = p.column + 1, .message = message });
+    }
+
+    fn collect_structs(l: *Lowerer, root: ts.Node) Allocator.Error!void {
+        var i: u32 = 0;
+        while (root.namedChild(i)) |item| : (i += 1) {
+            if (kind(item) == .struct_declaration) try l.types.put(l.arena, l.text(item.childByFieldName("name").?), {});
+        }
+        i = 0;
+        while (root.namedChild(i)) |item| : (i += 1) {
+            if (kind(item) != .struct_declaration) continue;
+            const owner = l.text(item.childByFieldName("name").?);
+            var j: u32 = 0;
+            while (item.namedChild(j)) |member| : (j += 1) {
+                if (kind(member) != .function_declaration) continue;
+                const f = try l.signature(member);
+                const receiver: ?Receiver = if (f.params.len == 0) null else .{
+                    .type = if (l.type_of(f.params[0].effects)) |v| v.type else null,
+                    .kind = ref_kind_of(f.params[0].effects),
+                };
+                try l.receivers.put(l.arena, try l.qualified(owner, f.name), receiver);
+            }
+        }
+    }
+
+    fn qualified(l: *Lowerer, owner: []const u8, name: []const u8) Allocator.Error![]const u8 {
+        return std.fmt.allocPrint(l.arena, "{s}.{s}", .{ owner, name });
+    }
+
+    // Methods are named after their struct: `deinit` in `Bar` is `Bar.deinit`
+    fn function(l: *Lowerer, node: ts.Node, owner: ?[]const u8) Allocator.Error!FnDecl {
+        var f = try l.signature(node);
+        if (owner) |o| f.name = try l.qualified(o, f.name);
+        l.vars.clearRetainingCapacity();
+        l.locals = .empty;
+        for (f.params) |p| try l.declare(p.name, p.effects);
+        f.body = try l.block(node.childByFieldName("body").?);
+        f.locals = l.locals.items;
+        return f;
+    }
+
+    fn declare(l: *Lowerer, name: []const u8, effects: []const Effect) Allocator.Error!void {
+        if (l.type_of(effects)) |v| try l.vars.put(l.arena, name, v);
+    }
+
+    fn type_of(l: *Lowerer, effects: []const Effect) ?Var {
+        for (effects) |e| {
+            const is_ref = eql(e.name, "ref") or eql(e.name, "refmut");
+            if ((is_ref or eql(e.name, "own")) and e.args.len == 1) return .{ .type = e.args[0], .is_ref = is_ref };
+            if (l.types.contains(e.name)) return .{ .type = e.name, .is_ref = false };
+        }
+        return null;
+    }
+
+    fn signature(l: *Lowerer, node: ts.Node) Allocator.Error!FnDecl {
+        const ret = node.childByFieldName("return").?;
+        var effects: std.ArrayList(Effect) = .empty;
+        if (ret.childByFieldName("call_effects")) |list| try l.append_effects(&effects, list);
+        if (ret.childByFieldName("fails")) |marker| {
+            try effects.append(l.arena, .{ .name = if (kind(marker) == .irrevocable_marker) "irrevocable" else "fails" });
+        }
+        return .{
+            .name = l.text(node.childByFieldName("name").?),
+            .params = try l.params(node.childByFieldName("parameters").?),
+            .returns = try l.field_effects(ret, "value"),
+            .effects = effects.items,
+            .body = null,
+        };
+    }
+
+    fn block(l: *Lowerer, node: ts.Node) Allocator.Error![]const Stmt {
+        var out: std.ArrayList(Stmt) = .empty;
+        var i: u32 = 0;
+        while (node.namedChild(i)) |s| : (i += 1) {
+            try l.statement(&out, s);
+        }
+        return out.items;
+    }
+
+    fn statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        switch (kind(node)) {
+            .declaration => return l.declaration(out, node),
+            .expression_statement => {
+                const expr = node.namedChild(0).?;
+                if (!is_call_form(expr)) return l.reads(out, expr);
+                if (try l.call_form(out, expr)) |c| try out.append(l.arena, .{ .call = c });
+            },
+            .assignment => {
+                try l.reads(out, node.childByFieldName("value").?);
+                const target = node.childByFieldName("target").?;
+                const x = root_name(l, target) orelse return l.report(
+                    target,
+                    "only names and their fields can be assigned to for now",
+                );
+                try out.append(l.arena, .{ .write = x });
+            },
+            .if_statement => {
+                try l.reads(out, node.childByFieldName("condition").?);
+                var else_body: std.ArrayList(Stmt) = .empty;
+                if (node.childByFieldName("alternative")) |alternative| try l.statement(&else_body, alternative);
+                try out.append(l.arena, .{ .if_else = .{
+                    .then_body = try l.block(node.childByFieldName("consequence").?),
+                    .else_body = else_body.items,
+                } });
+            },
+            .while_statement => {
+                var condition: std.ArrayList(Stmt) = .empty;
+                try l.reads(&condition, node.childByFieldName("condition").?);
+                l.loop_depth += 1;
+                defer l.loop_depth -= 1;
+                try out.append(l.arena, .{ .loop = .{
+                    .condition = condition.items,
+                    .body = try l.block(node.childByFieldName("body").?),
+                } });
+            },
+            .for_statement => return l.for_statement(out, node),
+            .break_statement => {
+                if (l.loop_depth == 0) return l.report(node, "`break` outside a loop");
+                try out.append(l.arena, .loop_break);
+            },
+            .continue_statement => {
+                if (l.loop_depth == 0) return l.report(node, "`continue` outside a loop");
+                try out.append(l.arena, .loop_continue);
+            },
+            .return_statement => return l.return_statement(out, node),
+            .block => try out.appendSlice(l.arena, try l.block(node)),
+            else => {},
+        }
+    }
+
+    fn for_statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        var iterables: u32 = 0;
+        var captures: u32 = 0;
+        var bounded = false;
+        var i: u32 = 0;
+        while (node.namedChild(i)) |child| : (i += 1) {
+            const field = node.fieldNameForNamedChild(i) orelse continue;
+            if (eql(field, "capture")) captures += 1;
+            if (!eql(field, "iterable")) continue;
+            iterables += 1;
+            if (kind(child) != .range) return l.report(child, "loops over items need collection types, which don't exist yet");
+            try l.reads(out, child.childByFieldName("start").?);
+            if (child.childByFieldName("end")) |end| {
+                bounded = true;
+                try l.reads(out, end);
+            }
+        }
+        if (!bounded) return l.report(node, "a `for` loop needs at least one range with an end");
+        if (iterables != captures) {
+            return l.report(node, try std.fmt.allocPrint(
+                l.arena,
+                "`for` loops over {d} ranges but has {d} captures",
+                .{ iterables, captures },
+            ));
+        }
+        l.loop_depth += 1;
+        defer l.loop_depth -= 1;
+        try out.append(l.arena, .{ .loop = .{ .body = try l.block(node.childByFieldName("body").?) } });
+    }
+
+    fn declaration(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        const name = l.text(node.childByFieldName("name").?);
+        const effects = try l.field_effects(node, "effects");
+        try l.locals.append(l.arena, .{ .name = name, .effects = effects });
+        try l.declare(name, effects);
+        const value = node.childByFieldName("value").?;
+        if (kind(value) == .borrow_expression) {
+            const target = value.childByFieldName("value").?;
+            if (kind(target) != .identifier) return l.report(target, "only names can be borrowed for now");
+            return out.append(l.arena, .{ .borrow = .{
+                .ref = name,
+                .target = l.text(target),
+                .exclusive = kind(value.namedChild(0).?) == .mutable,
+            } });
+        }
+        if (!is_call_form(value)) return l.reads(out, value);
+        if (try l.call_form(out, value)) |c| try out.append(
+            l.arena,
+            .{ .let_call = .{ .name = name, .call = c } },
+        );
+    }
+
+    fn return_statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        const value = node.namedChild(0) orelse return out.append(l.arena, .ret);
+        switch (kind(value)) {
+            .error_value => try out.append(l.arena, .{ .ret_error = l.text(value.childByFieldName("name").?) }),
+            .identifier, .self => try out.append(l.arena, .{ .ret_value = l.text(value) }),
+            // `return Bar.init();` returns the call's result by its temporary's name
+            .call_expression, .try_expression, .catch_expression => {
+                if (try l.temporary(out, value)) try out.append(l.arena, .{ .ret_value = l.text(value) });
+            },
+            else => {
+                try l.reads(out, value);
+                try out.append(l.arena, .ret_computed);
+            },
+        }
+    }
+
+    fn call_form(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!?Call {
+        switch (kind(node)) {
+            .call_expression => return l.call(out, node),
+            .try_expression => {
+                const value = node.childByFieldName("value").?;
+                if (kind(value) != .call_expression) {
+                    try l.report(value, "`try` must be followed by a call");
+                    return null;
+                }
+                var c = try l.call(out, value) orelse return null;
+                c.on_error = .propagate;
+                return c;
+            },
+            .catch_expression => {
+                const value = node.childByFieldName("value").?;
+                if (kind(value) != .call_expression) {
+                    try l.report(value, "`catch` must follow a call without `try`");
+                    return null;
+                }
+                var c = try l.call(out, value) orelse return null;
+                const handler = node.childByFieldName("handler").?;
+                switch (kind(handler)) {
+                    .block => c.on_error = .{ .handle = try l.block(handler) },
+                    .call_expression => {
+                        // Its temporaries would only exist on the failure path, which isn't lowered that way yet
+                        var temporaries: std.ArrayList(Stmt) = .empty;
+                        const replacement = try l.arena.create(Call);
+                        replacement.* = try l.call(&temporaries, handler) orelse return null;
+                        if (temporaries.items.len > 0) {
+                            try l.report(handler, "a replacement call's arguments must be names or borrows for now");
+                            return null;
+                        }
+                        c.on_error = .{ .replace = replacement };
+                    },
+                    .integer, .float, .string, .boolean, .null => c.on_error = .{ .replace = null },
+                    else => {
+                        try l.report(handler, "only a call or a literal can replace a failed call for now");
+                        return null;
+                    },
+                }
+                return c;
+            },
+            else => unreachable,
+        }
+    }
+
+    fn call(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!?Call {
+        const callee = node.childByFieldName("function").?;
+        var args: std.ArrayList(Arg) = .empty;
+        var func = l.text(callee);
+        switch (kind(callee)) {
+            .identifier => {},
+            .field_expression => {
+                const object = callee.childByFieldName("value").?;
+                const method = l.text(callee.childByFieldName("field").?);
+                if (kind(object) != .identifier and kind(object) != .self) {
+                    try l.report(object, "method calls on expressions aren't lowered yet");
+                    return null;
+                }
+                const name = l.text(object);
+                if (l.types.contains(name)) {
+                    func = try l.qualified(name, method);
+                } else {
+                    const v = l.vars.get(name) orelse {
+                        try l.report(object, try std.fmt.allocPrint(l.arena, "can't tell the type of `{s}`", .{name}));
+                        return null;
+                    };
+                    func = try l.qualified(v.type, method);
+                    const entry = l.receivers.get(func) orelse {
+                        try l.report(callee, try std.fmt.allocPrint(l.arena, "`{s}` has no method `{s}`", .{ v.type, method }));
+                        return null;
+                    };
+                    const receiver = entry orelse {
+                        try l.report(callee, try std.fmt.allocPrint(
+                            l.arena,
+                            "`{s}` takes no parameters, so it can't be called on `{s}`",
+                            .{ func, name },
+                        ));
+                        return null;
+                    };
+                    if (!eql(receiver.type orelse "", v.type)) {
+                        try l.report(callee, try std.fmt.allocPrint(
+                            l.arena,
+                            "the first parameter of `{s}` isn't a `{s}`, so it can't be called on `{s}`",
+                            .{ func, v.type, name },
+                        ));
+                        return null;
+                    }
+                    // A reference is passed on as it is; the checker compares its kind with the parameter's
+                    try args.append(l.arena, if (v.is_ref) .{ .value = name } else Arg.of(receiver.kind, name));
+                }
+            },
+            else => {
+                try l.report(callee, "only named functions can be called for now");
+                return null;
+            },
+        }
+        const arguments = node.childByFieldName("arguments").?;
+        var i: u32 = 0;
+        while (arguments.namedChild(i)) |a| : (i += 1) {
+            if (kind(a) == .comment) continue;
+            try args.append(l.arena, try l.operand(out, a) orelse return null);
+        }
+        return .{ .func = func, .args = args.items };
+    }
+
+    fn operand(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!?Arg {
+        switch (kind(node)) {
+            .identifier, .self => return .{ .value = l.text(node) },
+            .borrow_expression => {
+                const target = node.childByFieldName("value").?;
+                // As far as ownership goes, borrowing part of a value borrows all of it
+                const x = root_name(l, target) orelse {
+                    try l.report(target, "only names and their fields can be borrowed for now");
+                    return null;
+                };
+                const mutable = kind(node.namedChild(0).?) == .mutable;
+                return if (mutable) .{ .ref_mut = x } else .{ .ref = x };
+            },
+            else => {
+                if (!try l.temporary(out, node)) return null;
+                return .{ .value = l.text(node) };
+            },
+        }
+    }
+
+    fn temporary(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!bool {
+        if (!is_call_form(node)) {
+            try l.reads(out, node);
+            return true;
+        }
+        const c = try l.call_form(out, node) orelse return false;
+        try out.append(l.arena, .{ .let_call = .{ .name = l.text(node), .call = c } });
+        return true;
+    }
+
+    fn reads(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        switch (kind(node)) {
+            .identifier, .self => try out.append(l.arena, .{ .read = l.text(node) }),
+            .integer, .float, .string, .boolean, .null, .error_value, .comment => {},
+            .field_expression, .field_initializer, .borrow_expression => try l.reads(out, node.childByFieldName("value").?),
+            .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal => {
+                var i: u32 = 0;
+                while (node.namedChild(i)) |child| : (i += 1) {
+                    try l.reads(out, child);
+                }
+            },
+            .call_expression, .try_expression, .catch_expression => _ = try l.temporary(out, node),
+            else => try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` isn't lowered yet", .{node.kind()})),
+        }
+    }
+
+    fn params(l: *Lowerer, node: ts.Node) Allocator.Error![]const Param {
+        var out: std.ArrayList(Param) = .empty;
+        var i: u32 = 0;
+        while (node.namedChild(i)) |p| : (i += 1) {
+            try out.append(l.arena, .{
+                .name = l.text(p.childByFieldName("name").?),
+                .effects = try l.field_effects(p, "effects"),
+            });
+        }
+        return out.items;
+    }
+
+    fn field_effects(l: *Lowerer, node: ts.Node, field: []const u8) Allocator.Error![]const Effect {
+        var out: std.ArrayList(Effect) = .empty;
+        var i: u32 = 0;
+        while (node.namedChild(i)) |child| : (i += 1) {
+            if (kind(child) == .nullable_marker) {
+                try out.append(l.arena, .{ .name = "nullable" });
+            } else if (eql(node.fieldNameForNamedChild(i) orelse "", field)) {
+                try l.append_effects(&out, child);
+            }
+        }
+        return out.items;
+    }
+
+    fn append_effects(l: *Lowerer, out: *std.ArrayList(Effect), node: ts.Node) Allocator.Error!void {
+        if (kind(node) == .effect) return out.append(l.arena, try l.effect(node));
+        var i: u32 = 0;
+        while (node.namedChild(i)) |e| : (i += 1) {
+            try out.append(l.arena, try l.effect(e));
+        }
+    }
+
+    // own<Bar> is `own` with argument "Bar"; &mut Bar is `refmut` with argument "Bar"
+    fn effect(l: *Lowerer, node: ts.Node) Allocator.Error!Effect {
+        if (node.childByFieldName("target")) |target| {
+            const mutable = kind(node.namedChild(0).?) == .mutable;
+            return .{ .name = if (mutable) "refmut" else "ref", .args = try l.arena.dupe([]const u8, &.{l.text(target)}) };
+        }
+        var args: std.ArrayList([]const u8) = .empty;
+        if (node.namedChild(1)) |arguments| {
+            var i: u32 = 0;
+            while (arguments.namedChild(i)) |arg| : (i += 1) {
+                try args.append(l.arena, l.text(arg));
+            }
+        }
+        return .{ .name = l.text(node.childByFieldName("name").?), .args = args.items };
+    }
+};
+
+fn ref_kind_of(effects: []const Effect) Arg.Kind {
+    for (effects) |e| {
+        if (eql(e.name, "ref")) return .ref;
+        if (eql(e.name, "refmut")) return .ref_mut;
+    }
+    return .value;
+}
+
+fn root_name(l: *Lowerer, node: ts.Node) ?[]const u8 {
+    return switch (kind(node)) {
+        .identifier, .self => l.text(node),
+        .field_expression => root_name(l, node.childByFieldName("value").?),
+        else => null,
+    };
+}
+
+fn is_call_form(node: ts.Node) bool {
+    return switch (kind(node)) {
+        .call_expression, .try_expression, .catch_expression => true,
+        else => false,
+    };
+}
+
+fn eql(a: []const u8, b: []const u8) bool {
+    return std.mem.eql(u8, a, b);
+}

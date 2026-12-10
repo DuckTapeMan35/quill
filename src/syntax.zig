@@ -1,0 +1,107 @@
+const std = @import("std");
+
+pub const Effect = struct {
+    name: []const u8,
+    args: []const []const u8 = &.{},
+};
+
+pub const Param = struct {
+    name: []const u8,
+    effects: []const Effect, // bar: [own<Bar>, frees]
+};
+
+pub const Arg = union(enum) {
+    value: []const u8, // f(x)
+    ref: []const u8, // f(&x)
+    ref_mut: []const u8, // f(&mut x)
+
+    pub const Kind = std.meta.Tag(Arg);
+
+    pub fn of(kind: Kind, x: []const u8) Arg {
+        return switch (kind) {
+            inline else => |k| @unionInit(Arg, @tagName(k), x),
+        };
+    }
+
+    pub fn name(a: Arg) []const u8 {
+        return switch (a) {
+            inline else => |x| x,
+        };
+    }
+
+    pub fn format(a: Arg, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (a) {
+            .value => |x| try w.writeAll(x),
+            .ref => |x| try w.print("&{s}", .{x}),
+            .ref_mut => |x| try w.print("&mut {s}", .{x}),
+        }
+    }
+};
+
+pub const OnError = union(enum) {
+    cannot_fail, // f(x);
+    propagate, // try f(x);
+    handle: []const Stmt, // f(x) catch { ... };
+    replace: ?*const Call, // f(x) catch g(y)   null: a value that touches no state, f(x) catch 0
+};
+
+pub const Call = struct {
+    func: []const u8,
+    args: []const Arg = &.{},
+    on_error: OnError = .cannot_fail,
+};
+
+pub const Stmt = union(enum) {
+    read: []const u8, // print(x.a)
+    write: []const u8, // x.a = 1;
+    borrow: Borrow, // &Bar r = &x;   &mut Bar r = &mut x;
+    call: Call,
+    let_call: LetCall, // Bar x = f(args);
+    if_else: IfElse,
+    loop: Loop,
+    loop_break,
+    loop_continue,
+    ret,
+    ret_value: []const u8, // return x;   an owned x passes to the caller
+    ret_computed, // return a + b;   return list.head;
+    ret_error: []const u8, // return error.Name;
+
+    pub const Borrow = struct { ref: []const u8, target: []const u8, exclusive: bool = false };
+    pub const LetCall = struct { name: []const u8, call: Call };
+    pub const IfElse = struct { then_body: []const Stmt, else_body: []const Stmt = &.{} };
+    pub const Loop = struct { condition: []const Stmt = &.{}, body: []const Stmt };
+};
+
+pub const StructDecl = struct {
+    name: []const u8,
+    fields: []const Param = &.{},
+};
+
+pub const FnDecl = struct {
+    name: []const u8,
+    params: []const Param = &.{},
+    returns: []const Effect = &.{},
+    effects: []const Effect = &.{},
+    body: ?[]const Stmt = &.{},
+    locals: []const Param = &.{},
+
+    pub fn has_call_effect(f: FnDecl, name: []const u8) bool {
+        for (f.effects) |e| {
+            if (std.mem.eql(u8, e.name, name)) return true;
+        }
+        return false;
+    }
+
+    pub fn can_fail(f: FnDecl) bool {
+        return f.has_call_effect("fails") or f.is_irrevocable();
+    }
+
+    // Irrevocable changes are changes to the outside world, so `irrevocable` implies `io`
+    pub fn does_io(f: FnDecl) bool {
+        return f.has_call_effect("io") or f.is_irrevocable();
+    }
+
+    pub fn is_irrevocable(f: FnDecl) bool {
+        return f.has_call_effect("irrevocable");
+    }
+};

@@ -1,0 +1,9 @@
+// error: `Bar` is declared twice
+
+const Bar = struct {
+    x: i64 = 0,
+};
+
+const Bar = struct {
+    y: i64 = 0,
+};

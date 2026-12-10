@@ -1,0 +1,21 @@
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn flush(b: [own<Bar>, keeps]) -> !void;
+
+fn try_free_bar(bar: [own<Bar>, frees]) -> !void {
+    try flush(bar);
+    free(bar);
+}
+
+// A failed try_free_bar is rolled back, so bar is still Live in the handler
+fn f() -> !void {
+    Bar bar = try alloc();
+    try_free_bar(bar) catch {
+        bar.x = 0;
+        free(bar);
+    };
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

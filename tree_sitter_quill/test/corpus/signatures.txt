@@ -161,3 +161,69 @@ fn touch(b: &mut Bar) -> void {}
       (effect
         (identifier)))
     (block)))
+
+===============
+Extern function
+===============
+
+extern fn alloc() -> !own<Bar>;
+
+---
+
+(source_file
+  (extern_function
+    (identifier)
+    (parameters)
+    (return_spec
+      (fails_marker)
+      (effect
+        (identifier)
+        (effect_arguments
+          (effect
+            (identifier)))))))
+
+====================
+Irrevocable function
+====================
+
+extern fn save(b: &Bar) -> $void;
+
+---
+
+(source_file
+  (extern_function
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect
+          (effect
+            (identifier)))))
+    (return_spec
+      (irrevocable_marker)
+      (effect
+        (identifier)))))
+
+===================
+Single call effect
+===================
+
+extern fn print(b: &Bar) -> io: !void;
+
+---
+
+(source_file
+  (extern_function
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect
+          (effect
+            (identifier)))))
+    (return_spec
+      (effect
+        (identifier))
+      (fails_marker)
+      (effect
+        (identifier)))))

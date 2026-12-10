@@ -1,0 +1,16 @@
+// error: `p` is a `&` reference, so it can't be written through
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn peek(b: &Bar) -> &Bar from<b>;
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    &Bar p = peek(&bar);
+    p.x = 1;
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

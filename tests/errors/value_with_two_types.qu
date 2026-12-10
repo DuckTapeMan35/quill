@@ -1,0 +1,3 @@
+// error: `x` has more than one type: `i64` and `f64`
+
+fn f(x: [i64, f64]) -> void {}

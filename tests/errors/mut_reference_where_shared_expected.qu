@@ -1,0 +1,11 @@
+// error: `show` expects `&m`, but got `m`, a `&mut` reference
+
+extern fn show(b: &Bar) -> void;
+
+fn narrow(m: &mut Bar) -> void {
+    show(m);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

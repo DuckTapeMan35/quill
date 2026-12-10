@@ -1,0 +1,15 @@
+// error: `show` expects `&bar`, but got `&mut bar`
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn show(b: &Bar) -> void;
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    show(&mut bar);
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

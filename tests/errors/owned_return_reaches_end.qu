@@ -1,0 +1,13 @@
+// error: `make` can reach its end without returning a value
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn make() -> !own<Bar> {
+    Bar bar = try alloc();
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

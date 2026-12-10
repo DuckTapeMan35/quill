@@ -1,0 +1,17 @@
+// error: can't write `m` while `m2` borrows it with `&mut`
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    &mut Bar m = &mut bar;
+    &mut Bar m2 = &mut m;
+    m.x = 1;
+    m2.x = 2;
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

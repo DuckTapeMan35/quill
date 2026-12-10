@@ -1,0 +1,14 @@
+extern fn show(b: &Bar) -> void;
+extern fn reset(b: &mut Bar) -> void;
+
+fn pass_on(a: &Bar, m: &mut Bar) -> void {
+    show(a);
+    show(&a);
+    show(&m);
+    reset(m);
+    reset(&mut m);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

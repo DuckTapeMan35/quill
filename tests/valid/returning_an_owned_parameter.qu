@@ -1,0 +1,8 @@
+// Giving `bar` back to the caller consumes it here, so it `frees`
+fn pass(bar: [own<Bar>, frees]) -> own<Bar> {
+    return bar;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

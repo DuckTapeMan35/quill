@@ -1,0 +1,11 @@
+pub const states = @import("states.zig");
+pub const syntax = @import("syntax.zig");
+pub const checker = @import("checker.zig");
+pub const parse = @import("parse.zig");
+pub const lower = @import("lower.zig");
+pub const io = @import("io.zig");
+pub const types = @import("types.zig");
+
+test {
+    @import("std").testing.refAllDecls(@This());
+}

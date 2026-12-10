@@ -1,0 +1,20 @@
+// error: can't write `bar` while `r` borrows it
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn show(b: &Bar) -> void;
+
+// `show(r)` runs again on the next pass, after the write
+fn f(c: bool) -> !void {
+    Bar bar = try alloc();
+    &Bar r = &bar;
+    while (c) {
+        show(r);
+        bar.x = 1;
+    }
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

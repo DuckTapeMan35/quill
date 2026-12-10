@@ -1,8 +1,16 @@
+@document.meta
+title: Quill design decisions
+description: Decisions made so far, what is built, and what is still open
+created: 2026-12-07
+updated: 2026-12-09T16:16:23+0100
+@end
+
 * Quill
   A compiled language with an explicit, compile-time effect system. Every function is a failure-atomic
   transaction: if it returns an error, the caller sees its state exactly as it was before the call.
 
-  Status: proof of concept. The checker is written in Lean 4; code generation (likely to Zig) comes later.
+  Status: proof of concept. The checker checks hand-built syntax trees for now,
+  and will read `.qu` files through the tree-sitter grammar. Code generation targets LLVM and comes later.
 
 * Core ideas
   - *Everything is an effect.* Types are effects too: `own<Foo>` says "this value is an owned pointer to a
@@ -20,6 +28,10 @@
   - *An effect nobody claims is an error.* This catches typos and is where user-defined systems will plug in.
   - *Failure atomicity.* A function that fails has no effect on its caller's state. Effects in signatures
     describe the success path only.
+  - The known types are `i64`, `f64`, `bool`, `void` and declared structs. Every value (parameter,
+    return value, field, declaration) has exactly one type, possibly wrapped: `own<Bar>`, `&Bar`,
+    `&mut Bar`.
+  - A name that is neither a type nor an effect some system claims is an error.
 
   How the systems depend on each other (user systems can read built-in facts but never change them):
 
@@ -59,7 +71,12 @@
   - `-> [e1, e2]: T`: effects of the call, then the returned value's effects
   - `-> !T`: shorthand for `-> [fails]: T`
   - `-> ?T`: the returned value may be null, i.e. `T` plus `nullable`
+  - Each shorthand is exactly one effect, and the name can always be written instead: `?` is
+    `nullable`, `!` is `fails`, `$` is `irrevocable`.
+  - Effects can imply others, wherever they're written: `irrevocable` implies `fails` and `io`. So
+    `-> $void`, `-> irrevocable: void` and `-> [fails, io, irrevocable]: void` all mean the same.
   - `&T` and `&mut T`: shorthand for `ref<T>` and `refmut<T>`
+  - A single call effect needs no brackets: `-> io: !void` is `-> [io, fails]: void`.
 
   `!` describes the call and `?` describes the returned value, so they combine like Zig's: `-> !?own<Item>`.
 
@@ -74,7 +91,28 @@
   - Construction and cleanup are ordinary methods: `Bar.init()` and `bar.deinit()`.
   - `if` and `while` take a parenthesised condition. `try f(x);` and `f(x) catch { ... };` are expressions.
   - *One grammar.* The tree-sitter grammar in `tree_sitter_quill/` is the only definition of the syntax.
-    The editor highlights with it, and the compiler will read its output instead of having its own parser.
+    The editor highlights with it, and the checker reads its tree through tree-sitter's C API instead
+    of having its own parser.
+  - Methods live inside their struct, and `bar.deinit()` is sugar for `Bar.deinit(bar)`, as in Zig.
+    `bar` goes to the method's first parameter, whatever it's called (`self` by convention), and is
+    passed the way that parameter asks for: owned, `&` or `&mut`. The first parameter must be the
+    struct's type. This is the one place where a borrow is not written at the call site.
+  - Allocation is not built in. `alloc` and `free` are *extern functions*: signatures with no body,
+    provided by the runtime, whose effects are trusted (`extern fn alloc() -> !own<Bar>;`,
+    `extern fn free(x: [own<Bar>, frees]) -> void;`). Calling them is no different from calling
+    `Bar.init()` or `bar.deinit()`: the checker only reads the signatures.
+  - `return x;` with an owned `x` passes ownership to the caller: `x` must be Live and ends Moved, which
+    is not a leak, and the function must return an owned value. An owned parameter given back this way
+    `frees`, since the caller can't use it afterwards.
+  - A function that returns a value must return one on every path: `return;` and reaching the end are
+    errors there.
+  - `while` loops are checked: the state at the top of the loop is merged with the state after each pass
+    until it stops changing. A value created in the body and still Live at its end leaks once per pass.
+  - Inside a loop, a reference used earlier in the body counts as used later, since the next pass runs
+    it again. A reference declared in the body is a new one on each pass.
+  - `break` leaves the loop and `continue` starts the next pass. After the loop, a value is in any state
+    the condition or a `break` left it in. A value declared in the body leaks if it may still be Live
+    at a `break` or `continue`, as at the end of the body.
 
 * Ownership
   - Every owned value is in one of three states: *Live*, *Freed* or *Moved*.
@@ -105,15 +143,19 @@
     always recognisable as the error exit, where everything rolls back.
   - `f(x);` is only allowed if `f` can't fail.
   - `try f(x);` passes the error on, so the caller must be fallible.
-  - `f(x) catch { ... }` handles it.
+  - `catch` is an expression and produces a replacement value, as in Zig:
+    `Bar bar = load() catch Bar.empty();`. The replacement is evaluated from the state before the call,
+    because the call was rolled back.
+  - `f(x) catch { ... };` handles the error with a block. When the value is used, as in a declaration,
+    the block must leave the function (`return ...;`), since a block produces no value.
   - On the error path nothing needs cleaning up: the failed function is rolled back, and so is the caller
     if the error propagates.
   - A `catch` handler starts from the state *before* the call, because the call was rolled back. After
     `try_free_bar(bar)` fails, `bar` is still Live inside the handler.
+  - In a declaration, both sides of `catch` must give an owned value, or neither:
+    `Bar bar = load() catch 0;` is an error.
 
   @code d2
-  direction: down
-
   before: "bar: {Live}"
   call: "try_free_bar(bar) catch { ... }"
   ok: "success: frees applied\nbar: {Freed}"
@@ -132,39 +174,171 @@
    - `&x` lends `x` for reading, `&mut x` for reading and writing. Borrows are written explicitly at the
      call site.
    - A borrowed value must be Live. Only its owner can destroy it.
-   - Within one call, a value borrowed with `&mut` can't appear in any other argument. Any number of `&`
-     borrows of the same value are fine.
-   - A reference parameter can be passed on as it is (`len(r)`) or borrowed again (`len(&r)`), but a `&mut`
-     can't be taken from a `&`.
+   - Within one call, a value that is moved or borrowed with `&mut` can't appear in any other argument.
+     Any number of `&` borrows of the same value are fine.
+   - Field reads and writes are separate: `x.a` reads, `x.a = 1` writes. Writing through a `&` is an error.
+   - A reference parameter passed on as it is (`show(r)`) keeps its kind, so a `&mut` passed where `&`
+     is expected is an error, as with `&mut x`. Borrowing it again (`show(&r)`) works from either kind,
+     but a `&mut` can't be taken from a `&`.
    - Passing `&mut x` where `&` is expected is an error, not a silent conversion.
 
 ** Built: references that outlive the call
-   - `let r = &x;`, `let r = &mut x;` and `let item = first(&list);` create local references.
+   - `&Bar r = &x;` and `&mut Bar r = &mut x;` create local references, which follow the same rules as
+     reference parameters.
    - A returned reference must say what it borrows from: `-> &Item from<list>`, where `list` is a
      reference parameter. The result then carries a *loan* on whatever the caller passed as `list`.
+   - `from<x>` must name a reference parameter, and a `&mut` result needs `x` to be `&mut`. The returned
+     reference has the kind of the return, not of the argument: `peek_mut(m)` gives a `&mut` loan,
+     `peek(&bar)` a `&` one.
    - Loans pass through chains: if `r` borrows `list` and `item = first(r)`, then `item` borrows `list`.
    - A reference into a borrowed parameter needs no loan: the caller already guarantees it for the call.
    - A loan lasts until the reference's last use, not until the end of the scope.
    - While a loan on `x` is live, `x` can't be destroyed or given away. With a `&` loan, `x` can still be
      read but not mutably borrowed. With a `&mut` loan, `x` can't be used at all except through the reference.
    - Lifetimes are expressed as these relations, not as a separate kind of annotation.
-   - Gap: return values aren't modelled yet, so the body of a function returning a reference isn't
-     checked against its `from<...>`.
+   - A reference returned by name must have the declared kind and borrow from the parameter its
+     `from<...>` names, directly or through local references.
+   - Gap: a computed reference like `return list.head;` isn't checked against `from<...>` yet.
+   - Gap: names are assumed unique within a function, so shadowing isn't handled.
 
-* Irrevocable effects (designed, not built)
-  - `io`: the function may change the outside world.
-  - `cannot_be_rolled_back`: those changes may remain even if the function fails. Required exactly when an
-    irrevocable operation can be followed by a failure. A function that only prints after its last
-    possible failure is still atomic.
-  - Reads that consume input (stdin, sockets) count as irrevocable.
+* Code generation (decided, not built)
+  - Target: *LLVM*. The compiler will emit textual LLVM IR and hand it to `clang`, so it needs no LLVM
+    bindings.
+  - Rollback is lowered explicitly: every error edge in a function branches to cleanup code that
+    restores snapshots and undoes the memory log. This is the same plan as before, without relying on
+    Zig's `errdefer`.
+  - The runtime (allocation and the memory log) is a small C library linked into every program.
 
-* Traits as effects (designed, not built)
-  A trait is an effect requiring a function to exist, and the requirement can include that function's
-  effects. A `hash` with I/O doesn't satisfy `Hashable`:
+* Irrevocable effects
+  - `io`: the function may change the outside world. Calling an `io` function makes the caller `io` too,
+    and it must declare it.
+  - `irrevocable` (shorthand `$`): the function's outside changes may remain even if it fails. It implies
+    `io`, and is required exactly when a failure can follow `io` on some path: a `try` or a
+    `return error.X` after an `io` call, or a failure after calling an irrevocable function.
+  - A function that only does `io` after its last possible failure is still atomic, and needs only `io`.
+  - Inside a loop, every pass but the first runs after the `io` of the pass before.
+  - Reads that consume input (stdin, sockets) count as `io` (not built: no such functions exist yet).
+  - The checks are a system of their own (`src/io.zig`), next to the ownership checker.
+
+* Rollback (designed, not built)
+  Every call to a function that can fail is a transaction: if it fails, memory is exactly as it was
+  before the call. Changes to the outside world are the exception, covered by `irrevocable`.
+  There are three ways a function's changes get undone:
+  ~ Derived: the compiler works out how to undo each operation, and on failure undoes them in reverse.
+  ~ Snapshot: the caller's state before the call is restored instead.
+  ~ A rollback function written by the programmer, where the compiler can't derive one.
 
   @code quill
-  effect Hashable = has<fn hash(self: [&Self, keeps]) -> u64>   // no `!`, no `io`: must be pure
-  effect Key = [Hashable, Eq]
+  fn rename(b: &mut Bar, name: own<Name>) -> !void {
+      b.name = name;        // undone by putting the old name back
+      try validate(b);      // if this fails, that undo runs
+  }
+  @end
+
+** Derived rollback
+  - *Allocations* made during the call are undone by destroying them.
+  - *Destroys* are postponed: `allocator.destroy(x)` doesn't run until changes are final. Until then the
+    memory stays allocated, so there is nothing to undo.
+  - *Writes* to memory from outside the transaction, through `&mut` or to an owned value passed in, are
+    undone by putting the old value back, so the old value is kept until changes are final. Writes to
+    memory created during the transaction need nothing, since undoing the allocation removes it.
+  - Moves and borrows have no run-time effect, so there's nothing to undo.
+  - A single operation that can't fail needs nothing if nothing can fail after it: if `x += 1` is the
+    last thing that happens, there is no later failure to undo it for.
+
+** When changes become final
+  - A call that succeeds hands its changes to its caller's transaction. If the caller fails later,
+    they're undone too.
+  - Changes become final once no function on the call stack can still fail before it returns. Then
+    postponed destroys run and kept values are dropped.
+  - The compiler skips recording what can never need undoing, for example after a function's last
+    fallible point when its callers can't fail either.
+
+  @code d2
+  open: "transaction open\nundo steps recorded,\ndestroys postponed"
+  failed: "call failed\nundo steps run in reverse"
+  final: "nothing on the stack can fail\nrun postponed destroys,\ndrop undo steps"
+
+  open -> failed: "error"
+  open -> final: "last fallible point passed"
+  failed -> open: "caller handles it\n(its own transaction stays open)"
+  @end
+
+** Snapshots
+  - `snapshot` is a call effect: `-> [fails, snapshot]: void`. Calling such a function first copies the
+    caller's state, and if the call fails, including by an error passed up from anything it called,
+    the copy is restored instead of undoing each operation.
+  - It changes how the transaction is applied, not the contract: callers see an atomic function either
+    way, and the signature shows that a call costs a copy.
+  - The call can only change what it can reach, so in practice the copy covers what it can reach
+    through its arguments.
+
+  @code quill
+  extern fn sort(list: &mut List) -> [snapshot]: void;   // reversible: the caller's state is copied first
+
+  fn reorder(list: &mut List) -> !void {
+      sort(&mut list);
+      try validate(&list);   // if this fails, the call to `sort` is undone from the copy
+  }
+  @end
+
+** Rollback functions
+  - Where the compiler can't derive how to undo a function, the programmer can write a rollback
+    function for it. It is checked like any other Quill code.
+  - Only Quill functions can have one. An extern can't, since nothing could check that it really undoes
+    the extern.
+  - The syntax is not settled; it will likely look like trait syntax.
+
+** Extern functions
+  - Quill can't check what an extern does, so it never trusts one to be atomic. An extern that fails may
+    leave changes behind, and one that succeeds can't be undone if something fails later.
+  - So an extern is either irrevocable or snapshotted. A function that can fail after an irrevocable
+    extern call must itself be `irrevocable` (`$`), exactly as after `io`. A fallible extern is declared
+    with `$` or with `snapshot`, never with `!` alone.
+  - The one case needing neither: an extern that only changes memory created during the transaction,
+    since undoing the allocation removes it.
+  - The extern's signature is still trusted to describe what it touches, since it's the only contract
+    there is.
+
+** Allocators
+  - Allocation is done Zig-style, through an allocator passed in: `allocator.create(Bar)`,
+    `allocator.destroy(bar)`.
+  - Rollback works at that level: an allocation made during a transaction is destroyed by its allocator,
+    and `destroy` is postponed until changes are final.
+  - An allocator's own bookkeeping runs outside transactions, so its changes are never undone a second
+    time.
+  - Until types and comptime exist, the tests use `extern fn alloc` and `extern fn free` as stand-ins.
+
+* For loops
+  - Zig-style captures: `for (0..n) |i|`, `for (0..n, 0..) |i, j|`. Built for ranges.
+  - The bounds are read once before the first pass, and there is one capture per range. At least one
+    range needs an end.
+  - A `for` is checked like a `while`: passes, `break`, `continue` and loans all work the same way.
+  - Designed, not built: loops over items, `for (items) |item|`. They need collection types, and will
+    decide then how each item is lent (`&` or `&mut`).
+
+* Traits and comptime (designed, not built)
+  - A trait is an effect that takes a type effect as its argument and checks that one or more functions
+    exist for that type. Traits are structural: any type with matching functions satisfies one, and no
+    type has to declare what it implements.
+  - The required functions include their effects, so a `hash` that does I/O doesn't satisfy `Hashable`.
+
+  @code quill
+  effect Hashable<T> = has<T, fn hash(self: [&T, keeps]) -> u64>   // no `!`, no `io`: must be pure
+  effect Key<T> = [Hashable<T>, Eq<T>]
+  @end
+
+  - There are no generics. As in Zig, code that works for several types takes the type as a `comptime`
+    parameter and is generated for each type it's used with. Since types are effects, the type of a type
+    is `effect`, and effects can take other effects as arguments.
+  - A trait attached to a parameter applies to that parameter, like `frees` does: `T: [comptime, effect, Key]`
+    means `Key<T>`.
+
+  @code quill
+  extern fn alloc(T: [comptime, effect]) -> !own<T>;
+  fn insert(T: [comptime, effect, Key], map: &mut Map, key: own<T>) -> !void { ... }
+
+  Bar bar = try alloc(Bar);   // own<Bar>
   @end
 
 * User-defined systems (designed, not built)
@@ -182,9 +356,6 @@
   come once there is a parser.
 
 * Open questions
-  - ( ) Traits: structural (any type with a matching function) or nominal (types declare what they
-        implement)?
-  - ( ) Code that works for any `Key`: generics, or runtime dispatch?
-  - ( ) `use` doesn't yet distinguish reads from writes, so writing through `&x` isn't caught.
-  - ( ) Should passing `&mut x` where `&` is expected stay an error, or convert silently as in Rust?
-
+  - ( ) Rollback functions: syntax (likely close to traits), what they receive (the same arguments, or
+        values the function kept for them), and their limits. They must not fail and must not do `io`,
+        or rollback itself could fail.

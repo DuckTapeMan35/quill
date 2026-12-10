@@ -1,0 +1,5 @@
+// error: `Baz` is neither a type nor a known effect
+
+fn f() -> void {
+    Baz n = 1;
+}

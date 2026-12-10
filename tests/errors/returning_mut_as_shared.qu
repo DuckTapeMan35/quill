@@ -1,0 +1,9 @@
+// error: `view` returns `&`, but `m` is a `&mut` reference
+
+fn view(m: &mut Bar) -> &Bar from<m> {
+    return m;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

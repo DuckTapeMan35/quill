@@ -1,0 +1,15 @@
+// error: `bar` is passed to `copy_into` twice, as `&mut bar` and `&bar`
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn copy_into(to: &mut Bar, from: &Bar) -> void;
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    copy_into(&mut bar, &bar);
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

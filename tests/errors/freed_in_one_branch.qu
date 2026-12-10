@@ -1,0 +1,14 @@
+// error: may be {Live, Freed}
+
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn maybe(bar: [own<Bar>, keeps], c: bool) -> void {
+    if (c) {
+        free(bar);
+    }
+    bar.x = 1;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

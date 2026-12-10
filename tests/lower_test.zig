@@ -1,0 +1,333 @@
+const std = @import("std");
+const quill = @import("quill");
+
+const syntax = quill.syntax;
+const FnDecl = syntax.FnDecl;
+const Stmt = quill.syntax.Stmt;
+
+fn lower_src(arena: std.mem.Allocator, src: []const u8) !quill.lower.Program {
+    const tree = try quill.parse.parse(src);
+    defer tree.destroy();
+    try std.testing.expectEqual(null, quill.parse.syntax_error(tree));
+    return quill.lower.lower(arena, src, tree.rootNode());
+}
+
+fn expect_lowered(src: []const u8, expected: FnDecl) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(), src);
+    try std.testing.expectEqual(0, program.diagnostics.len);
+    try std.testing.expectEqual(1, program.fns.len);
+    try std.testing.expectEqualDeep(expected, program.fns[0]);
+}
+
+fn expect_body(src: []const u8, expected: []const Stmt) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(), src);
+    for (program.diagnostics) |d| std.debug.print("{f}\n", .{d});
+    try std.testing.expectEqual(0, program.diagnostics.len);
+    try std.testing.expectEqualDeep(expected, program.fns[0].body.?);
+}
+
+fn expect_lowering_error(src: []const u8, expected: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(), src);
+    try std.testing.expectEqual(1, program.diagnostics.len);
+    try std.testing.expectFmt(expected, "{f}", .{program.diagnostics[0]});
+}
+
+test "an owned parameter" {
+    try expect_lowered("extern fn free(x: [own<Bar>, frees]) -> void;", .{
+        .name = "free",
+        .params = &.{.{ .name = "x", .effects = &.{ .{ .name = "own", .args = &.{"Bar"} }, .{ .name = "frees" } } }},
+        .returns = &.{.{ .name = "void" }},
+        .body = null,
+    });
+}
+
+test "call effects and !" {
+    try expect_lowered("extern fn flush(b: &mut Bar) -> [io]: !void;", .{
+        .name = "flush",
+        .params = &.{.{ .name = "b", .effects = &.{.{ .name = "refmut", .args = &.{"Bar"} }} }},
+        .returns = &.{.{ .name = "void" }},
+        .effects = &.{ .{ .name = "io" }, .{ .name = "fails" } },
+        .body = null,
+    });
+}
+
+test "a single call effect needs no brackets" {
+    try expect_lowered("extern fn print(b: &Bar) -> io: !void;", .{
+        .name = "print",
+        .params = &.{.{ .name = "b", .effects = &.{.{ .name = "ref", .args = &.{"Bar"} }} }},
+        .returns = &.{.{ .name = "void" }},
+        .effects = &.{ .{ .name = "io" }, .{ .name = "fails" } },
+        .body = null,
+    });
+}
+
+test "$ is irrevocable" {
+    try expect_lowered("extern fn save(b: &Bar) -> $void;", .{
+        .name = "save",
+        .params = &.{.{ .name = "b", .effects = &.{.{ .name = "ref", .args = &.{"Bar"} }} }},
+        .returns = &.{.{ .name = "void" }},
+        .effects = &.{.{ .name = "irrevocable" }},
+        .body = null,
+    });
+}
+
+test "a returned reference" {
+    try expect_lowered("extern fn peek(b: &Bar) -> &Bar from<b>;", .{
+        .name = "peek",
+        .params = &.{.{ .name = "b", .effects = &.{.{ .name = "ref", .args = &.{"Bar"} }} }},
+        .returns = &.{ .{ .name = "ref", .args = &.{"Bar"} }, .{
+            .name = "from",
+            .args = &.{"b"},
+        } },
+        .body = null,
+    });
+}
+
+test "nullable values" {
+    try expect_lowered("extern fn find(b: ?own<Bar>) -> ?own<Bar>;", .{
+        .name = "find",
+        .params = &.{.{ .name = "b", .effects = &.{
+            .{ .name = "nullable" },
+            .{ .name = "own", .args = &.{"Bar"} },
+        } }},
+        .returns = &.{ .{ .name = "nullable" }, .{ .name = "own", .args = &.{"Bar"} } },
+        .body = null,
+    });
+}
+
+test "what isn't lowered yet says so, with its position" {
+    try expect_lowering_error("fn f() -> void {\n    make().deinit();\n}", "2:5: method calls on expressions aren't lowered yet");
+}
+
+test "a lowered signature is checked" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(), "extern fn bad(b: &Bar) -> &Bar;\nconst Bar = struct {};");
+    const found = try quill.checker.check_program(arena.allocator(), program.structs, program.fns);
+    try std.testing.expectEqual(1, found.len);
+    try std.testing.expectEqualStrings("`bad` returns a reference but doesn't say what it borrows from", found[0].message);
+}
+
+test "declarations, calls and borrows" {
+    try expect_body(
+        \\fn f() -> !void {
+        \\    Bar bar = try alloc();
+        \\    show(&bar);
+        \\    free(bar);
+        \\}
+    , &.{
+        .{ .let_call = .{ .name = "bar", .call = .{ .func = "alloc", .on_error = .propagate } } },
+        .{ .call = .{ .func = "show", .args = &.{.{ .ref = "bar" }} } },
+        .{ .call = .{ .func = "free", .args = &.{.{ .value = "bar" }} } },
+    });
+}
+
+test "both forms of catch" {
+    try expect_body(
+        \\fn f() -> void {
+        \\    Bar bar = load() catch empty();
+        \\    flush(bar) catch {
+        \\        free(bar);
+        \\        return;
+        \\    };
+        \\}
+    , &.{
+        .{ .let_call = .{ .name = "bar", .call = .{
+            .func = "load",
+            .on_error = .{
+                .replace = &.{ .func = "empty" },
+            },
+        } } },
+        .{ .call = .{ .func = "flush", .args = &.{.{ .value = "bar" }}, .on_error = .{ .handle = &.{
+            .{ .call = .{ .func = "free", .args = &.{.{ .value = "bar" }} } },
+            .ret,
+        } } } },
+    });
+}
+
+test "local references, reads and writes" {
+    try expect_body(
+        \\fn f() -> void {
+        \\    &mut Bar m = &mut bar;
+        \\    m.x = bar.y + 1;
+        \\}
+    , &.{
+        .{ .borrow = .{ .ref = "m", .target = "bar", .exclusive = true } },
+        .{ .read = "bar" },
+        .{ .write = "m" },
+    });
+}
+
+test "range bounds are read before the loop" {
+    try expect_body(
+        \\fn f(n: i64) -> void {
+        \\    for (0..n, 0..) |i, j| {
+        \\        g();
+        \\    }
+        \\}
+    , &.{
+        .{ .read = "n" },
+        .{ .loop = .{ .body = &.{.{ .call = .{ .func = "g" } }} } },
+    });
+}
+
+test "a for loop has one capture per range" {
+    try expect_lowering_error("fn f() -> void { for (0..3) |i, j| {} }", "1:18: `for` loops over 1 ranges but has 2 captures");
+}
+
+test "a for loop needs a range with an end" {
+    try expect_lowering_error("fn f() -> void { for (0..) |i| {} }", "1:18: a `for` loop needs at least one range with an end");
+}
+
+test "loops over items aren't lowered yet" {
+    try expect_lowering_error("fn f() -> void { for (items) |item| {} }", "1:23: loops over items need collection types, which don't exist yet");
+}
+
+test "a call inside an expression becomes a temporary" {
+    try expect_body("fn f(a: i64) -> void { i64 x = g(a) + 1; }", &.{
+        .{ .let_call = .{ .name = "g(a)", .call = .{ .func = "g", .args = &.{.{ .value = "a" }} } } },
+    });
+}
+
+test "computed arguments are temporaries" {
+    try expect_body(
+        \\fn f(b: &Bar, n: i64) -> void {
+        \\    free(make());
+        \\    show(&b.inner);
+        \\    put(.{ .x = n });
+        \\}
+    , &.{
+        .{ .let_call = .{ .name = "make()", .call = .{ .func = "make" } } },
+        .{ .call = .{ .func = "free", .args = &.{.{ .value = "make()" }} } },
+        .{ .call = .{ .func = "show", .args = &.{.{ .ref = "b" }} } },
+        .{ .read = "n" },
+        .{ .call = .{ .func = "put", .args = &.{.{ .value = ".{ .x = n }" }} } },
+    });
+}
+
+test "a returned call is returned by its temporary" {
+    try expect_body("fn f() -> own<Bar> { return make(); }", &.{
+        .{ .let_call = .{ .name = "make()", .call = .{ .func = "make" } } },
+        .{ .ret_value = "make()" },
+    });
+}
+
+test "conditions are read before the if" {
+    try expect_body(
+        \\fn f(b: &Bar) -> !void {
+        \\    if (b.x > 1) {
+        \\        return error.Big;
+        \\    } else if (b.ok) {
+        \\        return;
+        \\    }
+        \\}
+    , &.{
+        .{ .read = "b" },
+        .{ .if_else = .{
+            .then_body = &.{.{ .ret_error = "Big" }},
+            .else_body = &.{
+                .{ .read = "b" },
+                .{ .if_else = .{ .then_body = &.{.ret} } },
+            },
+        } },
+    });
+}
+
+const bar_struct =
+    \\const Bar = struct {
+    \\    pub fn init() -> !own<Bar> {}
+    \\    pub fn show(self: &Bar) -> void {}
+    \\    pub fn reset(self: &mut Bar) -> void {}
+    \\    pub fn deinit(self: [own<Bar>, frees]) -> void {}
+    \\};
+    \\
+;
+
+test "structs keep their fields, and functions their declarations" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(),
+        \\const Point = struct {
+        \\    x: f64 = 0.0,
+        \\    owner: own<Bar>,
+        \\};
+        \\fn f() -> void {
+        \\    i64 n = 1;
+        \\}
+    );
+    try std.testing.expectEqualDeep(syntax.StructDecl{ .name = "Point", .fields = &.{
+        .{ .name = "x", .effects = &.{.{ .name = "f64" }} },
+        .{ .name = "owner", .effects = &.{.{ .name = "own", .args = &.{"Bar"} }} },
+    } }, program.structs[0]);
+    try std.testing.expectEqualDeep(&[_]syntax.Param{.{ .name = "n", .effects = &.{.{ .name = "i64" }} }}, program.fns[0].locals);
+}
+
+test "methods are named after their struct" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(), bar_struct);
+    try std.testing.expectEqual(4, program.fns.len);
+    try std.testing.expectEqualStrings("Bar.init", program.fns[0].name);
+    try std.testing.expectEqualStrings("Bar.deinit", program.fns[3].name);
+}
+
+test "the receiver is passed the way self asks" {
+    try expect_body(
+        \\fn f() -> !void {
+        \\    Bar bar = try Bar.init();
+        \\    bar.show();
+        \\    bar.reset();
+        \\    bar.deinit();
+        \\}
+        \\
+    ++ bar_struct, &.{
+        .{ .let_call = .{ .name = "bar", .call = .{ .func = "Bar.init", .on_error = .propagate } } },
+        .{ .call = .{ .func = "Bar.show", .args = &.{.{ .ref = "bar" }} } },
+        .{ .call = .{ .func = "Bar.reset", .args = &.{.{ .ref_mut = "bar" }} } },
+        .{ .call = .{ .func = "Bar.deinit", .args = &.{.{ .value = "bar" }} } },
+    });
+}
+
+test "a reference receiver is passed on as it is" {
+    try expect_body("fn f(r: &Bar) -> void { r.reset(); }\n" ++ bar_struct, &.{
+        .{ .call = .{ .func = "Bar.reset", .args = &.{.{ .value = "r" }} } },
+    });
+}
+
+test "a method call needs the receiver's type" {
+    try expect_lowering_error("fn f() -> void { bar.deinit(); }", "1:18: can't tell the type of `bar`");
+}
+
+test "a method must exist" {
+    try expect_lowering_error("fn f(b: &Bar) -> void { b.nope(); }\n" ++ bar_struct, "1:25: `Bar` has no method `nope`");
+}
+
+test "a function without parameters can't be called on a value" {
+    try expect_lowering_error("fn f(b: &Bar) -> void { b.init(); }\n" ++ bar_struct, "1:25: `Bar.init` takes no parameters, so it can't be called on `b`");
+}
+
+test "the receiver is the first parameter, whatever its name" {
+    try expect_body(
+        \\fn f(r: &Bar) -> void { r.size(); }
+        \\const Bar = struct {
+        \\    pub fn size(bar: &Bar) -> void {}
+        \\};
+    , &.{
+        .{ .call = .{ .func = "Bar.size", .args = &.{.{ .value = "r" }} } },
+    });
+}
+
+test "the first parameter must be the receiver's type" {
+    try expect_lowering_error(
+        \\fn f(r: &Bar) -> void { r.scale(); }
+        \\const Bar = struct {
+        \\    pub fn scale(by: i64) -> void {}
+        \\};
+    , "1:25: the first parameter of `Bar.scale` isn't a `Bar`, so it can't be called on `r`");
+}

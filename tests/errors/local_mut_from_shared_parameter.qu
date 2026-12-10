@@ -1,0 +1,9 @@
+// error: make `b` a `&mut` parameter
+
+fn upgrade(b: &Bar) -> void {
+    &mut Bar m = &mut b;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

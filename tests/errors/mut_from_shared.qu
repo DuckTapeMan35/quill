@@ -1,0 +1,11 @@
+// error: can't take `&mut b` from a `&` reference
+
+extern fn reset(b: &mut Bar) -> void;
+
+fn upgrade(b: &Bar) -> void {
+    reset(&mut b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

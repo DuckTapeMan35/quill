@@ -1,0 +1,92 @@
+const std = @import("std");
+const quill = @import("quill");
+
+const io = std.testing.io;
+
+const File = struct { name: []const u8, src: []const u8 };
+
+fn qu_files(alloc: std.mem.Allocator, dir_path: []const u8) ![]File {
+    var files: std.ArrayList(File) = .empty;
+    var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".qu")) continue;
+        try files.append(alloc, .{
+            .name = try alloc.dupe(u8, entry.name),
+            .src = try dir.readFileAlloc(io, entry.name, alloc, .limited(1 << 24)),
+        });
+    }
+    return files.items;
+}
+
+// `// error: <part of a message or its help>` on the first line
+fn expected_error(src: []const u8) ?[]const u8 {
+    const prefix = "// error: ";
+    if (!std.mem.startsWith(u8, src, prefix)) return null;
+    const line_end = std.mem.indexOfScalar(u8, src, '\n') orelse src.len;
+    return std.mem.trim(u8, src[prefix.len..line_end], " \r");
+}
+
+// Messages and helps from the first stage that reported anything
+fn messages(alloc: std.mem.Allocator, src: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const tree = try quill.parse.parse(src);
+    defer tree.destroy();
+    if (quill.parse.syntax_error(tree)) |e| {
+        try out.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{e}));
+        return out.items;
+    }
+    const program = try quill.lower.lower(alloc, src, tree.rootNode());
+    for (program.diagnostics) |d| try out.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
+    if (out.items.len > 0) return out.items;
+    for (try quill.checker.check_program(alloc, program.structs, program.fns)) |d| {
+        try out.append(alloc, d.message);
+        if (d.help) |help| try out.append(alloc, help);
+    }
+    return out.items;
+}
+
+fn mentions(found: []const []const u8, needle: []const u8) bool {
+    for (found) |m| {
+        if (std.mem.indexOf(u8, m, needle) != null) return true;
+    }
+    return false;
+}
+
+fn check_dir(dir: []const u8, expect_errors: bool) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const files = try qu_files(alloc, try std.fmt.allocPrint(alloc, "tests/{s}", .{dir}));
+    try std.testing.expect(files.len > 0);
+    var failures: usize = 0;
+    for (files) |file| {
+        const found = try messages(alloc, file.src);
+        const want = expected_error(file.src);
+        if (expect_errors and want == null) {
+            std.debug.print("FAIL {s}/{s}: no `// error:` line\n", .{ dir, file.name });
+            failures += 1;
+            continue;
+        }
+        const ok = if (want) |needle| mentions(found, needle) else found.len == 0;
+        if (ok) continue;
+        if (want) |needle| {
+            std.debug.print("FAIL {s}/{s}: expected an error mentioning: {s}\n", .{ dir, file.name, needle });
+        } else {
+            std.debug.print("FAIL {s}/{s}: expected no errors\n", .{ dir, file.name });
+        }
+        for (found) |m| std.debug.print("    {s}\n", .{m});
+        failures += 1;
+    }
+    try std.testing.expectEqual(0, failures);
+}
+
+test "valid programs check clean" {
+    try check_dir("valid", false);
+}
+
+test "each error program reports its error" {
+    try check_dir("errors", true);
+}

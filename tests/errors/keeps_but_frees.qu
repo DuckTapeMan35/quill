@@ -1,0 +1,11 @@
+// error: `foo` is declared `keeps` but is {Freed} at exit
+
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn free_foo(foo: [own<Bar>, keeps]) -> void {
+    free(foo);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

@@ -1,0 +1,9 @@
+// error: `self` is a `&` reference, so it can't be written through
+
+const Bar = struct {
+    x: i64 = 0,
+
+    pub fn get(self: &Bar) -> void {
+        self.x = 1;
+    }
+};

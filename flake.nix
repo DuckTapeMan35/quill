@@ -1,10 +1,17 @@
 {
   description = "quill - a language with a compile-time effect system";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    zls.url = "github:zigtools/zls/0.17.0";
+  };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      zls,
+    }:
     let
       systems = [
         "x86_64-linux"
@@ -43,7 +50,8 @@
         system: pkgs: {
           default = pkgs.mkShell {
             packages = [
-              pkgs.elan
+              pkgs.zig_0_17
+              zls.packages.${system}.zls
               pkgs.tree-sitter
               pkgs.nodejs
             ];

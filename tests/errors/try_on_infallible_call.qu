@@ -1,0 +1,11 @@
+// error: `free` cannot fail
+
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn pointless(b: [own<Bar>, frees]) -> !void {
+    try free(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

@@ -1,0 +1,10 @@
+extern fn save(b: &Bar) -> $void;
+
+// The failure is handled here, so `f` itself can't fail after `save`'s io
+fn f(b: &Bar) -> [io]: void {
+    save(b) catch {};
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

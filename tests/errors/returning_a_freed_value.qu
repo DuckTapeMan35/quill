@@ -1,0 +1,14 @@
+// error: returning it needs `bar` to be Live, but it may be {Freed}
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn make() -> !own<Bar> {
+    Bar bar = try alloc();
+    free(bar);
+    return bar;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

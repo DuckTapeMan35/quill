@@ -1,0 +1,12 @@
+.{
+    .name = .quill,
+    .version = "0.0.0",
+    .fingerprint = 0x943b97bb8a3a6a43, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

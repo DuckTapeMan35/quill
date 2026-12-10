@@ -1,0 +1,20 @@
+// error: passing it to `free` needs `bar` to be Live, but it may be {Live, Freed}
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+// After the loop, `bar` is Freed if it ended at the `break`, and Live if the condition ended it
+fn f(c: bool, d: bool) -> !void {
+    Bar bar = try alloc();
+    while (c) {
+        if (d) {
+            free(bar);
+            break;
+        }
+    }
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

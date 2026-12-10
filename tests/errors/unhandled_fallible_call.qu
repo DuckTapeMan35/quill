@@ -1,0 +1,11 @@
+// error: `flush` can fail, but its error is not handled
+
+extern fn flush(b: [own<Bar>, keeps]) -> !void;
+
+fn careless(b: [own<Bar>, keeps]) -> !void {
+    flush(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

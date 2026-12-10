@@ -19,6 +19,7 @@
 
 (struct_declaration name: (identifier) @type)
 (function_declaration name: (identifier) @function)
+(extern_function name: (identifier) @function)
 (parameter name: (identifier) @variable.parameter)
 (field_declaration name: (identifier) @property)
 (field_initializer name: (identifier) @property)
@@ -33,9 +34,9 @@
 
 "fn" @keyword.function
 "struct" @keyword.type
-["const" "pub"] @keyword.modifier
+["const" "pub" "extern"] @keyword.modifier
 ["if" "else"] @keyword.conditional
-"while" @keyword.repeat
+["while" "for" "break" "continue"] @keyword.repeat
 "return" @keyword.return
 ["try" "catch" "error"] @keyword.exception
 
@@ -57,5 +58,6 @@
 
 ; `!`, `?` and `&` in effect positions are effects, not operators.
 (fails_marker) @attribute
+(irrevocable_marker) @attribute
 (nullable_marker) @attribute
 (effect "&" @attribute)

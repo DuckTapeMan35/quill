@@ -1,0 +1,5 @@
+// error: loops over items need collection types, which don't exist yet
+
+fn f(items: &List) -> void {
+    for (items) |item| {}
+}

@@ -1,0 +1,13 @@
+// error: `empty` cannot fail
+
+extern fn empty() -> own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn pointless() -> void {
+    Bar bar = empty() catch empty();
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

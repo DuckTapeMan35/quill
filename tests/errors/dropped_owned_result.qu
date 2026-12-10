@@ -1,0 +1,11 @@
+// error: `make` returns an owned value, but it's dropped here, so it leaks
+
+extern fn make() -> own<Bar>;
+
+fn f() -> void {
+    make();
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

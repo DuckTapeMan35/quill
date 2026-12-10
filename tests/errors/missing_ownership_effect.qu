@@ -1,0 +1,11 @@
+// error: add `frees` to `bar`
+
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn no_effect(bar: own<Bar>) -> void {
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

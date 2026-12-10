@@ -1,0 +1,5 @@
+// error: unknown type `Baz`
+
+const Bar = struct {
+    inner: own<Baz>,
+};

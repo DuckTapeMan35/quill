@@ -1,0 +1,8 @@
+fn touch(a: &Bar, m: &mut Bar) -> void {
+    i64 sum = a.x + m.x;
+    m.x = 1;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

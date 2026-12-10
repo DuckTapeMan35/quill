@@ -1,0 +1,9 @@
+// error: `b` is a reference, but `f` doesn't return one
+
+fn f(b: &Bar) -> void {
+    return b;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

@@ -1,0 +1,23 @@
+// error: `Bar.bump` expects `&mut r`, but got `r`, a `&` reference
+
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+const Bar = struct {
+    x: i64 = 0,
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {
+        free(self);
+    }
+
+    pub fn bump(self: &mut Bar) -> void {
+        self.x = self.x + 1;
+    }
+
+    pub fn get(self: &Bar) -> void {
+        i64 x = self.x;
+    }
+};
+
+fn f(r: &Bar) -> void {
+    r.bump();
+}

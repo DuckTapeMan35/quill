@@ -1,0 +1,14 @@
+// error: `b` is created in the loop but may still be Live at the end of a pass, so it leaks
+
+extern fn alloc() -> !own<Bar>;
+
+fn f(c: bool) -> !void {
+    while (c) {
+        Bar b = try alloc();
+        b.x = 1;
+    }
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

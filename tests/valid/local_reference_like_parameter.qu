@@ -1,0 +1,17 @@
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn show(b: &Bar) -> void;
+extern fn reset(b: &mut Bar) -> void;
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    &mut Bar m = &mut bar;
+    m.x = 1;
+    reset(m);
+    show(&m);
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

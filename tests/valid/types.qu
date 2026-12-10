@@ -1,0 +1,15 @@
+const Point = struct {
+    x: f64 = 0.0,
+    y: f64 = 0.0,
+};
+
+const Shape = struct {
+    center: Point,
+    sides: i64,
+    filled: bool = false,
+};
+
+fn area(s: &Shape, scale: f64) -> f64 {
+    f64 half = scale / 2.0;
+    return half;
+}

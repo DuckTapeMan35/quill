@@ -1,0 +1,18 @@
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn show(b: &Bar) -> void;
+
+// `r` is a new reference on every pass, so the write to `bar` doesn't conflict with the next pass
+fn f(c: bool) -> !void {
+    Bar bar = try alloc();
+    while (c) {
+        &Bar r = &bar;
+        show(r);
+        bar.x = 1;
+    }
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

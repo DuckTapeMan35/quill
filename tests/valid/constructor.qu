@@ -1,0 +1,21 @@
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+const Bar = struct {
+    x: i64 = 0,
+
+    pub fn init() -> !own<Bar> {
+        Bar bar = try alloc();
+        bar.x = 1;
+        return bar;
+    }
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {
+        free(self);
+    }
+};
+
+fn f() -> !void {
+    Bar bar = try Bar.init();
+    bar.deinit();
+}

@@ -1,0 +1,16 @@
+// error: can't pass `&mut bar` to `copy_into` while `r` borrows it
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn copy_into(to: &mut Bar, from: &Bar) -> void;
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    &Bar r = &bar;
+    copy_into(&mut bar, r);
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

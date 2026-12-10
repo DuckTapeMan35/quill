@@ -1,0 +1,11 @@
+// error: `fresh` is neither a type nor a known effect
+
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f(b: [own<Bar>, fresh]) -> void {
+    free(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

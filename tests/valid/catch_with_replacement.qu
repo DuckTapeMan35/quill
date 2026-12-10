@@ -1,0 +1,12 @@
+extern fn load() -> !own<Bar>;
+extern fn empty() -> own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn declare() -> !void {
+    Bar bar = load() catch empty();
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

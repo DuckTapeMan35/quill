@@ -1,0 +1,20 @@
+const Item = struct {
+    x: i64 = 0,
+};
+
+const List = struct {
+    head: Item,
+};
+
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn get(b: &Bar) -> i64 {
+    return b.x + 1;
+}
+
+fn head(list: &List) -> &Item from<list> {
+    return list.head;
+}
+

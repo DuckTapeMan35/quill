@@ -1,0 +1,14 @@
+// error: `f` can fail after `save` has done `io`, which can't be rolled back
+
+extern fn save(b: &Bar) -> $void;
+
+// The handler runs after `save` failed, and `save` may already have done its io
+fn f(b: &Bar) -> [fails, io]: void {
+    save(b) catch {
+        return error.SaveFailed;
+    };
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};
