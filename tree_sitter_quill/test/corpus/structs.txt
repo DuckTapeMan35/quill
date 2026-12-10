@@ -77,3 +77,48 @@ fn f() -> void {
           (field_initializer
             (identifier)
             (float)))))))
+
+================================================================================
+Effects on a struct, and the shorthand for own
+================================================================================
+
+const File = struct: own {
+    fd: i64,
+};
+
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (effect
+      (identifier))
+    (field_declaration
+      (identifier)
+      (effect
+        (identifier))))
+  (extern_function
+    (identifier)
+    (parameters)
+    (return_spec
+      (fails_marker)
+      (effect
+        (effect
+          (identifier)))))
+  (extern_function
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect_list
+          (effect
+            (effect
+              (identifier)))
+          (effect
+            (identifier)))))
+    (return_spec
+      (effect
+        (identifier)))))

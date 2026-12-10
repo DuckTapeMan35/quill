@@ -79,6 +79,40 @@
           "value": "struct"
         },
         {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": ":"
+                },
+                {
+                  "type": "FIELD",
+                  "name": "effects",
+                  "content": {
+                    "type": "CHOICE",
+                    "members": [
+                      {
+                        "type": "SYMBOL",
+                        "name": "effect_list"
+                      },
+                      {
+                        "type": "SYMBOL",
+                        "name": "effect"
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
           "type": "STRING",
           "value": "{"
         },
@@ -365,8 +399,17 @@
                   "type": "FIELD",
                   "name": "call_effects",
                   "content": {
-                    "type": "SYMBOL",
-                    "name": "effect_list"
+                    "type": "CHOICE",
+                    "members": [
+                      {
+                        "type": "SYMBOL",
+                        "name": "effect_list"
+                      },
+                      {
+                        "type": "SYMBOL",
+                        "name": "effect"
+                      }
+                    ]
                   }
                 },
                 {
@@ -572,6 +615,40 @@
             {
               "type": "FIELD",
               "name": "target",
+              "content": {
+                "type": "SYMBOL",
+                "name": "effect"
+              }
+            }
+          ]
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "~"
+            },
+            {
+              "type": "FIELD",
+              "name": "owned",
+              "content": {
+                "type": "SYMBOL",
+                "name": "effect"
+              }
+            }
+          ]
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "*"
+            },
+            {
+              "type": "FIELD",
+              "name": "pointee",
               "content": {
                 "type": "SYMBOL",
                 "name": "effect"

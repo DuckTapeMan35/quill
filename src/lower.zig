@@ -56,7 +56,11 @@ pub fn lower(arena: Allocator, src: []const u8, root: ts.Node) Allocator.Error!P
                         else => {},
                     }
                 }
-                try structs.append(arena, .{ .name = owner, .fields = fields.items });
+                try structs.append(arena, .{
+                    .name = owner,
+                    .fields = fields.items,
+                    .effects = try l.field_effects(item, "effects"),
+                });
             },
             else => {},
         }
@@ -339,6 +343,7 @@ const Lowerer = struct {
         }
         if (kind(value) == .struct_literal) {
             if (replace) |r| try out.append(l.arena, r);
+            try out.append(l.arena, .{ .build = x });
             try l.literal_fields(out, x, value);
             return true;
         }
@@ -542,13 +547,6 @@ const Lowerer = struct {
         return true;
     }
 
-    fn consume(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
-        switch (kind(node)) {
-            .identifier, .self => try out.append(l.arena, .{ .move = l.text(node) }),
-            else => try l.reads(out, node),
-        }
-    }
-
     fn reads(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         switch (kind(node)) {
             .identifier, .self => try out.append(l.arena, .{ .read = l.text(node) }),
@@ -696,6 +694,9 @@ const Lowerer = struct {
     fn effect(l: *Lowerer, node: ts.Node) Allocator.Error!Effect {
         // A pointer is a type of its own: `*Path`
         if (node.childByFieldName("pointee") != null) return .{ .name = l.text(node) };
+        if (node.childByFieldName("owned")) |owned| {
+            return .{ .name = "own", .args = try l.arena.dupe([]const u8, &.{l.text(owned)}) };
+        }
         if (node.childByFieldName("target")) |target| {
             const mutable = kind(node.namedChild(0).?) == .mutable;
             return .{ .name = if (mutable) "refmut" else "ref", .args = try l.arena.dupe([]const u8, &.{l.text(target)}) };

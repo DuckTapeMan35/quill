@@ -16,7 +16,9 @@ const PREC = {
   call: 7,
 };
 
+/** @param {RuleOrLiteral} rule */
 const commaSep1 = (rule) => seq(rule, repeat(seq(',', rule)), optional(','));
+/** @param {RuleOrLiteral} rule */
 const commaSep = (rule) => optional(commaSep1(rule));
 
 module.exports = grammar({
@@ -40,12 +42,14 @@ module.exports = grammar({
     comment: (_) => token(seq('//', /.*/)),
 
     // const Bar = struct { x: i64 = 0, fn init() -> Bar { ... } };
+    // const File = struct: own { fd: i64 };   every File needs cleanup, so it's always `~File`
     struct_declaration: ($) => seq(
       optional('pub'),
       'const',
       field('name', $.identifier),
       '=',
       'struct',
+      optional(seq(':', field('effects', choice($.effect_list, $.effect)))),
       '{',
       repeat(choice($.field_declaration, $.function_declaration)),
       '}',
@@ -110,6 +114,7 @@ module.exports = grammar({
     effect: ($) => choice(
       seq(field('name', $.identifier), optional($.effect_arguments)),
       seq('&', optional($.mutable), field('target', $.effect)),
+      seq('~', field('owned', $.effect)),
       seq('*', field('pointee', $.effect)),
     ),
 
@@ -231,6 +236,7 @@ module.exports = grammar({
     )),
 
     binary_expression: ($) => {
+      /** @type {[number, RuleOrLiteral][]} */
       const table = [
         [PREC.or, '||'],
         [PREC.and, '&&'],

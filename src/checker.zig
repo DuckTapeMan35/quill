@@ -267,6 +267,9 @@ const Checker = struct {
                     }
                 }
             },
+            .build => |x| if (c.effects_of(x)) |effects| if (has_effect(effects, "own")) {
+                try env.put(c.arena, x, .just(.live));
+            },
             .reassign => |x| {
                 if (c.ref_kind(x) != null or owned_around(env, x) != null) return c.check_write_then(env, x);
                 try c.check_loans(x, true, try c.print("replace `{s}`", .{root(x)}));
@@ -664,6 +667,31 @@ const Checker = struct {
         }
     }
 
+    fn effects_of(c: *Checker, x: []const u8) ?[]const Effect {
+        var parts = std.mem.splitScalar(u8, x, '.');
+        const name = parts.first();
+        var effects: []const Effect = for (c.self.params) |p| {
+            if (std.mem.eql(u8, p.name, name)) break p.effects;
+        } else for (c.self.locals) |l| {
+            if (std.mem.eql(u8, l.name, name)) break l.effects;
+        } else return null;
+        while (parts.next()) |field| effects = c.field_effects(effects, field) orelse return null;
+        return effects;
+    }
+
+    fn field_effects(c: *Checker, effects: []const Effect, field: []const u8) ?[]const Effect {
+        for (effects) |e| {
+            const name = if (e.args.len == 1) std.mem.trimStart(u8, e.args[0], "*") else e.name;
+            for (c.structs) |st| {
+                if (!std.mem.eql(u8, st.name, name)) continue;
+                for (st.fields) |f| {
+                    if (std.mem.eql(u8, f.name, field)) return f.effects;
+                }
+            }
+        }
+        return null;
+    }
+
     fn gives(c: *Checker, f: ?*const FnDecl) Allocator.Error!bool {
         const callee = f orelse return false;
         return (try c.leaves(callee.returns, "result")).len > 0;
@@ -795,7 +823,7 @@ const Checker = struct {
 
 fn mentions(s: Stmt, x: []const u8) bool {
     return switch (s) {
-        .read, .write, .reassign, .ret_value => |y| overlaps(x, y),
+        .read, .write, .reassign, .build, .ret_value => |y| overlaps(x, y),
         .share => |sh| overlaps(x, sh.name) or overlaps(x, sh.source),
         .borrow => |b| overlaps(x, b.target),
         .call => |call| call_mentions(call, x),

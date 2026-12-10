@@ -1,0 +1,11 @@
+// error: `b` may still be Live at exit, so it leaks
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+
+fn f() -> void {
+    ~File b = .{ .fd = 3 };
+}
+
+const File = struct: own {
+    fd: i64,
+};

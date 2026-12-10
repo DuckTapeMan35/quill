@@ -1,0 +1,8 @@
+// error: `file` is a `File`, which always needs cleanup, so it must be owned
+fn size(file: File) -> i64 {
+    return file.fd;
+}
+
+const File = struct: own {
+    fd: i64,
+};

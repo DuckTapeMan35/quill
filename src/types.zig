@@ -57,6 +57,11 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         for (structs[0..i]) |earlier| {
             if (std.mem.eql(u8, earlier.name, st.name)) try s.report(try s.print("`{s}` is declared twice", .{st.name}), null);
         }
+        for (st.effects) |e| {
+            if (!std.mem.eql(u8, e.name, "own") or e.args.len != 0) {
+                try s.report(try s.print("unknown struct effect `{s}`", .{e.name}), "the only struct effect is `own`");
+            }
+        }
         for (st.fields) |field| _ = try s.value(try s.print("`{s}`", .{field.name}), field.effects);
     }
     for (fns) |*f| {
@@ -175,6 +180,13 @@ const System = struct {
             }
             found = t;
         }
+        // A struct declared `own` needs cleanup wherever it is, so it's never a plain value
+        if (found) |t| if (t.wrapper == .none) if (s.find_struct(t.name)) |st| if (st.is_owned()) {
+            try s.report(
+                try s.print("{s} is a `{s}`, which always needs cleanup, so it must be owned", .{ what, t.name }),
+                try s.print("write `~{s}`", .{t.name}),
+            );
+        };
         // An unknown type already explains why there is none
         if (found == null and effects.len > 0 and s.diagnostics.items.len == reported) {
             try s.report(try s.print("{s} has no type", .{what}), "give it one, e.g. `[own<Bar>, keeps]`");
@@ -352,8 +364,8 @@ const System = struct {
                 null,
             );
         }
-        // A literal is the value itself, in place
-        return .{ .name = st.name };
+        // A literal is the value itself, in place, and owned if its struct always needs cleanup
+        return .{ .wrapper = if (st.is_owned()) .own else .none, .name = st.name };
     }
 
     fn find_fn(s: *System, name: []const u8) ?*const FnDecl {

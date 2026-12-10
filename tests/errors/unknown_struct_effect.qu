@@ -1,0 +1,4 @@
+// error: unknown struct effect `keeps`
+const File = struct: [own, keeps] {
+    fd: i64,
+};

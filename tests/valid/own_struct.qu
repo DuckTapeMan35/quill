@@ -1,0 +1,22 @@
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+
+// A `File` literal is owned, because every `File` needs closing
+fn reopen(fd: i64) -> ~File {
+    return .{ .fd = fd };
+}
+
+fn f() -> !void {
+    ~File a = try open();
+    ~File b = .{ .fd = 3 };
+    ~File c = reopen(a.fd);
+    own<File> d = try open();       // the long form
+    close(a);
+    close(b);
+    close(c);
+    close(d);
+}
+
+const File = struct: own {
+    fd: i64,
+};

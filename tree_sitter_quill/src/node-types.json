@@ -1002,6 +1002,26 @@
           }
         ]
       },
+      "owned": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "effect",
+            "named": true
+          }
+        ]
+      },
+      "pointee": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "effect",
+            "named": true
+          }
+        ]
+      },
       "target": {
         "multiple": false,
         "required": false,
@@ -2051,6 +2071,10 @@
         "required": false,
         "types": [
           {
+            "type": "effect",
+            "named": true
+          },
+          {
             "type": "effect_list",
             "named": true
           }
@@ -2212,6 +2236,20 @@
     "type": "struct_declaration",
     "named": true,
     "fields": {
+      "effects": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "effect",
+            "named": true
+          },
+          {
+            "type": "effect_list",
+            "named": true
+          }
+        ]
+      },
       "name": {
         "multiple": false,
         "required": true,
@@ -2756,6 +2794,10 @@
   },
   {
     "type": "}",
+    "named": false
+  },
+  {
+    "type": "~",
     "named": false
   }
 ]

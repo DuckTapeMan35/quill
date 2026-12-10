@@ -55,6 +55,7 @@ pub const Stmt = union(enum) {
     read: []const u8, // print(x.a)
     write: []const u8, // x.a = 1;
     share: Share,
+    build: []const u8,
     reassign: []const u8,
     borrow: Borrow, // &Bar r = &x;   &mut Bar r = &mut x;
     call: Call,
@@ -123,6 +124,14 @@ pub const StructField = struct {
 pub const StructDecl = struct {
     name: []const u8,
     fields: []const StructField = &.{},
+    effects: []const Effect = &.{}, // `const File = struct: own { ... }`: on every value of it
+
+    pub fn is_owned(st: StructDecl) bool {
+        for (st.effects) |e| {
+            if (std.mem.eql(u8, e.name, "own")) return true;
+        }
+        return false;
+    }
 };
 
 pub const FnDecl = struct {

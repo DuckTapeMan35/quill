@@ -3,7 +3,8 @@ const quill = @import("quill");
 
 const syntax = quill.syntax;
 const FnDecl = syntax.FnDecl;
-const Stmt = quill.syntax.Stmt;
+const Effect = syntax.Effect;
+const Stmt = syntax.Stmt;
 
 fn lower_src(arena: std.mem.Allocator, src: []const u8) !quill.lower.Program {
     const tree = try quill.parse.parse(src);
@@ -232,6 +233,7 @@ test "a value given whole is shared, and an assignment replaces" {
         .{ .reassign = "b" },
         .{ .share = .{ .name = "b", .source = "a" } },
         .{ .reassign = "b" },
+        .{ .build = "b" },
         .{ .share = .{ .name = "b.x", .source = "a.x" } },
         .{ .read = "a.x" },
         .{ .write = "b.x" },
@@ -247,8 +249,10 @@ test "fields of a literal are given their values one by one" {
         \\    return .{ .data = buf.data };
         \\}
     , &.{
+        .{ .build = "buf" },
         .{ .share = .{ .name = "buf.data", .source = "p" } },
         .{ .let_call = .{ .name = "buf.more", .call = .{ .func = "make", .on_error = .propagate } } },
+        .{ .build = "buf.inner" },
         .{ .share = .{ .name = "buf.inner.x", .source = "p.x" } },
         .{ .share = .{ .name = ".{ .data = buf.data }.data", .source = "buf.data" } },
         .{ .ret_value = ".{ .data = buf.data }" },
@@ -281,6 +285,23 @@ test "assigning a call replaces the value with the call's" {
             .on_error = .propagate,
         } } },
     });
+}
+
+test "~T is own<T>, and a struct can have effects" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(),
+        \\const File = struct: own { fd: i64, };
+        \\const Bar = struct { x: i64, };
+        \\extern fn open(path: ~*Path) -> !~File;
+    );
+    try std.testing.expect(program.structs[0].is_owned());
+    try std.testing.expect(!program.structs[1].is_owned());
+    try std.testing.expectEqualDeep(
+        &[_]Effect{.{ .name = "own", .args = &.{"*Path"} }},
+        program.fns[0].params[0].effects,
+    );
+    try std.testing.expectEqualDeep(&[_]Effect{.{ .name = "own", .args = &.{"File"} }}, program.fns[0].returns);
 }
 
 test "conditions are read before the if" {
