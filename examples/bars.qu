@@ -29,7 +29,7 @@ const List = struct {
 };
 
 fn first(list: &List) -> &Item from<list> {
-    return list.head;
+    return &list.head;
 }
 
 fn flush(b: [own<Bar>, keeps]) -> [fails, io]: void {

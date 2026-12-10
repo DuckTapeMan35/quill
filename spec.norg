@@ -154,9 +154,17 @@ updated: 2026-12-09T16:16:23+0100
   - Borrowing an owned pointer borrows what it points to: `&mut path` is a `&mut Path`.
   - A declaration's type, with its wrapper, must match the value it's given:
     `own<*Path> p = try alloc.create(Path);`, but not `Path p = try alloc.create(Path);`.
-  - Built: declarations must match their values (with `?` declarations allowed to start as `null`),
-    fields must exist, `*T` must be owned or borrowed, and borrowing or reading through `own<*T>`
-    reaches the `T`. Not built yet: moves of plain values, operators, struct literals.
+  - Built: declarations, assignments, returns and arguments must have the expected type (an argument's
+    type is compared underneath its wrapper; owned or borrowed is the ownership checker's to report),
+    conditions must be `bool`, fields must exist, and `*T` must be owned or borrowed.
+  - Operators: `+ - * / %` and `< > <= >=` take two numbers of the same type, `== !=` two values of the
+    same type, `&& || !` take `bool`, unary `-` a number.
+  - A struct literal takes its struct from where it's used (a declaration, argument, assignment or
+    return). Each field must exist and have the right type, and every field without a default must be
+    given. A literal is a plain value in place, never `own`.
+  - A field read through a reference is the field's value, not a reference to it: returning it from a
+    function that returns `&Item` takes `return &list.head;`.
+  - Not built yet: moves of plain values.
   - There are no implicit number conversions: `i64 n = 1.5;` and `f64 x = 1;` are errors.
 
   @code quill

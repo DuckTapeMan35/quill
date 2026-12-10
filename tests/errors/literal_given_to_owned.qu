@@ -1,0 +1,11 @@
+// error: `p` is declared as `own<Point>`, but it's given `Point`
+
+// A struct literal is a plain value in place; an owned one comes from an allocator
+fn f() -> void {
+    own<Point> p = .{ .y = 2.0 };
+}
+
+const Point = struct {
+    x: f64 = 0.0,
+    y: f64,
+};

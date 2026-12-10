@@ -12,6 +12,7 @@ const FnDecl = syntax.FnDecl;
 const Expr = syntax.Expr;
 const Local = syntax.Local;
 const StructDecl = syntax.StructDecl;
+const Use = syntax.Use;
 
 pub const Diagnostic = struct {
     line: u32,
@@ -42,13 +43,14 @@ pub fn lower(arena: Allocator, src: []const u8, root: ts.Node) Allocator.Error!P
             .function_declaration => try fns.append(arena, try l.function(item, null)),
             .struct_declaration => {
                 const owner = l.text(item.childByFieldName("name").?);
-                var fields: std.ArrayList(Param) = .empty;
+                var fields: std.ArrayList(syntax.StructField) = .empty;
                 var j: u32 = 0;
                 while (item.namedChild(j)) |member| : (j += 1) {
                     switch (kind(member)) {
                         .field_declaration => try fields.append(arena, .{
                             .name = l.text(member.childByFieldName("name").?),
                             .effects = try l.field_effects(member, "effects"),
+                            .has_default = member.childByFieldName("default") != null,
                         }),
                         .function_declaration => try fns.append(arena, try l.function(member, owner)),
                         else => {},
@@ -121,7 +123,7 @@ const Lowerer = struct {
     receivers: std.array_hash_map.String(?Receiver) = .empty,
     vars: std.array_hash_map.String(Var) = .empty,
     locals: std.ArrayList(Local) = .empty,
-    expressions: std.ArrayList(Expr) = .empty,
+    uses: std.ArrayList(Use) = .empty,
     loop_depth: u32 = 0,
 
     fn text(l: *Lowerer, node: ts.Node) []const u8 {
@@ -165,11 +167,11 @@ const Lowerer = struct {
         if (owner) |o| f.name = try l.qualified(o, f.name);
         l.vars.clearRetainingCapacity();
         l.locals = .empty;
-        l.expressions = .empty;
+        l.uses = .empty;
         for (f.params) |p| try l.declare(p.name, p.effects);
         f.body = try l.block(node.childByFieldName("body").?);
         f.locals = l.locals.items;
-        f.expressions = l.expressions.items;
+        f.uses = l.uses.items;
         return f;
     }
 
@@ -220,13 +222,15 @@ const Lowerer = struct {
             .declaration => return l.declaration(out, node),
             .expression_statement => {
                 const e = node.namedChild(0).?;
-                try l.note(e);
+                try l.uses.append(l.arena, .{ .statement = try l.expr(e) });
                 if (!is_call_form(e)) return l.reads(out, e);
                 if (try l.call_form(out, e)) |c| try out.append(l.arena, .{ .call = c });
             },
             .assignment => {
-                try l.note(node.childByFieldName("target").?);
-                try l.note(node.childByFieldName("value").?);
+                try l.uses.append(l.arena, .{ .assign = .{
+                    .target = try l.expr(node.childByFieldName("target").?),
+                    .value = try l.expr(node.childByFieldName("value").?),
+                } });
                 try l.reads(out, node.childByFieldName("value").?);
                 const target = node.childByFieldName("target").?;
                 const x = root_name(l, target) orelse return l.report(
@@ -236,7 +240,7 @@ const Lowerer = struct {
                 try out.append(l.arena, .{ .write = x });
             },
             .if_statement => {
-                try l.note(node.childByFieldName("condition").?);
+                try l.uses.append(l.arena, .{ .condition = try l.expr(node.childByFieldName("condition").?) });
                 try l.reads(out, node.childByFieldName("condition").?);
                 var else_body: std.ArrayList(Stmt) = .empty;
                 if (node.childByFieldName("alternative")) |alternative| try l.statement(&else_body, alternative);
@@ -246,7 +250,7 @@ const Lowerer = struct {
                 } });
             },
             .while_statement => {
-                try l.note(node.childByFieldName("condition").?);
+                try l.uses.append(l.arena, .{ .condition = try l.expr(node.childByFieldName("condition").?) });
                 var condition: std.ArrayList(Stmt) = .empty;
                 try l.reads(&condition, node.childByFieldName("condition").?);
                 l.loop_depth += 1;
@@ -325,7 +329,7 @@ const Lowerer = struct {
 
     fn return_statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         const value = node.namedChild(0) orelse return out.append(l.arena, .ret);
-        try l.note(value);
+        if (kind(value) != .error_value) try l.uses.append(l.arena, .{ .ret = try l.expr(value) });
         switch (kind(value)) {
             .error_value => try out.append(l.arena, .{ .ret_error = l.text(value.childByFieldName("name").?) }),
             .identifier, .self => try out.append(l.arena, .{ .ret_value = l.text(value) }),
@@ -492,10 +496,6 @@ const Lowerer = struct {
         }
     }
 
-    fn note(l: *Lowerer, node: ts.Node) Allocator.Error!void {
-        try l.expressions.append(l.arena, try l.expr(node));
-    }
-
     fn expr(l: *Lowerer, node: ts.Node) Allocator.Error!Expr {
         switch (kind(node)) {
             .identifier, .self => return .{ .name = l.text(node) },
@@ -528,10 +528,43 @@ const Lowerer = struct {
                 while (arguments.namedChild(i)) |a| : (i += 1) {
                     if (kind(a) != .comment) try args.append(l.arena, try l.expr(a));
                 }
-                return .{ .call = .{ .func = try l.callee_name(node.childByFieldName("function").?), .args = args.items } };
+                const callee = node.childByFieldName("function").?;
+                return .{ .call = .{
+                    .func = try l.callee_name(callee),
+                    .args = args.items,
+                    .on_value = kind(callee) == .field_expression and !l.types.contains(l.text(callee.childByFieldName("value").?)),
+                } };
             },
             .try_expression, .catch_expression => return l.expr(node.childByFieldName("value").?),
-            .struct_literal => return .struct_literal,
+            .binary_expression => {
+                const binary = try l.arena.create(Expr.Binary);
+                binary.* = .{
+                    .op = l.text(node.childByFieldName("operator").?),
+                    .left = try l.expr(node.childByFieldName("left").?),
+                    .right = try l.expr(node.childByFieldName("right").?),
+                };
+                return .{ .binary = binary };
+            },
+            .unary_expression => {
+                const unary = try l.arena.create(Expr.Unary);
+                unary.* = .{
+                    .op = l.text(node.childByFieldName("operator").?),
+                    .value = try l.expr(node.childByFieldName("value").?),
+                };
+                return .{ .unary = unary };
+            },
+            .struct_literal => {
+                var fields: std.ArrayList(Expr.FieldValue) = .empty;
+                var i: u32 = 0;
+                while (node.namedChild(i)) |child| : (i += 1) {
+                    if (kind(child) != .field_initializer) continue;
+                    try fields.append(l.arena, .{
+                        .name = l.text(child.childByFieldName("name").?),
+                        .value = try l.expr(child.childByFieldName("value").?),
+                    });
+                }
+                return .{ .struct_literal = fields.items };
+            },
             else => {
                 var parts: std.ArrayList(Expr) = .empty;
                 var i: u32 = 0;

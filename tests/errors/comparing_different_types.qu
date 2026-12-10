@@ -1,0 +1,5 @@
+// error: `==` compares values of the same type, but got `i64` and `bool`
+
+fn f(n: i64) -> void {
+    bool b = n == true;
+}

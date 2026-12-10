@@ -1,0 +1,6 @@
+// error: `+` needs two numbers of the same type, but got `i64` and `f64`
+
+fn f(n: i64, x: f64) -> void {
+    f64 y = n + x;
+}
+

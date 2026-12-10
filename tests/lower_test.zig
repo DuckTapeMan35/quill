@@ -262,7 +262,7 @@ test "structs keep their fields, and functions their declarations" {
         \\}
     );
     try std.testing.expectEqualDeep(syntax.StructDecl{ .name = "Point", .fields = &.{
-        .{ .name = "x", .effects = &.{.{ .name = "f64" }} },
+        .{ .name = "x", .effects = &.{.{ .name = "f64" }}, .has_default = true },
         .{ .name = "owner", .effects = &.{.{ .name = "own", .args = &.{"Bar"} }} },
     } }, program.structs[0]);
     try std.testing.expectEqualDeep(&[_]syntax.Local{.{
@@ -278,10 +278,11 @@ test "expressions keep their shape for the types system" {
     const program = try lower_src(arena.allocator(), "fn f(b: &Bar) -> void { g(&b.x, (1 + 2.5)); }");
     const field: syntax.Expr.Field = .{ .value = .{ .name = "b" }, .name = "x" };
     const borrowed: syntax.Expr.Borrowed = .{ .value = .{ .field = &field }, .exclusive = false };
-    try std.testing.expectEqualDeep(&[_]syntax.Expr{.{ .call = .{ .func = "g", .args = &.{
+    const sum: syntax.Expr.Binary = .{ .op = "+", .left = .{ .literal = .integer }, .right = .{ .literal = .float } };
+    try std.testing.expectEqualDeep(&[_]syntax.Use{.{ .statement = .{ .call = .{ .func = "g", .args = &.{
         .{ .borrow = &borrowed },
-        .{ .other = &.{ .{ .literal = .integer }, .{ .literal = .float } } },
-    } } }}, program.fns[0].expressions);
+        .{ .binary = &sum },
+    } } } }}, program.fns[0].uses);
 }
 
 test "a pointer is a type of its own" {

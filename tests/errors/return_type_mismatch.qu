@@ -1,0 +1,5 @@
+// error: this returns `f64`, but the function returns `i64`
+
+fn f() -> i64 {
+    return 1.5;
+}

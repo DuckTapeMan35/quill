@@ -1,0 +1,7 @@
+// error: `scale` takes `f64` as `by`, but it's given `i64`
+
+extern fn scale(by: f64) -> void;
+
+fn f() -> void {
+    scale(2);
+}

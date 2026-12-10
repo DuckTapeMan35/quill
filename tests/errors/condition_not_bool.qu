@@ -1,0 +1,7 @@
+// error: a condition must be a `bool`, but this one is `i64`
+
+fn f(n: i64) -> void {
+    if (n) {
+        return;
+    }
+}

@@ -434,7 +434,7 @@ const Checker = struct {
                     try c.require_live(env.*, x, try c.print("passing it to `{s}`", .{callee.name}));
                     if (std.mem.eql(u8, ownership(p) orelse "", "frees")) try env.put(c.arena, x, .just(.freed));
                 },
-                .ref, .ref_mut => if (held == null) {
+                .ref, .ref_mut => if (held == null and env.contains(x)) {
                     try c.require_live(env.*, x, try c.print("borrowing it for `{s}`", .{callee.name}));
                 },
             }
@@ -466,7 +466,7 @@ const Checker = struct {
                     try c.make_mut_help(b.target),
                 );
             }
-        } else {
+        } else if (env.contains(b.target)) {
             try c.require_live(env, b.target, try c.print("borrowing it as `{s}`", .{b.ref}));
         }
         try c.check_loans(b.target, b.exclusive, try c.print("take `{f}`", .{Arg.of(kind, b.target)}));

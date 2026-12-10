@@ -1,0 +1,6 @@
+// error: a `i64` can't be assigned a `f64`
+
+fn f() -> void {
+    i64 n = 1;
+    n = 2.5;
+}

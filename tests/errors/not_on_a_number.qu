@@ -1,0 +1,5 @@
+// error: `!` needs a `bool`, but this is `i64`
+
+fn f(n: i64) -> void {
+    bool b = !n;
+}

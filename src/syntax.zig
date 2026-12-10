@@ -78,13 +78,31 @@ pub const Expr = union(enum) {
     field: *const Field, // value.name
     borrow: *const Borrowed, // &value, &mut value
     call: Called, // try and catch give the call's own type
-    struct_literal, // typed by what it's assigned to, not yet
-    other: []const Expr, // a + b, !c
+    binary: *const Binary, // a + b, a == b, a && b
+    unary: *const Unary, // !a, -a
+    struct_literal: []const FieldValue, // .{ .x = 1 }: which struct depends on where it's used
+    other: []const Expr,
 
     pub const Literal = enum { integer, float, string, boolean, null };
     pub const Field = struct { value: Expr, name: []const u8 };
     pub const Borrowed = struct { value: Expr, exclusive: bool };
-    pub const Called = struct { func: ?[]const u8, args: []const Expr }; // func: null when it can't be named
+    pub const Binary = struct { op: []const u8, left: Expr, right: Expr };
+    pub const Unary = struct { op: []const u8, value: Expr };
+    pub const FieldValue = struct { name: []const u8, value: Expr };
+    pub const Called = struct {
+        func: ?[]const u8, // null when it can't be named
+        args: []const Expr,
+        on_value: bool = false, // `bar.deinit()`: `bar` goes to the first parameter, so `args` start at the second
+    };
+};
+
+pub const Use = union(enum) {
+    statement: Expr,
+    condition: Expr,
+    assign: Assign,
+    ret: Expr,
+
+    pub const Assign = struct { target: Expr, value: Expr };
 };
 
 pub const Local = struct {
@@ -93,9 +111,15 @@ pub const Local = struct {
     value: Expr,
 };
 
+pub const StructField = struct {
+    name: []const u8,
+    effects: []const Effect,
+    has_default: bool = false,
+};
+
 pub const StructDecl = struct {
     name: []const u8,
-    fields: []const Param = &.{},
+    fields: []const StructField = &.{},
 };
 
 pub const FnDecl = struct {
@@ -105,7 +129,7 @@ pub const FnDecl = struct {
     effects: []const Effect = &.{},
     body: ?[]const Stmt = &.{},
     locals: []const Local = &.{},
-    expressions: []const Expr = &.{},
+    uses: []const Use = &.{},
 
     pub fn has_call_effect(f: FnDecl, name: []const u8) bool {
         for (f.effects) |e| {

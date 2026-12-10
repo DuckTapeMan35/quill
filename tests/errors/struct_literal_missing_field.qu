@@ -1,0 +1,10 @@
+// error: `.{ ... }` leaves out `y`, which `Point` has no default for
+
+fn f() -> void {
+    Point p = .{ .x = 1.0 };
+}
+
+const Point = struct {
+    x: f64 = 0.0,
+    y: f64,
+};

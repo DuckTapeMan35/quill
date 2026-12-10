@@ -1,0 +1,15 @@
+const Point = struct {
+    x: f64 = 0.0,
+    y: f64,
+
+    pub fn scale(self: &mut Point, by: f64) -> void {
+        self.x = self.x * by;
+        self.y = self.y * by;
+    }
+};
+
+// `p` goes to `self`, so `2.0` is checked against `by`
+fn f() -> void {
+    Point p = .{ .y = 1.0 };
+    p.scale(2.0);
+}
