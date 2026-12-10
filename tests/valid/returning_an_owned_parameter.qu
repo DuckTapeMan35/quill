@@ -1,5 +1,5 @@
-// Giving `bar` back to the caller consumes it here, so it `frees`
-fn pass(bar: [own<Bar>, frees]) -> own<Bar> {
+// Giving `bar` back to the caller consumes it here, so it `moves`
+fn pass(bar: [own<Bar>, moves]) -> own<Bar> {
     return bar;
 }
 

@@ -1,0 +1,24 @@
+// error: `b` is declared `moves` but is {Freed} at exit
+extern fn create() -> !own<*Bytes>;
+extern fn destroy(x: [own<*Bytes>, frees]) -> void;
+
+fn take(b: [Buffer, moves], keep: bool) -> ?own<*Bytes> {
+    if (keep) {
+        return b.data;
+    }
+    destroy(b.data);
+    return null;
+}
+
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Buffer = struct {
+    data: own<*Bytes>,
+    len: i64 = 0,
+
+    pub fn deinit(self: [Buffer, frees]) -> void {
+        destroy(self.data);
+    }
+};

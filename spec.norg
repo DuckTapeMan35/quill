@@ -57,6 +57,7 @@
   fn flush(b: [own<Bar>, keeps]) -> !void
   fn find(list: [own<List>, keeps]) -> ?own<Item>
   fn load(path: i64) -> [fails, io]: [own<Foo>, fresh]
+  fn wrap(b: [Buffer, moves]) -> Wrapper
   @end
 
   - `x: [e1, e2]`: effects on parameter `x`
@@ -113,8 +114,11 @@
   - The checker tracks the *set* of states a value may be in. Where paths merge, the sets are unioned.
     Using, destroying or passing a value requires the set to be exactly `{Live}`, so "freed on some paths"
     is always an error.
-  - Every owned parameter declares exactly one of `keeps` (ends Live) or `frees` (ends Freed). A missing
-    one is an error, and the message suggests the right one.
+  - Every parameter that holds an owned value, whether it's `own<T>` or a struct with owned fields,
+    declares exactly one of `keeps` (ends Live), `moves` (ends Moved: returned, or stored in what's
+    returned) or `frees` (ends Freed). A missing one is an error, and the message suggests the right one.
+  - `moves` and `frees` look the same to the caller today: the value is gone. They stay separate because
+    a Freed value can never be used again, while a moved one may come back, which matters once async exists.
   - An owned value can't be passed twice in one call.
   - Every owned local must be freed or returned on every success path, or it leaks.
   - `own<Bar> c = b;` doesn't move `b`: `b` and `c` *share* one value, with one obligation between them.
@@ -186,10 +190,30 @@
     given. A literal is a plain value in place, never `own`.
   - A field read through a reference is the field's value, not a reference to it: returning it from a
     function that returns `&Item` takes `return &list.head;`.
-  - Built: copies, and sharing of `own<T>` values.
-  - Not built yet: structs holding `own` or `&mut` fields (copied without checks for now), the `moves`
-    effect for a parameter that keeps the value it's given, and `?own<T>` locals.
+    - A struct with an `own` field isn't `own` itself. The field carries the obligation, just as a return
+    type does: in `Buffer buf`, `buf.data` must be consumed, either on its own or by passing `buf` to a
+    `frees` or `moves` parameter. Plain fields like `buf.len` are separate copies and never involve
+    ownership.
   - There are no implicit number conversions: `i64 n = 1.5;` and `f64 x = 1;` are errors.
+  - A struct literal gives each field its value: `.{ .data = p }` shares `p` with `buf.data`.
+  - Built: copies, sharing, owned fields, and `moves`.
+  - Not built yet: `&mut` fields, owned fields inside an `own` value (it is opaque, and storing an owned
+    value in one is an error), method calls on a field (`w.inner.deinit()`; write `Buffer.deinit(w.inner)`),
+    and `?own<T>` locals.
+@code quill
+  const Buffer = struct {
+      data: own<*Bytes>,
+      len: i64 = 0,
+
+      pub fn deinit(self: [Buffer, frees]) -> void {
+          destroy(self.data);
+      }
+  };
+
+  fn wrap(b: [Buffer, moves]) -> Wrapper {
+      return .{ .inner = b };
+  }
+@end
 
   @code quill
   own<File> file = try File.open(name);         // a File, in place; must be closed

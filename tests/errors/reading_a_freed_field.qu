@@ -1,0 +1,22 @@
+// error: reading it needs `buf.data` to be Live, but it may be {Freed}
+extern fn create() -> !own<*Bytes>;
+extern fn destroy(x: [own<*Bytes>, frees]) -> void;
+
+fn f() -> !void {
+    Buffer buf = .{ .data = try create() };
+    destroy(buf.data);
+    i64 n = buf.data.n;
+}
+
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Buffer = struct {
+    data: own<*Bytes>,
+    len: i64 = 0,
+
+    pub fn deinit(self: [Buffer, frees]) -> void {
+        destroy(self.data);
+    }
+};

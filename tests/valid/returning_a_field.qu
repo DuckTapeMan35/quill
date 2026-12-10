@@ -1,0 +1,26 @@
+extern fn create() -> !own<*Bytes>;
+extern fn destroy(x: [own<*Bytes>, frees]) -> void;
+
+// `b` holds only `data`, and it's given back, so `b` `moves`
+fn take(b: [Buffer, moves]) -> own<*Bytes> {
+    return b.data;
+}
+
+fn f() -> !void {
+    Buffer buf = .{ .data = try create() };
+    own<*Bytes> d = take(buf);
+    destroy(d);
+}
+
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Buffer = struct {
+    data: own<*Bytes>,
+    len: i64 = 0,
+
+    pub fn deinit(self: [Buffer, frees]) -> void {
+        destroy(self.data);
+    }
+};

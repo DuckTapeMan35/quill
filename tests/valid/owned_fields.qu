@@ -1,0 +1,25 @@
+extern fn create() -> !own<*Bytes>;
+extern fn destroy(x: [own<*Bytes>, frees]) -> void;
+
+// `buf.data` must be consumed; `len` is only data, and each copy of it is separate
+fn f() -> !void {
+    own<*Bytes> p = try create();
+    Buffer buf = .{ .data = p };
+    Buffer other = buf;
+    other.len = 3;
+    i64 n = buf.len + other.len + p.n;
+    buf.deinit();
+}
+
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Buffer = struct {
+    data: own<*Bytes>,
+    len: i64 = 0,
+
+    pub fn deinit(self: [Buffer, frees]) -> void {
+        destroy(self.data);
+    }
+};

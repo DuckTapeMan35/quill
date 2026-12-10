@@ -159,8 +159,8 @@ test "local references, reads and writes" {
         \\}
     , &.{
         .{ .borrow = .{ .ref = "m", .target = "bar", .exclusive = true } },
-        .{ .read = "bar" },
-        .{ .write = "m" },
+        .{ .read = "bar.y" },
+        .{ .write = "m.x" },
     });
 }
 
@@ -206,7 +206,7 @@ test "computed arguments are temporaries" {
         .{ .let_call = .{ .name = "make()", .call = .{ .func = "make" } } },
         .{ .call = .{ .func = "free", .args = &.{.{ .value = "make()" }} } },
         .{ .call = .{ .func = "show", .args = &.{.{ .ref = "b" }} } },
-        .{ .read = "n" },
+        .{ .share = .{ .name = ".{ .x = n }.x", .source = "n" } },
         .{ .call = .{ .func = "put", .args = &.{.{ .value = ".{ .x = n }" }} } },
     });
 }
@@ -218,22 +218,53 @@ test "a returned call is returned by its temporary" {
     });
 }
 
-test "a name given whole is shared, and a whole assignment replaces" {
+test "a value given whole is shared, and an assignment replaces" {
     try expect_body(
         \\fn f(a: Point) -> void {
         \\    Point b = a;
         \\    b = a;
         \\    b = .{ .x = a.x };
-        \\    b.x = a.x;
+        \\    b.x = a.x + 1;
+        \\    b.x += 1;
         \\}
     , &.{
         .{ .share = .{ .name = "b", .source = "a" } },
         .{ .reassign = "b" },
         .{ .share = .{ .name = "b", .source = "a" } },
-        .{ .read = "a" },
         .{ .reassign = "b" },
-        .{ .read = "a" },
-        .{ .write = "b" },
+        .{ .share = .{ .name = "b.x", .source = "a.x" } },
+        .{ .read = "a.x" },
+        .{ .write = "b.x" },
+        .{ .read = "b.x" },
+        .{ .write = "b.x" },
+    });
+}
+
+test "fields of a literal are given their values one by one" {
+    try expect_body(
+        \\fn f(p: Bytes) -> !Buffer {
+        \\    Buffer buf = .{ .data = p, .len = 1, .more = try make(), .inner = .{ .x = p.x } };
+        \\    return .{ .data = buf.data };
+        \\}
+    , &.{
+        .{ .share = .{ .name = "buf.data", .source = "p" } },
+        .{ .let_call = .{ .name = "buf.more", .call = .{ .func = "make", .on_error = .propagate } } },
+        .{ .share = .{ .name = "buf.inner.x", .source = "p.x" } },
+        .{ .share = .{ .name = ".{ .data = buf.data }.data", .source = "buf.data" } },
+        .{ .ret_value = ".{ .data = buf.data }" },
+    });
+}
+
+test "a field is passed and returned as itself, unless read through a reference" {
+    try expect_body(
+        \\fn f(b: Buffer, r: &Buffer) -> i64 {
+        \\    free(b.data);
+        \\    return r.len;
+        \\}
+    , &.{
+        .{ .call = .{ .func = "free", .args = &.{.{ .value = "b.data" }} } },
+        .{ .read = "r.len" },
+        .ret_computed,
     });
 }
 
@@ -244,7 +275,11 @@ test "assigning a call replaces the value with the call's" {
         \\}
     , &.{
         .{ .reassign = "b" },
-        .{ .let_call = .{ .name = "b", .call = .{ .func = "alloc", .args = &.{.{ .value = "n" }}, .on_error = .propagate } } },
+        .{ .let_call = .{ .name = "b", .call = .{
+            .func = "alloc",
+            .args = &.{.{ .value = "n" }},
+            .on_error = .propagate,
+        } } },
     });
 }
 
@@ -258,11 +293,11 @@ test "conditions are read before the if" {
         \\    }
         \\}
     , &.{
-        .{ .read = "b" },
+        .{ .read = "b.x" },
         .{ .if_else = .{
             .then_body = &.{.{ .ret_error = "Big" }},
             .else_body = &.{
-                .{ .read = "b" },
+                .{ .read = "b.ok" },
                 .{ .if_else = .{ .then_body = &.{.ret} } },
             },
         } },

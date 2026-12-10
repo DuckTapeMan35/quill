@@ -1,0 +1,26 @@
+// error: `buf` is passed to `both` twice, as `buf` and `buf.data`
+extern fn create() -> !own<*Bytes>;
+extern fn destroy(x: [own<*Bytes>, frees]) -> void;
+
+fn both(b: [Buffer, frees], d: [own<*Bytes>, frees]) -> void {
+    Buffer.deinit(b);
+    destroy(d);
+}
+
+fn f() -> !void {
+    Buffer buf = .{ .data = try create() };
+    both(buf, buf.data);
+}
+
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Buffer = struct {
+    data: own<*Bytes>,
+    len: i64 = 0,
+
+    pub fn deinit(self: [Buffer, frees]) -> void {
+        destroy(self.data);
+    }
+};

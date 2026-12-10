@@ -1,0 +1,21 @@
+// error: `b` is declared `frees` but is {Moved} at exit
+fn wrap(b: [Buffer, frees]) -> Wrapper {
+    return .{ .inner = b };
+}
+
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Buffer = struct {
+    data: own<*Bytes>,
+    len: i64 = 0,
+
+    pub fn deinit(self: [Buffer, frees]) -> void {
+        destroy(self.data);
+    }
+};
+
+const Wrapper = struct {
+    inner: Buffer,
+};

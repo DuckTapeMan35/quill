@@ -42,14 +42,28 @@ fn has_effect(effects: []const Effect, name: []const u8) bool {
     return find_effect(effects, name) != null;
 }
 
-fn is_owned(p: Param) bool {
-    return has_effect(p.effects, "own");
-}
-
 fn ownership(p: Param) ?[]const u8 {
     if (has_effect(p.effects, "frees")) return "frees";
+    if (has_effect(p.effects, "moves")) return "moves";
     if (has_effect(p.effects, "keeps")) return "keeps";
     return null;
+}
+
+fn is_under(k: []const u8, x: []const u8) bool {
+    if (std.mem.eql(u8, k, x)) return true;
+    return k.len > x.len and std.mem.startsWith(u8, k, x) and k[x.len] == '.';
+}
+
+fn overlaps(a: []const u8, b: []const u8) bool {
+    return is_under(a, b) or is_under(b, a);
+}
+
+fn root(x: []const u8) []const u8 {
+    if (x.len == 0 or x[0] == '.') return x;
+    for (x) |ch| {
+        if (!std.ascii.isAlphanumeric(ch) and ch != '_' and ch != '.') return x;
+    }
+    return x[0 .. std.mem.indexOfScalar(u8, x, '.') orelse x.len];
 }
 
 fn param_kind(p: Param) Arg.Kind {
@@ -58,10 +72,10 @@ fn param_kind(p: Param) Arg.Kind {
     return .value;
 }
 
-fn why_passed(p: Param) []const u8 {
+fn why_passed(p: Param, owned: bool) []const u8 {
     if (has_effect(p.effects, "ref")) return "only reads it";
     if (has_effect(p.effects, "refmut")) return "may change it";
-    if (is_owned(p)) return "takes ownership of it";
+    if (owned) return "takes ownership of it";
     return "takes it by value";
 }
 
@@ -79,21 +93,14 @@ fn from_index(f: *const FnDecl) ?usize {
     return null;
 }
 
-fn returns_value(f: *const FnDecl) bool {
-    return returns_owned(f) or return_kind(f) != null;
-}
-
 fn ref_text(kind: Arg.Kind) []const u8 {
     return if (kind == .ref_mut) "&mut" else "&";
 }
 
-fn returns_owned(f: ?*const FnDecl) bool {
-    return if (f) |callee| has_effect(callee.returns, "own") else false;
-}
-
 fn fitting_effect(s: HeapSet) ?[]const u8 {
     if (s.is_exactly(.live)) return "keeps";
-    if (!s.set.contains(.live)) return "frees";
+    if (s.is_exactly(.freed)) return "frees";
+    if (s.is_exactly(.moved)) return "moves";
     return null;
 }
 
@@ -103,6 +110,7 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, fns: []const
     for (fns) |*f| {
         var c: Checker = .{
             .arena = arena,
+            .structs = structs,
             .fns = fns,
             .self = f,
             .diagnostics = &diagnostics,
@@ -118,6 +126,7 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, fns: []const
 
 const Checker = struct {
     arena: Allocator,
+    structs: []const StructDecl,
     fns: []const FnDecl,
     self: *const FnDecl,
     diagnostics: *std.ArrayList(Diagnostic),
@@ -170,15 +179,16 @@ const Checker = struct {
                     );
                 }
             }
-        } else if (env.contains(x) or returns_owned(f)) {
-            if (!returns_owned(f)) {
+        } else {
+            // A value with nothing owned in it is a copy, which the type system has already checked
+            if ((try c.keys(env, x, false)).len > 0 and !try c.gives(f)) {
                 try c.report(
                     try c.print("`return {s}` gives away `{s}`, but `{s}` doesn't return an owned value", .{ x, x, f.name }),
                     "declare an owned return, e.g. `-> own<Bar>`",
                 );
             }
             try c.require_live(env, x, "returning it");
-            if (env.contains(x)) try c.consume(&env, x, .moved);
+            try c.consume(&env, x, .moved);
         }
         try c.check_success_exit(env);
     }
@@ -210,10 +220,10 @@ const Checker = struct {
     fn check_fn(c: *Checker) Allocator.Error!void {
         var env: Env = .empty;
         for (c.self.params) |p| {
-            if (is_owned(p)) try env.put(c.arena, p.name, .just(.live));
+            for (try c.leaves(p.effects, p.name)) |k| try env.put(c.arena, k, .just(.live));
         }
         const at_end = try c.check_block(env, c.self.body.?) orelse return;
-        if (returns_value(c.self)) {
+        if (try c.returns_value(c.self)) {
             try c.report(
                 try c.print("`{s}` can reach its end without returning a value", .{c.self.name}),
                 "end every path with `return`",
@@ -235,49 +245,40 @@ const Checker = struct {
     fn check_stmt(c: *Checker, before: Env, s: Stmt) Allocator.Error!?Env {
         var env = before;
         switch (s) {
-            // Untracked names, like an i64 local, have nothing to check
             .read => |x| {
-                try c.check_loans(x, false, try c.print("read `{s}`", .{x}));
-                if (c.ref_kind(x) == null and env.contains(x)) try c.require_live(env, x, "reading it");
+                try c.check_loans(x, false, try c.print("read `{s}`", .{root(x)}));
+                if (c.ref_kind(x) == null) try c.require_live(env, x, "reading it");
             },
-            .write => |x| {
-                try c.check_loans(x, true, try c.print("write `{s}`", .{x}));
-                if (c.ref_kind(x) == .ref) {
-                    try c.report(
-                        try c.print("`{s}` is a `&` reference, so it can't be written through", .{x}),
-                        try c.make_mut_help(x),
-                    );
-                } else if (c.ref_kind(x) == null and env.contains(x)) {
-                    try c.require_live(env, x, "writing it");
-                    try c.change(&env, x);
+            .write => |x| try c.check_write(&env, x),
+            .share => |sh| {
+                try c.check_loans(sh.source, false, try c.print("read `{s}`", .{root(sh.source)}));
+                if (c.ref_kind(sh.source) == null) {
+                    try c.require_live(env, sh.source, "reading it");
+                    for (try c.keys(env, sh.source, false)) |k| {
+                        const to = try c.print("{s}{s}", .{ sh.name, k[sh.source.len..] });
+                        if (owned_around(env, to)) |outer| {
+                            try c.report(
+                                try c.print("`{s}` can't be stored inside `{s}`, an `own` value, yet", .{ k, outer }),
+                                "keep it in a struct that isn't `own`",
+                            );
+                        }
+                        try env.put(c.arena, to, env.get(k).?);
+                        try c.shares.put(c.arena, to, k);
+                    }
                 }
             },
-            // Sharing is a read; values without an obligation, like a `Point`, are just copied
-            .share => |sh| {
-                try c.check_loans(sh.source, false, try c.print("read `{s}`", .{sh.source}));
-                if (c.ref_kind(sh.source) == null) if (env.get(sh.source)) |state| {
-                    try c.require_live(env, sh.source, try c.print("sharing it with `{s}`", .{sh.name}));
-                    try env.put(c.arena, sh.name, state);
-                    try c.shares.put(c.arena, sh.name, sh.source);
-                };
-            },
             .reassign => |x| {
-                try c.check_loans(x, true, try c.print("replace `{s}`", .{x}));
-                if (c.ref_kind(x) == .ref) {
-                    try c.report(
-                        try c.print("`{s}` is a `&` reference, so it can't be written through", .{x}),
-                        try c.make_mut_help(x),
-                    );
-                } else if (env.get(x)) |old| {
+                if (c.ref_kind(x) != null or owned_around(env, x) != null) return c.check_write_then(env, x);
+                try c.check_loans(x, true, try c.print("replace `{s}`", .{root(x)}));
+                for (try c.keys(env, x, false)) |k| {
                     // Unless a sharer still holds the old value, nothing could consume it
-                    if (old.set.contains(.live) and !try c.other_holder(env, x, null)) {
+                    if (env.get(k).?.set.contains(.live) and !try c.other_holder(env, k, null)) {
                         try c.report(
-                            try c.print("`{s}` is replaced while it may still be Live, so its old value leaks", .{x}),
-                            try c.print("free `{s}` before giving it a new value", .{x}),
+                            try c.print("`{s}` is replaced while it may still be Live, so its old value leaks", .{k}),
+                            try c.print("free `{s}` before giving it a new value", .{k}),
                         );
                     }
-                    try c.unshare(x);
-                    try env.put(c.arena, x, .just(.live));
+                    try c.unshare(k);
                 }
             },
             .call => |call| return c.check_call(env, call, null),
@@ -288,7 +289,7 @@ const Checker = struct {
                 return c.merge(then_end, else_end);
             },
             .ret => {
-                if (returns_value(c.self)) {
+                if (try c.returns_value(c.self)) {
                     try c.report(try c.print("`return;` in `{s}`, which returns a value", .{c.self.name}), null);
                 }
                 try c.check_success_exit(env);
@@ -300,7 +301,7 @@ const Checker = struct {
             },
             // Gap: a computed reference like `list.head` isn't checked against `from<...>`
             .ret_computed => {
-                if (returns_owned(c.self)) {
+                if (try c.gives(c.self)) {
                     try c.report(
                         try c.print("`{s}` returns an owned value, which can only be returned by name for now", .{c.self.name}),
                         "declare it first, then `return` it",
@@ -328,6 +329,25 @@ const Checker = struct {
             },
         }
         return env;
+    }
+
+    fn check_write_then(c: *Checker, before: Env, x: []const u8) Allocator.Error!?Env {
+        var env = before;
+        try c.check_write(&env, x);
+        return env;
+    }
+
+    fn check_write(c: *Checker, env: *Env, x: []const u8) Allocator.Error!void {
+        try c.check_loans(x, true, try c.print("write `{s}`", .{root(x)}));
+        if (c.ref_kind(x) == .ref) {
+            try c.report(
+                try c.print("`{s}` is a `&` reference, so it can't be written through", .{root(x)}),
+                try c.make_mut_help(root(x)),
+            );
+        } else if (c.ref_kind(x) == null) {
+            try c.require_live(env.*, x, "writing it");
+            try c.change(env, x);
+        }
     }
 
     fn check_loop(c: *Checker, entry: Env, l: Stmt.Loop) Allocator.Error!?Env {
@@ -386,7 +406,7 @@ const Checker = struct {
     fn check_call(c: *Checker, before: Env, call: Call, declares: ?[]const u8) Allocator.Error!?Env {
         var env = try before.clone(c.arena);
         const callee = try c.apply_call(&env, call);
-        const owned = returns_owned(callee);
+        const owned = try c.gives(callee);
         if (declares == null and owned) {
             try c.report(
                 try c.print("`{s}` returns an owned value, but it's dropped here, so it leaks", .{call.func}),
@@ -394,7 +414,7 @@ const Checker = struct {
             );
         }
         if (declares) |x| {
-            if (owned) try env.put(c.arena, x, .just(.live));
+            if (callee) |f| for (try c.leaves(f.returns, x)) |k| try env.put(c.arena, k, .just(.live));
             if (callee) |f| if (return_kind(f)) |kind| if (from_index(f)) |i| if (i < call.args.len) {
                 try c.local_refs.put(c.arena, x, .{ .kind = kind, .target = call.args[i].name() });
             };
@@ -418,7 +438,7 @@ const Checker = struct {
                     if (declares) |x| try c.check_same_ownership(x, call, owned, false);
                     return c.merge(env, before);
                 };
-                if (declares) |x| try c.check_same_ownership(x, call, owned, returns_owned(c.find_fn(r.func)));
+                if (declares) |x| try c.check_same_ownership(x, call, owned, try c.gives(c.find_fn(r.func)));
                 return c.merge(env, try c.check_call(before, r.*, declares));
             },
         }
@@ -448,7 +468,8 @@ const Checker = struct {
         for (callee.params, call.args) |p, a| {
             const x = a.name();
             const held = c.ref_kind(x);
-            if (held != null and is_owned(p)) {
+            const owned = (try c.leaves(p.effects, x)).len > 0;
+            if (held != null and owned) {
                 try c.report(
                     try c.print("`{s}` is only borrowed, so it can't be given to `{s}`", .{ x, callee.name }),
                     try c.print("`{s}` takes ownership of it, and only the owner of a value can give it away", .{callee.name}),
@@ -466,23 +487,28 @@ const Checker = struct {
                 const expected = Arg.of(param_kind(p), x);
                 try c.report(
                     try c.print("`{s}` expects `{f}`, but got {s}", .{ callee.name, expected, try c.describe(a) }),
-                    try c.print("`{s}` {s}; pass `{f}`", .{ callee.name, why_passed(p), expected }),
+                    try c.print("`{s}` {s}; pass `{f}`", .{ callee.name, why_passed(p, owned), expected }),
                 );
                 continue;
             }
             switch (a) {
-                .value => if (is_owned(p)) {
+                .value => if (owned) {
                     try c.require_live(env.*, x, try c.print("passing it to `{s}`", .{callee.name}));
-                    if (std.mem.eql(u8, ownership(p) orelse "", "frees")) try c.consume(env, x, .freed) else try c.change(env, x);
+                    const effect = ownership(p) orelse "";
+                    if (std.mem.eql(u8, effect, "frees")) {
+                        try c.consume(env, x, .freed);
+                    } else if (std.mem.eql(u8, effect, "moves")) {
+                        try c.consume(env, x, .moved);
+                    } else try c.change(env, x);
                 },
                 // Untracked values, like an i64, have nothing to check
-                .ref, .ref_mut => if (held == null and env.contains(x)) {
+                .ref, .ref_mut => if (held == null) {
                     try c.require_live(env.*, x, try c.print("borrowing it for `{s}`", .{callee.name}));
                     if (a == .ref_mut) try c.change(env, x);
                 },
             }
             // A value that isn't owned is copied into the call, which only reads it
-            const exclusive = c.passed_kind(a) == .ref_mut or (c.passed_kind(a) == .value and is_owned(p));
+            const exclusive = c.passed_kind(a) == .ref_mut or (c.passed_kind(a) == .value and owned);
             try c.check_loans(x, exclusive, try c.print("pass `{f}` to `{s}`", .{ a, callee.name }));
         }
         return callee;
@@ -490,9 +516,9 @@ const Checker = struct {
 
     fn check_aliasing(c: *Checker, env: Env, callee: *const FnDecl, args: []const Arg) Allocator.Error!void {
         for (args, 0..) |a, i| {
-            if (!env.contains(a.name()) and c.ref_kind(a.name()) == null) continue;
+            if ((try c.keys(env, a.name(), true)).len == 0 and c.ref_kind(a.name()) == null) continue;
             for (args[i + 1 ..]) |b| {
-                if (!std.mem.eql(u8, a.name(), b.name())) continue;
+                if (!overlaps(a.name(), b.name())) continue;
                 if (c.passed_kind(a) == .ref and c.passed_kind(b) == .ref) continue;
                 try c.report(
                     try c.print("`{s}` is passed to `{s}` twice, as `{f}` and `{f}`", .{ a.name(), callee.name, a, b }),
@@ -511,7 +537,7 @@ const Checker = struct {
                     try c.make_mut_help(b.target),
                 );
             }
-        } else if (env.contains(b.target)) {
+        } else {
             try c.require_live(env.*, b.target, try c.print("borrowing it as `{s}`", .{b.ref}));
             if (b.exclusive) try c.change(env, b.target);
         }
@@ -519,7 +545,8 @@ const Checker = struct {
         try c.local_refs.put(c.arena, b.ref, .{ .kind = kind, .target = b.target });
     }
 
-    fn check_loans(c: *Checker, x: []const u8, exclusive: bool, op: []const u8) Allocator.Error!void {
+    fn check_loans(c: *Checker, path: []const u8, exclusive: bool, op: []const u8) Allocator.Error!void {
+        const x = root(path);
         var it = c.local_refs.iterator();
         while (it.next()) |entry| {
             const r = entry.key_ptr.*;
@@ -597,15 +624,53 @@ const Checker = struct {
     }
 
     fn change(c: *Checker, env: *Env, x: []const u8) Allocator.Error!void {
-        for ((try c.group(x))[1..]) |m| {
-            if (env.contains(m)) try env.put(c.arena, m, .just(.changed));
+        for (try c.keys(env.*, x, true)) |k| {
+            for ((try c.group(k))[1..]) |m| {
+                if (env.contains(m)) try env.put(c.arena, m, .just(.changed));
+            }
         }
     }
 
     fn consume(c: *Checker, env: *Env, x: []const u8, h: states.Heap) Allocator.Error!void {
-        for (try c.group(x)) |m| {
-            if (env.contains(m)) try env.put(c.arena, m, .just(h));
+        for (try c.keys(env.*, x, false)) |k| {
+            for (try c.group(k)) |m| {
+                if (env.contains(m)) try env.put(c.arena, m, .just(h));
+            }
         }
+    }
+
+    fn keys(c: *Checker, env: Env, x: []const u8, around: bool) Allocator.Error![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        for (env.keys()) |k| {
+            if (is_under(k, x) or (around and is_under(x, k))) try out.append(c.arena, k);
+        }
+        return out.items;
+    }
+
+    fn leaves(c: *Checker, effects: []const Effect, x: []const u8) Allocator.Error![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        try c.collect_leaves(&out, effects, x);
+        return out.items;
+    }
+
+    fn collect_leaves(c: *Checker, out: *std.ArrayList([]const u8), effects: []const Effect, x: []const u8) Allocator.Error!void {
+        if (has_effect(effects, "ref") or has_effect(effects, "refmut")) return;
+        if (has_effect(effects, "own")) return out.append(c.arena, x);
+        for (effects) |e| {
+            for (c.structs) |st| {
+                if (!std.mem.eql(u8, st.name, e.name)) continue;
+                for (st.fields) |field| try c.collect_leaves(out, field.effects, try c.print("{s}.{s}", .{ x, field.name }));
+            }
+        }
+    }
+
+    fn gives(c: *Checker, f: ?*const FnDecl) Allocator.Error!bool {
+        const callee = f orelse return false;
+        return (try c.leaves(callee.returns, "result")).len > 0;
+    }
+
+    fn returns_value(c: *Checker, f: *const FnDecl) Allocator.Error!bool {
+        return try c.gives(f) or return_kind(f) != null;
     }
 
     // Gap: this is for every path, so `if (k) { c = make(); }` also unshares `c` where `k` is false
@@ -621,7 +686,8 @@ const Checker = struct {
         return c.print("make `{s}` a `&mut` {s}", .{ x, if (is_param(c.self, x)) "parameter" else "borrow" });
     }
 
-    fn ref_kind(c: *Checker, x: []const u8) ?Arg.Kind {
+    fn ref_kind(c: *Checker, path: []const u8) ?Arg.Kind {
+        const x = root(path);
         if (c.local_refs.get(x)) |r| return r.kind;
         for (c.self.params) |p| {
             if (!std.mem.eql(u8, p.name, x)) continue;
@@ -665,13 +731,12 @@ const Checker = struct {
     }
 
     fn require_live(c: *Checker, env: Env, x: []const u8, action: []const u8) Allocator.Error!void {
-        const s = env.get(x) orelse {
-            return c.report(try c.print("`{s}` is not an owned value in scope", .{x}), null);
-        };
-        if (!s.is_exactly(.live)) {
+        for (try c.keys(env, x, true)) |k| {
+            const s = env.get(k).?;
+            if (s.is_exactly(.live)) continue;
             try c.report(
-                try c.print("{s} needs `{s}` to be Live, but it may be {f}", .{ action, x, s }),
-                if (s.set.contains(.changed)) try c.print("a value sharing `{s}` was written to, and after that only it can be used", .{x}) else null,
+                try c.print("{s} needs `{s}` to be Live, but it may be {f}", .{ action, k, s }),
+                if (s.set.contains(.changed)) try c.print("a value sharing `{s}` was written to, and after that only it can be used", .{k}) else null,
             );
         }
     }
@@ -691,8 +756,10 @@ const Checker = struct {
     fn check_success_exit(c: *Checker, env: Env) Allocator.Error!void {
         const same_on_every_path = "it must end in the same state on every path";
         for (c.self.params) |p| {
-            if (!is_owned(p)) continue;
-            const s = try c.group_state(env, p.name);
+            const owned = try c.leaves(p.effects, p.name);
+            if (owned.len == 0) continue;
+            var s: HeapSet = .{ .set = .empty };
+            for (owned) |k| s = s.merge(try c.group_state(env, k));
             const fit = fitting_effect(s);
             if (ownership(p)) |declared| {
                 if (fit == null or !std.mem.eql(u8, fit.?, declared)) {
@@ -728,9 +795,9 @@ const Checker = struct {
 
 fn mentions(s: Stmt, x: []const u8) bool {
     return switch (s) {
-        .read, .write, .reassign, .ret_value => |y| std.mem.eql(u8, x, y),
-        .share => |sh| std.mem.eql(u8, x, sh.name) or std.mem.eql(u8, x, sh.source),
-        .borrow => |b| std.mem.eql(u8, x, b.target),
+        .read, .write, .reassign, .ret_value => |y| overlaps(x, y),
+        .share => |sh| overlaps(x, sh.name) or overlaps(x, sh.source),
+        .borrow => |b| overlaps(x, b.target),
         .call => |call| call_mentions(call, x),
         .let_call => |let| call_mentions(let.call, x),
         .if_else => |b| block_mentions(b.then_body, x) or block_mentions(b.else_body, x),
@@ -741,7 +808,7 @@ fn mentions(s: Stmt, x: []const u8) bool {
 
 fn call_mentions(call: Call, x: []const u8) bool {
     for (call.args) |a| {
-        if (std.mem.eql(u8, x, a.name())) return true;
+        if (overlaps(x, a.name())) return true;
     }
     return switch (call.on_error) {
         .cannot_fail, .propagate => false,
@@ -781,9 +848,16 @@ fn same(a: Env, b: Env) bool {
     return true;
 }
 
+fn owned_around(env: Env, x: []const u8) ?[]const u8 {
+    for (env.keys()) |k| {
+        if (!std.mem.eql(u8, k, x) and is_under(x, k)) return k;
+    }
+    return null;
+}
+
 fn any_param(f: *const FnDecl, names: []const []const u8) bool {
     for (names) |x| {
-        if (is_param(f, x)) return true;
+        if (is_param(f, root(x))) return true;
     }
     return false;
 }

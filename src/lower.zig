@@ -233,20 +233,15 @@ const Lowerer = struct {
                 } });
                 const value = node.childByFieldName("value").?;
                 const target = node.childByFieldName("target").?;
-                const x = root_name(l, target) orelse return l.report(
-                    target,
-                    "only names and their fields can be assigned to for now",
-                );
+                const x = try l.path_of(target) orelse return l.report(target, "only names and their fields can be assigned to for now");
                 const whole = kind(target) == .identifier or kind(target) == .self;
-                if (whole and (kind(value) == .identifier or kind(value) == .self)) {
-                    try out.append(l.arena, .{ .reassign = x });
-                    return out.append(l.arena, .{ .share = .{ .name = x, .source = l.text(value) } });
+                // `n += 1` reads `n` and computes the new value from it
+                if (!eql(l.text(node.childByFieldName("operator").?), "=")) {
+                    try out.append(l.arena, .{ .read = x });
+                    try l.reads(out, value);
+                    return out.append(l.arena, if (whole) .{ .reassign = x } else .{ .write = x });
                 }
-                if (whole and is_call_form(value)) {
-                    const c = try l.call_form(out, value) orelse return;
-                    try out.append(l.arena, .{ .reassign = x });
-                    return out.append(l.arena, .{ .let_call = .{ .name = x, .call = c } });
-                }
+                if (try l.given(out, x, value, .{ .reassign = x })) return;
                 try l.reads(out, value);
                 try out.append(l.arena, if (whole) .{ .reassign = x } else .{ .write = x });
             },
@@ -331,31 +326,78 @@ const Lowerer = struct {
                 .exclusive = kind(value.namedChild(0).?) == .mutable,
             } });
         }
-        if (kind(value) == .identifier or kind(value) == .self) {
-            return out.append(l.arena, .{ .share = .{ .name = name, .source = l.text(value) } });
+        if (!try l.given(out, name, value, null)) try l.reads(out, value);
+    }
+
+    fn given(l: *Lowerer, out: *std.ArrayList(Stmt), x: []const u8, value: ts.Node, replace: ?Stmt) Allocator.Error!bool {
+        if (is_call_form(value)) {
+            // The call runs before `x` is replaced
+            const c = try l.call_form(out, value) orelse return true;
+            if (replace) |r| try out.append(l.arena, r);
+            try out.append(l.arena, .{ .let_call = .{ .name = x, .call = c } });
+            return true;
         }
-        if (!is_call_form(value)) return l.reads(out, value);
-        if (try l.call_form(out, value)) |c| try out.append(
-            l.arena,
-            .{ .let_call = .{ .name = name, .call = c } },
-        );
+        if (kind(value) == .struct_literal) {
+            if (replace) |r| try out.append(l.arena, r);
+            try l.literal_fields(out, x, value);
+            return true;
+        }
+        const source = try l.path_of(value) orelse return false;
+        if (replace) |r| try out.append(l.arena, r);
+        try out.append(l.arena, .{ .share = .{ .name = x, .source = source } });
+        return true;
+    }
+
+    fn literal_fields(l: *Lowerer, out: *std.ArrayList(Stmt), x: []const u8, node: ts.Node) Allocator.Error!void {
+        var i: u32 = 0;
+        while (node.namedChild(i)) |child| : (i += 1) {
+            if (kind(child) != .field_initializer) continue;
+            const field = try std.fmt.allocPrint(l.arena, "{s}.{s}", .{ x, l.text(child.childByFieldName("name").?) });
+            const value = child.childByFieldName("value").?;
+            if (!try l.given(out, field, value, null)) try l.reads(out, value);
+        }
+    }
+
+    fn path_of(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
+        return switch (kind(node)) {
+            .identifier, .self => l.text(node),
+            .field_expression => if (try l.path_of(node.childByFieldName("value").?)) |base|
+                try std.fmt.allocPrint(l.arena, "{s}.{s}", .{ base, l.text(node.childByFieldName("field").?) })
+            else
+                null,
+            else => null,
+        };
+    }
+
+    fn through_ref(l: *Lowerer, x: []const u8) bool {
+        const name = x[0 .. std.mem.indexOfScalar(u8, x, '.') orelse x.len];
+        return if (l.vars.get(name)) |v| v.is_ref else false;
     }
 
     fn return_statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         const value = node.namedChild(0) orelse return out.append(l.arena, .ret);
         if (kind(value) != .error_value) try l.uses.append(l.arena, .{ .ret = try l.expr(value) });
         switch (kind(value)) {
-            .error_value => try out.append(l.arena, .{ .ret_error = l.text(value.childByFieldName("name").?) }),
-            .identifier, .self => try out.append(l.arena, .{ .ret_value = l.text(value) }),
+            .error_value => return out.append(l.arena, .{ .ret_error = l.text(value.childByFieldName("name").?) }),
+            .identifier, .self => return out.append(l.arena, .{ .ret_value = l.text(value) }),
+            // `return buf.data;` gives the field away, unless it's only read through a reference
+            .field_expression => if (try l.path_of(value)) |x| if (!l.through_ref(x)) {
+                return out.append(l.arena, .{ .ret_value = x });
+            },
+            // `return .{ .data = p };` builds the value under its own text, then gives it away
+            .struct_literal => {
+                try l.literal_fields(out, l.text(value), value);
+                return out.append(l.arena, .{ .ret_value = l.text(value) });
+            },
             // `return Bar.init();` returns the call's result by its temporary's name
             .call_expression, .try_expression, .catch_expression => {
                 if (try l.temporary(out, value)) try out.append(l.arena, .{ .ret_value = l.text(value) });
+                return;
             },
-            else => {
-                try l.reads(out, value);
-                try out.append(l.arena, .ret_computed);
-            },
+            else => {},
         }
+        try l.reads(out, value);
+        try out.append(l.arena, .ret_computed);
     }
 
     fn call_form(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!?Call {
@@ -467,6 +509,13 @@ const Lowerer = struct {
     fn operand(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!?Arg {
         switch (kind(node)) {
             .identifier, .self => return .{ .value = l.text(node) },
+            // `free(buf.data)` passes the field itself
+            .field_expression => if (try l.path_of(node)) |x| return .{ .value = x },
+            // A literal argument is built under its own text, like any other temporary
+            .struct_literal => {
+                try l.literal_fields(out, l.text(node), node);
+                return .{ .value = l.text(node) };
+            },
             .borrow_expression => {
                 const target = node.childByFieldName("value").?;
                 // As far as ownership goes, borrowing part of a value borrows all of it
@@ -477,11 +526,10 @@ const Lowerer = struct {
                 const mutable = kind(node.namedChild(0).?) == .mutable;
                 return if (mutable) .{ .ref_mut = x } else .{ .ref = x };
             },
-            else => {
-                if (!try l.temporary(out, node)) return null;
-                return .{ .value = l.text(node) };
-            },
+            else => {},
         }
+        if (!try l.temporary(out, node)) return null;
+        return .{ .value = l.text(node) };
     }
 
     fn temporary(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!bool {
@@ -505,7 +553,10 @@ const Lowerer = struct {
         switch (kind(node)) {
             .identifier, .self => try out.append(l.arena, .{ .read = l.text(node) }),
             .integer, .float, .string, .boolean, .null, .error_value, .comment => {},
-            .field_expression, .borrow_expression, .field_initializer => try l.reads(out, node.childByFieldName("value").?),
+            .field_expression => if (try l.path_of(node)) |x| {
+                try out.append(l.arena, .{ .read = x });
+            } else try l.reads(out, node.childByFieldName("value").?),
+            .borrow_expression, .field_initializer => try l.reads(out, node.childByFieldName("value").?),
             .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal => {
                 var i: u32 = 0;
                 while (node.namedChild(i)) |child| : (i += 1) {

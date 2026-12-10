@@ -1,0 +1,17 @@
+// error: owned parameter `b` has no ownership effect
+fn f(b: Buffer) -> void {
+    i64 n = b.len;
+}
+
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Buffer = struct {
+    data: own<*Bytes>,
+    len: i64 = 0,
+
+    pub fn deinit(self: [Buffer, frees]) -> void {
+        destroy(self.data);
+    }
+};

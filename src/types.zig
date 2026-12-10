@@ -11,7 +11,7 @@ const StructDecl = syntax.StructDecl;
 const primitives = [_][]const u8{ "i64", "f64", "bool", "void" };
 
 // Effects the other systems claim. Anything that is neither one of these nor a type is unknown.
-const value_effects = [_][]const u8{ "keeps", "frees", "nullable", "from" };
+const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from" };
 const call_effects = [_][]const u8{ "fails", "io", "irrevocable" };
 
 const Type = struct {

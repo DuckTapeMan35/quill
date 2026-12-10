@@ -1,0 +1,20 @@
+// error: `p` can't be stored inside `h`, an `own` value, yet
+extern fn create() -> !own<*Bytes>;
+extern fn destroy(x: [own<*Bytes>, frees]) -> void;
+extern fn hold() -> !own<Holder>;
+extern fn drop(h: [own<Holder>, frees]) -> void;
+
+fn f() -> !void {
+    own<*Bytes> p = try create();
+    own<Holder> h = try hold();
+    h.data = p;
+    drop(h);
+}
+
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Holder = struct {
+    data: own<*Bytes>,
+};
