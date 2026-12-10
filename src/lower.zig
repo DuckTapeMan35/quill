@@ -231,13 +231,24 @@ const Lowerer = struct {
                     .target = try l.expr(node.childByFieldName("target").?),
                     .value = try l.expr(node.childByFieldName("value").?),
                 } });
-                try l.reads(out, node.childByFieldName("value").?);
+                const value = node.childByFieldName("value").?;
                 const target = node.childByFieldName("target").?;
                 const x = root_name(l, target) orelse return l.report(
                     target,
                     "only names and their fields can be assigned to for now",
                 );
-                try out.append(l.arena, .{ .write = x });
+                const whole = kind(target) == .identifier or kind(target) == .self;
+                if (whole and (kind(value) == .identifier or kind(value) == .self)) {
+                    try out.append(l.arena, .{ .reassign = x });
+                    return out.append(l.arena, .{ .share = .{ .name = x, .source = l.text(value) } });
+                }
+                if (whole and is_call_form(value)) {
+                    const c = try l.call_form(out, value) orelse return;
+                    try out.append(l.arena, .{ .reassign = x });
+                    return out.append(l.arena, .{ .let_call = .{ .name = x, .call = c } });
+                }
+                try l.reads(out, value);
+                try out.append(l.arena, if (whole) .{ .reassign = x } else .{ .write = x });
             },
             .if_statement => {
                 try l.uses.append(l.arena, .{ .condition = try l.expr(node.childByFieldName("condition").?) });
@@ -319,6 +330,9 @@ const Lowerer = struct {
                 .target = l.text(target),
                 .exclusive = kind(value.namedChild(0).?) == .mutable,
             } });
+        }
+        if (kind(value) == .identifier or kind(value) == .self) {
+            return out.append(l.arena, .{ .share = .{ .name = name, .source = l.text(value) } });
         }
         if (!is_call_form(value)) return l.reads(out, value);
         if (try l.call_form(out, value)) |c| try out.append(
@@ -480,11 +494,18 @@ const Lowerer = struct {
         return true;
     }
 
+    fn consume(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        switch (kind(node)) {
+            .identifier, .self => try out.append(l.arena, .{ .move = l.text(node) }),
+            else => try l.reads(out, node),
+        }
+    }
+
     fn reads(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         switch (kind(node)) {
             .identifier, .self => try out.append(l.arena, .{ .read = l.text(node) }),
             .integer, .float, .string, .boolean, .null, .error_value, .comment => {},
-            .field_expression, .field_initializer, .borrow_expression => try l.reads(out, node.childByFieldName("value").?),
+            .field_expression, .borrow_expression, .field_initializer => try l.reads(out, node.childByFieldName("value").?),
             .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal => {
                 var i: u32 = 0;
                 while (node.namedChild(i)) |child| : (i += 1) {

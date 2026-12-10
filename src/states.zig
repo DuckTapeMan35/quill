@@ -1,6 +1,6 @@
 const std = @import("std");
 
-pub const Heap = enum { live, freed, moved };
+pub const Heap = enum { live, freed, moved, changed };
 
 pub const HeapSet = struct {
     set: std.EnumSet(Heap),
@@ -28,6 +28,7 @@ pub const HeapSet = struct {
                 .live => "Live",
                 .freed => "Freed",
                 .moved => "Moved",
+                .changed => "Changed",
             });
         }
         try w.writeAll("}");

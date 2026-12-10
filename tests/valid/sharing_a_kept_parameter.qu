@@ -1,0 +1,9 @@
+// Writing through `c` still leaves the value with the caller, as `keeps` says
+fn f(b: [own<Bar>, keeps]) -> void {
+    own<Bar> c = b;
+    c.x = 1;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

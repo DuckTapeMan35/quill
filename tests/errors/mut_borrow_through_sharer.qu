@@ -1,0 +1,18 @@
+// error: a value sharing `b` was written to, and after that only it can be used
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn bump(bar: &mut Bar) -> void {
+    bar.x += 1;
+}
+
+fn f() -> !void {
+    own<Bar> b = try alloc();
+    own<Bar> c = b;
+    bump(&mut c);
+    free(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

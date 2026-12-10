@@ -1,0 +1,16 @@
+// error: `b` is replaced while it may still be Live, so its old value leaks
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn make() -> own<Bar>;
+
+fn f() -> !void {
+    own<Bar> b = try alloc();
+    own<Bar> c = make();
+    b = c;
+    free(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

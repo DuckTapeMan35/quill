@@ -1,0 +1,15 @@
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+// `b` is never used after `c` writes, so the write is fine
+fn f() -> !void {
+    own<Bar> b = try alloc();
+    own<Bar> c = b;
+    i64 n = b.x;
+    c.x = n + 1;
+    free(c);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

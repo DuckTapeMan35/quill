@@ -1,0 +1,16 @@
+// error: `c` is replaced while it may still be Live, so its old value leaks
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+// Only `c` can still reach the value once it has written to it
+fn f() -> !void {
+    own<Bar> b = try alloc();
+    own<Bar> c = b;
+    c.x = 1;
+    c = try alloc();
+    free(c);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

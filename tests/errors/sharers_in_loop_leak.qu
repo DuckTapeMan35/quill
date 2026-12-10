@@ -1,0 +1,14 @@
+// error: is created in the loop but may still be Live at the end of a pass, so it leaks
+extern fn alloc() -> !own<Bar>;
+
+// Both holders go at the end of the pass, so neither can carry the value on
+fn f(n: i64) -> !void {
+    for (0..n) |i| {
+        own<Bar> b = try alloc();
+        own<Bar> c = b;
+    }
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

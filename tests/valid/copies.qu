@@ -1,0 +1,29 @@
+// `Point` holds nothing that must be consumed, so it is copied and stays usable everywhere
+fn line(start: Point, end: Point) -> Path {
+    return .{ .start = start, .end = end };
+}
+
+fn f(c: bool) -> void {
+    Point a = .{ .x = 1 };
+    &Point r = &a;
+    Point b = a;
+    if (c) {
+        Point d = a;
+        d.x = 5;
+    }
+    Path p = line(a, a);
+    Path q = .{ .start = a, .end = b };
+    b.x = 2;
+    i64 n = a.x + r.x + p.start.x + q.end.x;
+}
+
+const Point = struct {
+    x: i64 = 0,
+    y: i64 = 0,
+};
+
+const Path = struct {
+    start: Point,
+    end: Point,
+    length: i64 = 0,
+};

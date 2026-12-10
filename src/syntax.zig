@@ -54,6 +54,8 @@ pub const Call = struct {
 pub const Stmt = union(enum) {
     read: []const u8, // print(x.a)
     write: []const u8, // x.a = 1;
+    share: Share,
+    reassign: []const u8,
     borrow: Borrow, // &Bar r = &x;   &mut Bar r = &mut x;
     call: Call,
     let_call: LetCall, // Bar x = f(args);
@@ -62,12 +64,13 @@ pub const Stmt = union(enum) {
     loop_break,
     loop_continue,
     ret,
-    ret_value: []const u8, // return x;   an owned x passes to the caller
-    ret_computed, // return a + b;   return list.head;
+    ret_value: []const u8,
+    ret_computed,
     ret_error: []const u8, // return error.Name;
 
     pub const Borrow = struct { ref: []const u8, target: []const u8, exclusive: bool = false };
     pub const LetCall = struct { name: []const u8, call: Call };
+    pub const Share = struct { name: []const u8, source: []const u8 };
     pub const IfElse = struct { then_body: []const Stmt, else_body: []const Stmt = &.{} };
     pub const Loop = struct { condition: []const Stmt = &.{}, body: []const Stmt };
 };

@@ -1,0 +1,15 @@
+// error: reading it needs `b` to be Live, but it may be {Changed}
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f() -> !void {
+    own<Bar> b = try alloc();
+    own<Bar> c = b;
+    c.x = 1;
+    i64 n = b.x;
+    free(c);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

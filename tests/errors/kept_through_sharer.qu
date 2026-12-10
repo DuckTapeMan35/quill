@@ -1,0 +1,16 @@
+// error: a value sharing `b` was written to, and after that only it can be used
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+extern fn touch(x: [own<Bar>, keeps]) -> void;
+
+// `keeps` may change the value it's given
+fn f() -> !void {
+    own<Bar> b = try alloc();
+    own<Bar> c = b;
+    touch(c);
+    free(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

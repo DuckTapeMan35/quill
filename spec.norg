@@ -1,21 +1,14 @@
-@document.meta
-title: Quill design decisions
-description: Decisions made so far, what is built, and what is still open
-created: 2026-12-07
-updated: 2026-12-09T16:16:23+0100
-@end
-
 * Quill
   A compiled language with an explicit, compile-time effect system. Every function is a failure-atomic
   transaction: if it returns an error, the caller sees its state exactly as it was before the call.
 
-  Status: proof of concept. The checker checks hand-built syntax trees for now,
-  and will read `.qu` files through the tree-sitter grammar. Code generation targets LLVM and comes later.
+  Status: proof of concept. The checker reads `.qu` files through the tree-sitter grammar.
+  Code generation targets LLVM and comes later.
 
 * Core ideas
-  - *Everything is an effect.* Types are effects too: `own<Foo>` says "this value is an owned pointer to a
-    Foo", `i64` says "this value has the i64 layout". Ownership (`keeps`, `frees`), fallibility (`fails`)
-    and I/O are effects of the same kind.
+  - *Everything is an effect.* Types are effects too: `own<Foo>` says "this `Foo` must be consumed
+    exactly once", `i64` says "this value has the i64 layout". Ownership (`keeps`, `frees`), fallibility
+    (`fails`) and I/O are effects of the same kind.
   - *Effects are checked by systems*, entity-component-system style. Each system claims the effect names it
     understands and checks them on its own.
   - *Every body is checked against its own signature.* If `x: [own<Bar>, frees]` and the body doesn't
@@ -84,8 +77,8 @@ updated: 2026-12-09T16:16:23+0100
 
 * Body syntax
   - Source files use the `.qu` extension.
-  - Local declarations are effects, then a name: `Bar bar = Bar.init();`, `[own<Bar>, fresh] b = ...;`,
-    `&Bar r = &bar;`, `?own<Item> maybe = null;`.
+  - Local declarations are effects, then a name: `own<Bar> bar = try Bar.init();`,
+    `[own<Bar>, fresh] b = ...;`, `&Bar r = &bar;`, `?own<Item> maybe = null;`.
   - Structs follow Zig: `const Bar = struct { x: i64 = 0, y: f64, pub fn deinit(...) -> void { ... } };`
     with default field values and methods inside the struct. Values are built with `.{ .x = 1, .y = 2.5 }`.
   - Construction and cleanup are ordinary methods: `Bar.init()` and `bar.deinit()`.
@@ -101,9 +94,9 @@ updated: 2026-12-09T16:16:23+0100
     provided by the runtime, whose effects are trusted (`extern fn alloc() -> !own<Bar>;`,
     `extern fn free(x: [own<Bar>, frees]) -> void;`). Calling them is no different from calling
     `Bar.init()` or `bar.deinit()`: the checker only reads the signatures.
-  - `return x;` with an owned `x` passes ownership to the caller: `x` must be Live and ends Moved, which
-    is not a leak, and the function must return an owned value. An owned parameter given back this way
-    `frees`, since the caller can't use it afterwards.
+  - `return x;` with an owned `x` passes ownership to the caller: `x` must be Live, and it ends Moved
+    along with every value sharing it. That is not a leak, and the function must return an owned value.
+    An owned parameter given back this way `frees`, since the caller can't use it afterwards.
   - A function that returns a value must return one on every path: `return;` and reaching the end are
     errors there.
   - `while` loops are checked: the state at the top of the loop is merged with the state after each pass
@@ -115,14 +108,38 @@ updated: 2026-12-09T16:16:23+0100
     at a `break` or `continue`, as at the end of the body.
 
 * Ownership
-  - Every owned value is in one of three states: *Live*, *Freed* or *Moved*.
+  - Every owned value is in one of four states: *Live*, *Freed*, *Moved* (returned to the caller) or
+    *Changed* (another holder of the same value wrote to it).
   - The checker tracks the *set* of states a value may be in. Where paths merge, the sets are unioned.
     Using, destroying or passing a value requires the set to be exactly `{Live}`, so "freed on some paths"
     is always an error.
   - Every owned parameter declares exactly one of `keeps` (ends Live) or `frees` (ends Freed). A missing
     one is an error, and the message suggests the right one.
   - An owned value can't be passed twice in one call.
-  - Every owned local must be freed (or moved) on every success path, or it leaks.
+  - Every owned local must be freed or returned on every success path, or it leaks.
+  - `own<Bar> c = b;` doesn't move `b`: `b` and `c` *share* one value, with one obligation between them.
+    - Reading through any holder is fine.
+    - Freeing or returning through one holder does it for all of them.
+    - Writing through one holder (setting a field, taking `&mut`, passing it to `keeps`) leaves the
+      others Changed, and they can't be used after that.
+    - Replacing a holder (`b = ...;`) leaves the old value with the others. If none of them may still be
+      Live, the old value leaks.
+    - A value leaks only if no holder consumes it, and it's reported once however many hold it.
+  - Gap: replacing a holder in one branch separates it from the shared value on every path.
+
+  @code quill
+  own<Bar> c = try alloc();
+  own<Bar> d = c;
+  i64 n = c.x + d.x;          // reading through either is fine
+  free(d);                    // pays for `c` too, so `c` is Freed
+
+  own<Bar> e = try alloc();
+  own<Bar> g = e;
+  g.x = 1;
+  i64 m = e.x;                // error: `e` may be Changed
+
+  g = try alloc();            // error: only `g` still had the old value, so it leaks
+  @end
 
   @code d2
   direction: right
@@ -130,12 +147,15 @@ updated: 2026-12-09T16:16:23+0100
   live: Live
   freed: Freed
   moved: Moved
+  changed: Changed
   error: compile error {style.stroke-dash: 3}
 
   live -> freed: "destroy, frees"
-  live -> moved: move
+  live -> moved: return
+  live -> changed: "another holder writes"
   freed -> error: any use
   moved -> error: any use
+  changed -> error: any use
   @end
 
 * Values, pointers and ownership (partly built)
@@ -146,9 +166,11 @@ updated: 2026-12-09T16:16:23+0100
     closed, `own<*Path> path` is a pointer whose `Path` must be destroyed.
   - Nothing is cleaned up automatically. Unlike Rust's `Drop`, an owned value left unconsumed is an
     error, so cleanup is always written out.
-  - Plain values move, as in Rust: after `Point b = a;` or passing `a` by value, `a` can't be used.
-    `i64`, `f64` and `bool` are copied instead. An `Allocator` is a small handle passed by value, so it
-    is copied too.
+  - A value with nothing inside that must be consumed, like `Point` or `i64`, is copied: after
+    `Point b = a;` or passing `a` by value, both are usable, and changing one doesn't change the other.
+    An `Allocator` is a small handle, so it is copied too.
+  - A value with `own` or `&mut` inside is shared instead (see Ownership), since a copy would duplicate
+    its obligation. No struct opts in or out: its fields decide.
   - Every pointer is either borrowed (`&T`, `&mut T`) or owned (`own<*T>`). There are no pointers that
     nobody owns.
   - Borrowing an owned pointer borrows what it points to: `&mut path` is a `&mut Path`.
@@ -164,13 +186,15 @@ updated: 2026-12-09T16:16:23+0100
     given. A literal is a plain value in place, never `own`.
   - A field read through a reference is the field's value, not a reference to it: returning it from a
     function that returns `&Item` takes `return &list.head;`.
-  - Not built yet: moves of plain values.
+  - Built: copies, and sharing of `own<T>` values.
+  - Not built yet: structs holding `own` or `&mut` fields (copied without checks for now), the `moves`
+    effect for a parameter that keeps the value it's given, and `?own<T>` locals.
   - There are no implicit number conversions: `i64 n = 1.5;` and `f64 x = 1;` are errors.
 
   @code quill
   own<File> file = try File.open(name);         // a File, in place; must be closed
   own<*Path> path = try alloc.create(Path);     // a pointer to a Path; must be destroyed
-  Point a = .{ .x = 1, .y = 2 };                // in place; nothing to clean up, but it moves
+  Point a = .{ .x = 1, .y = 2 };                // in place; nothing to clean up, so it's copied
   i64 n = a.x;                                  // copied
   @end
 
@@ -210,8 +234,8 @@ updated: 2026-12-09T16:16:23+0100
    - `&x` lends `x` for reading, `&mut x` for reading and writing. Borrows are written explicitly at the
      call site.
    - A borrowed value must be Live. Only its owner can destroy it.
-   - Within one call, a value that is moved or borrowed with `&mut` can't appear in any other argument.
-     Any number of `&` borrows of the same value are fine.
+   - Within one call, an owned value or a `&mut` borrow can't appear in any other argument. Any number
+     of `&` borrows or copies of the same value are fine.
    - Field reads and writes are separate: `x.a` reads, `x.a = 1` writes. Writing through a `&` is an error.
    - A reference parameter passed on as it is (`show(r)`) keeps its kind, so a `&mut` passed where `&`
      is expected is an error, as with `&mut x`. Borrowing it again (`show(&r)`) works from either kind,
@@ -278,7 +302,7 @@ updated: 2026-12-09T16:16:23+0100
   - *Writes* to memory from outside the transaction, through `&mut` or to an owned value passed in, are
     undone by putting the old value back, so the old value is kept until changes are final. Writes to
     memory created during the transaction need nothing, since undoing the allocation removes it.
-  - Moves and borrows have no run-time effect, so there's nothing to undo.
+  - Sharing and borrows have no run-time effect, so there's nothing to undo.
   - A single operation that can't fail needs nothing if nothing can fail after it: if `x += 1` is the
     last thing that happens, there is no later failure to undo it for.
 
@@ -397,5 +421,4 @@ updated: 2026-12-09T16:16:23+0100
         or rollback itself could fail.
   - ( ) Which types need cleanup, so that they can only be declared `own`: a type with a function that
         takes it with `frees`, or something the struct declares, likely written like trait syntax.
-  - ( ) Whether a struct can opt into being copied instead of moved, like Rust's `Copy`.
   - ( ) Strings: a `Str` type, and how a literal like `"path.txt"` is borrowed as `&Str`.

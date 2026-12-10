@@ -218,6 +218,36 @@ test "a returned call is returned by its temporary" {
     });
 }
 
+test "a name given whole is shared, and a whole assignment replaces" {
+    try expect_body(
+        \\fn f(a: Point) -> void {
+        \\    Point b = a;
+        \\    b = a;
+        \\    b = .{ .x = a.x };
+        \\    b.x = a.x;
+        \\}
+    , &.{
+        .{ .share = .{ .name = "b", .source = "a" } },
+        .{ .reassign = "b" },
+        .{ .share = .{ .name = "b", .source = "a" } },
+        .{ .read = "a" },
+        .{ .reassign = "b" },
+        .{ .read = "a" },
+        .{ .write = "b" },
+    });
+}
+
+test "assigning a call replaces the value with the call's" {
+    try expect_body(
+        \\fn f() -> !void {
+        \\    b = try alloc(n);
+        \\}
+    , &.{
+        .{ .reassign = "b" },
+        .{ .let_call = .{ .name = "b", .call = .{ .func = "alloc", .args = &.{.{ .value = "n" }}, .on_error = .propagate } } },
+    });
+}
+
 test "conditions are read before the if" {
     try expect_body(
         \\fn f(b: &Bar) -> !void {

@@ -1,0 +1,16 @@
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+// `c` goes at the end of each pass, but `b` still holds the value
+fn f(n: i64) -> !void {
+    own<Bar> b = try alloc();
+    for (0..n) |i| {
+        own<Bar> c = b;
+        i64 m = c.x + i;
+    }
+    free(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};
