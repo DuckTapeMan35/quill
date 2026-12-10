@@ -138,6 +138,30 @@ updated: 2026-12-09T16:16:23+0100
   moved -> error: any use
   @end
 
+* Values, pointers and ownership (designed, not built)
+  - A value's type says where it lives: `Bar` is in place, in the variable itself, and `*Bar` is a
+    pointer to a `Bar` somewhere else, usually made by an allocator.
+  - `own` says the value must be consumed exactly once on every path: closed, destroyed, freed or given
+    away. It applies wherever the value lives: `own<File> file` is a `File` in place that must be
+    closed, `own<*Path> path` is a pointer whose `Path` must be destroyed.
+  - Nothing is cleaned up automatically. Unlike Rust's `Drop`, an owned value left unconsumed is an
+    error, so cleanup is always written out.
+  - Plain values move, as in Rust: after `Point b = a;` or passing `a` by value, `a` can't be used.
+    `i64`, `f64` and `bool` are copied instead. An `Allocator` is a small handle passed by value, so it
+    is copied too.
+  - Every pointer is either borrowed (`&T`, `&mut T`) or owned (`own<*T>`). There are no pointers that
+    nobody owns.
+  - Borrowing an owned pointer borrows what it points to: `&mut path` is a `&mut Path`.
+  - A declaration's type, with its wrapper, must match the value it's given:
+    `own<*Path> p = try alloc.create(Path);`, but not `Path p = try alloc.create(Path);`.
+
+  @code quill
+  own<File> file = try File.open(name);         // a File, in place; must be closed
+  own<*Path> path = try alloc.create(Path);     // a pointer to a Path; must be destroyed
+  Point a = .{ .x = 1, .y = 2 };                // in place; nothing to clean up, but it moves
+  i64 n = a.x;                                  // copied
+  @end
+
 * Errors and rollback
   - A function returns an error like Zig: `return error.TooBig;`. `error` is a keyword, so an error return is
     always recognisable as the error exit, where everything rolls back.
@@ -359,3 +383,7 @@ updated: 2026-12-09T16:16:23+0100
   - ( ) Rollback functions: syntax (likely close to traits), what they receive (the same arguments, or
         values the function kept for them), and their limits. They must not fail and must not do `io`,
         or rollback itself could fail.
+  - ( ) Which types need cleanup, so that they can only be declared `own`: a type with a function that
+        takes it with `frees`, or something the struct declares, likely written like trait syntax.
+  - ( ) Whether a struct can opt into being copied instead of moved, like Rust's `Copy`.
+  - ( ) Strings: a `Str` type, and how a literal like `"path.txt"` is borrowed as `&Str`.
