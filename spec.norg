@@ -138,7 +138,7 @@ updated: 2026-12-09T16:16:23+0100
   moved -> error: any use
   @end
 
-* Values, pointers and ownership (designed, not built)
+* Values, pointers and ownership (partly built)
   - A value's type says where it lives: `Bar` is in place, in the variable itself, and `*Bar` is a
     pointer to a `Bar` somewhere else, usually made by an allocator.
   - `own` says the value must be consumed exactly once on every path: closed, destroyed, freed or given
@@ -154,6 +154,10 @@ updated: 2026-12-09T16:16:23+0100
   - Borrowing an owned pointer borrows what it points to: `&mut path` is a `&mut Path`.
   - A declaration's type, with its wrapper, must match the value it's given:
     `own<*Path> p = try alloc.create(Path);`, but not `Path p = try alloc.create(Path);`.
+  - Built: declarations must match their values (with `?` declarations allowed to start as `null`),
+    fields must exist, `*T` must be owned or borrowed, and borrowing or reading through `own<*T>`
+    reaches the `T`. Not built yet: moves of plain values, operators, struct literals.
+  - There are no implicit number conversions: `i64 n = 1.5;` and `f64 x = 1;` are errors.
 
   @code quill
   own<File> file = try File.open(name);         // a File, in place; must be closed

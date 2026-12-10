@@ -4,9 +4,10 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 const Bar = struct {
     x: i64 = 0,
     y: f64,
+    dirty: bool = false,
 
     pub fn init() -> !own<Bar> {
-        Bar bar = try alloc(.{ .x = 1, .y = 2.5 });
+        own<Bar> bar = try alloc(.{ .x = 1, .y = 2.5 });
         return bar;
     }
 
@@ -41,7 +42,7 @@ fn flush(b: [own<Bar>, keeps]) -> [fails, io]: void {
 }
 
 fn caller() -> [fails, io]: void {
-    Bar bar = try Bar.init();
+    own<Bar> bar = try Bar.init();
     own<Bar> other = try Bar.init();
     &Bar r = &bar;
     &mut Bar m = &mut other;

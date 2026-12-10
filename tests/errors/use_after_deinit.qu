@@ -20,7 +20,7 @@ const Bar = struct {
 };
 
 fn f() -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     bar.deinit();
     bar.bump();
 }

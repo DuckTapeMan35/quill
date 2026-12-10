@@ -5,7 +5,7 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 extern fn peek(b: &Bar) -> &Bar from<b>;
 
 fn f() -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     &Bar p = peek(&bar);
     p.x = 1;
     free(bar);

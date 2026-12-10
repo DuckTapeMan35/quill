@@ -1,0 +1,13 @@
+// error: `bar` is declared as `Bar`, but it's given `own<Bar>`
+
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f() -> !void {
+    Bar bar = try alloc();
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

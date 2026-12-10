@@ -1,0 +1,21 @@
+extern fn create() -> !own<*Bar>;
+extern fn destroy(b: [own<*Bar>, frees]) -> void;
+extern fn show(b: &Bar) -> void;
+
+const Bar = struct {
+    x: i64 = 0,
+
+    pub fn bump(self: &mut Bar) -> void {
+        self.x = self.x + 1;
+    }
+};
+
+// `p` points to a Bar; borrowing it, or calling a method on it, reaches that Bar
+fn f() -> !void {
+    own<*Bar> p = try create();
+    &Bar r = &p;
+    show(r);
+    p.bump();
+    i64 n = p.x;
+    destroy(p);
+}

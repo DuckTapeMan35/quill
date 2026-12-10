@@ -5,7 +5,7 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 extern fn show(b: &Bar) -> void;
 
 fn f(c: bool) -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     &Bar r = &bar;
     if (c) {
         free(bar);

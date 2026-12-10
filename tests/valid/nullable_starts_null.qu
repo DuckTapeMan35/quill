@@ -1,0 +1,7 @@
+fn f() -> void {
+    ?own<Bar> maybe = null;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

@@ -10,7 +10,7 @@ fn try_free_bar(bar: [own<Bar>, frees]) -> !void {
 }
 
 fn f() -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     try_free_bar(bar) catch {
         bar.x = 0;
     };

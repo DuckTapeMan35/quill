@@ -110,6 +110,7 @@ module.exports = grammar({
     effect: ($) => choice(
       seq(field('name', $.identifier), optional($.effect_arguments)),
       seq('&', optional($.mutable), field('target', $.effect)),
+      seq('*', field('pointee', $.effect)),
     ),
 
     effect_arguments: ($) => seq('<', commaSep($.effect), '>'),

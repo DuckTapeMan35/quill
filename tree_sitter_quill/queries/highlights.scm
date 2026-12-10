@@ -60,4 +60,4 @@
 (fails_marker) @attribute
 (irrevocable_marker) @attribute
 (nullable_marker) @attribute
-(effect "&" @attribute)
+(effect ["&" "*"] @attribute)

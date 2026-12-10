@@ -5,7 +5,7 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 // After the loop, `bar` is Freed if it ended at the `break`, and Live if the condition ended it
 fn f(c: bool, d: bool) -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     while (c) {
         if (d) {
             free(bar);

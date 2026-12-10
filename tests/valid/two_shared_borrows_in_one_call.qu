@@ -3,7 +3,7 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 extern fn same(a: &Bar, b: &Bar) -> bool;
 
 fn f() -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     same(&bar, &bar);
     free(bar);
 }

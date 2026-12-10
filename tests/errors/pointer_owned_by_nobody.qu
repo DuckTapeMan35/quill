@@ -1,0 +1,7 @@
+// error: a pointer must be owned or borrowed, but `*Bar` is neither
+
+fn f(p: *Bar) -> void {}
+
+const Bar = struct {
+    x: i64 = 0,
+};

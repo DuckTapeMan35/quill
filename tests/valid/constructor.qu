@@ -5,7 +5,7 @@ const Bar = struct {
     x: i64 = 0,
 
     pub fn init() -> !own<Bar> {
-        Bar bar = try alloc();
+        own<Bar> bar = try alloc();
         bar.x = 1;
         return bar;
     }
@@ -16,6 +16,6 @@ const Bar = struct {
 };
 
 fn f() -> !void {
-    Bar bar = try Bar.init();
+    own<Bar> bar = try Bar.init();
     bar.deinit();
 }

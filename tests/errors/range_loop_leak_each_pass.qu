@@ -4,7 +4,7 @@ extern fn alloc() -> !own<Bar>;
 
 fn f(n: i64) -> !void {
     for (0..n) |i| {
-        Bar b = try alloc();
+        own<Bar> b = try alloc();
         b.x = i;
     }
 }

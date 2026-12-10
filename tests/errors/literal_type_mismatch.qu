@@ -1,0 +1,5 @@
+// error: `n` is declared as `i64`, but it's given `f64`
+
+fn f() -> void {
+    i64 n = 1.5;
+}

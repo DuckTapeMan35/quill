@@ -72,6 +72,27 @@ pub const Stmt = union(enum) {
     pub const Loop = struct { condition: []const Stmt = &.{}, body: []const Stmt };
 };
 
+pub const Expr = union(enum) {
+    name: []const u8,
+    literal: Literal,
+    field: *const Field, // value.name
+    borrow: *const Borrowed, // &value, &mut value
+    call: Called, // try and catch give the call's own type
+    struct_literal, // typed by what it's assigned to, not yet
+    other: []const Expr, // a + b, !c
+
+    pub const Literal = enum { integer, float, string, boolean, null };
+    pub const Field = struct { value: Expr, name: []const u8 };
+    pub const Borrowed = struct { value: Expr, exclusive: bool };
+    pub const Called = struct { func: ?[]const u8, args: []const Expr }; // func: null when it can't be named
+};
+
+pub const Local = struct {
+    name: []const u8,
+    effects: []const Effect,
+    value: Expr,
+};
+
 pub const StructDecl = struct {
     name: []const u8,
     fields: []const Param = &.{},
@@ -83,7 +104,8 @@ pub const FnDecl = struct {
     returns: []const Effect = &.{},
     effects: []const Effect = &.{},
     body: ?[]const Stmt = &.{},
-    locals: []const Param = &.{},
+    locals: []const Local = &.{},
+    expressions: []const Expr = &.{},
 
     pub fn has_call_effect(f: FnDecl, name: []const u8) bool {
         for (f.effects) |e| {

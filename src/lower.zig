@@ -9,6 +9,8 @@ const Arg = syntax.Arg;
 const Call = syntax.Call;
 const Stmt = syntax.Stmt;
 const FnDecl = syntax.FnDecl;
+const Expr = syntax.Expr;
+const Local = syntax.Local;
 const StructDecl = syntax.StructDecl;
 
 pub const Diagnostic = struct {
@@ -118,7 +120,8 @@ const Lowerer = struct {
     types: std.array_hash_map.String(void) = .empty,
     receivers: std.array_hash_map.String(?Receiver) = .empty,
     vars: std.array_hash_map.String(Var) = .empty,
-    locals: std.ArrayList(Param) = .empty,
+    locals: std.ArrayList(Local) = .empty,
+    expressions: std.ArrayList(Expr) = .empty,
     loop_depth: u32 = 0,
 
     fn text(l: *Lowerer, node: ts.Node) []const u8 {
@@ -162,9 +165,11 @@ const Lowerer = struct {
         if (owner) |o| f.name = try l.qualified(o, f.name);
         l.vars.clearRetainingCapacity();
         l.locals = .empty;
+        l.expressions = .empty;
         for (f.params) |p| try l.declare(p.name, p.effects);
         f.body = try l.block(node.childByFieldName("body").?);
         f.locals = l.locals.items;
+        f.expressions = l.expressions.items;
         return f;
     }
 
@@ -175,7 +180,11 @@ const Lowerer = struct {
     fn type_of(l: *Lowerer, effects: []const Effect) ?Var {
         for (effects) |e| {
             const is_ref = eql(e.name, "ref") or eql(e.name, "refmut");
-            if ((is_ref or eql(e.name, "own")) and e.args.len == 1) return .{ .type = e.args[0], .is_ref = is_ref };
+            // A pointer's methods are those of what it points to
+            if ((is_ref or eql(e.name, "own")) and e.args.len == 1) return .{
+                .type = std.mem.trimStart(u8, e.args[0], "*"),
+                .is_ref = is_ref,
+            };
             if (l.types.contains(e.name)) return .{ .type = e.name, .is_ref = false };
         }
         return null;
@@ -210,11 +219,14 @@ const Lowerer = struct {
         switch (kind(node)) {
             .declaration => return l.declaration(out, node),
             .expression_statement => {
-                const expr = node.namedChild(0).?;
-                if (!is_call_form(expr)) return l.reads(out, expr);
-                if (try l.call_form(out, expr)) |c| try out.append(l.arena, .{ .call = c });
+                const e = node.namedChild(0).?;
+                try l.note(e);
+                if (!is_call_form(e)) return l.reads(out, e);
+                if (try l.call_form(out, e)) |c| try out.append(l.arena, .{ .call = c });
             },
             .assignment => {
+                try l.note(node.childByFieldName("target").?);
+                try l.note(node.childByFieldName("value").?);
                 try l.reads(out, node.childByFieldName("value").?);
                 const target = node.childByFieldName("target").?;
                 const x = root_name(l, target) orelse return l.report(
@@ -224,6 +236,7 @@ const Lowerer = struct {
                 try out.append(l.arena, .{ .write = x });
             },
             .if_statement => {
+                try l.note(node.childByFieldName("condition").?);
                 try l.reads(out, node.childByFieldName("condition").?);
                 var else_body: std.ArrayList(Stmt) = .empty;
                 if (node.childByFieldName("alternative")) |alternative| try l.statement(&else_body, alternative);
@@ -233,6 +246,7 @@ const Lowerer = struct {
                 } });
             },
             .while_statement => {
+                try l.note(node.childByFieldName("condition").?);
                 var condition: std.ArrayList(Stmt) = .empty;
                 try l.reads(&condition, node.childByFieldName("condition").?);
                 l.loop_depth += 1;
@@ -290,9 +304,9 @@ const Lowerer = struct {
     fn declaration(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         const name = l.text(node.childByFieldName("name").?);
         const effects = try l.field_effects(node, "effects");
-        try l.locals.append(l.arena, .{ .name = name, .effects = effects });
-        try l.declare(name, effects);
         const value = node.childByFieldName("value").?;
+        try l.locals.append(l.arena, .{ .name = name, .effects = effects, .value = try l.expr(value) });
+        try l.declare(name, effects);
         if (kind(value) == .borrow_expression) {
             const target = value.childByFieldName("value").?;
             if (kind(target) != .identifier) return l.report(target, "only names can be borrowed for now");
@@ -311,6 +325,7 @@ const Lowerer = struct {
 
     fn return_statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         const value = node.namedChild(0) orelse return out.append(l.arena, .ret);
+        try l.note(value);
         switch (kind(value)) {
             .error_value => try out.append(l.arena, .{ .ret_error = l.text(value.childByFieldName("name").?) }),
             .identifier, .self => try out.append(l.arena, .{ .ret_value = l.text(value) }),
@@ -477,6 +492,68 @@ const Lowerer = struct {
         }
     }
 
+    fn note(l: *Lowerer, node: ts.Node) Allocator.Error!void {
+        try l.expressions.append(l.arena, try l.expr(node));
+    }
+
+    fn expr(l: *Lowerer, node: ts.Node) Allocator.Error!Expr {
+        switch (kind(node)) {
+            .identifier, .self => return .{ .name = l.text(node) },
+            .integer => return .{ .literal = .integer },
+            .float => return .{ .literal = .float },
+            .string => return .{ .literal = .string },
+            .boolean => return .{ .literal = .boolean },
+            .null => return .{ .literal = .null },
+            .parenthesized_expression => return l.expr(node.namedChild(0).?),
+            .field_expression => {
+                const field = try l.arena.create(Expr.Field);
+                field.* = .{
+                    .value = try l.expr(node.childByFieldName("value").?),
+                    .name = l.text(node.childByFieldName("field").?),
+                };
+                return .{ .field = field };
+            },
+            .borrow_expression => {
+                const borrowed = try l.arena.create(Expr.Borrowed);
+                borrowed.* = .{
+                    .value = try l.expr(node.childByFieldName("value").?),
+                    .exclusive = kind(node.namedChild(0).?) == .mutable,
+                };
+                return .{ .borrow = borrowed };
+            },
+            .call_expression => {
+                var args: std.ArrayList(Expr) = .empty;
+                const arguments = node.childByFieldName("arguments").?;
+                var i: u32 = 0;
+                while (arguments.namedChild(i)) |a| : (i += 1) {
+                    if (kind(a) != .comment) try args.append(l.arena, try l.expr(a));
+                }
+                return .{ .call = .{ .func = try l.callee_name(node.childByFieldName("function").?), .args = args.items } };
+            },
+            .try_expression, .catch_expression => return l.expr(node.childByFieldName("value").?),
+            .struct_literal => return .struct_literal,
+            else => {
+                var parts: std.ArrayList(Expr) = .empty;
+                var i: u32 = 0;
+                while (node.namedChild(i)) |child| : (i += 1) {
+                    if (kind(child) != .comment) try parts.append(l.arena, try l.expr(child));
+                }
+                return .{ .other = parts.items };
+            },
+        }
+    }
+
+    fn callee_name(l: *Lowerer, callee: ts.Node) Allocator.Error!?[]const u8 {
+        if (kind(callee) == .identifier) return l.text(callee);
+        if (kind(callee) != .field_expression) return null;
+        const object = callee.childByFieldName("value").?;
+        const method = l.text(callee.childByFieldName("field").?);
+        const name = l.text(object);
+        if (l.types.contains(name)) return try l.qualified(name, method);
+        const v = l.vars.get(name) orelse return null;
+        return try l.qualified(v.type, method);
+    }
+
     fn params(l: *Lowerer, node: ts.Node) Allocator.Error![]const Param {
         var out: std.ArrayList(Param) = .empty;
         var i: u32 = 0;
@@ -512,6 +589,8 @@ const Lowerer = struct {
 
     // own<Bar> is `own` with argument "Bar"; &mut Bar is `refmut` with argument "Bar"
     fn effect(l: *Lowerer, node: ts.Node) Allocator.Error!Effect {
+        // A pointer is a type of its own: `*Path`
+        if (node.childByFieldName("pointee") != null) return .{ .name = l.text(node) };
         if (node.childByFieldName("target")) |target| {
             const mutable = kind(node.namedChild(0).?) == .mutable;
             return .{ .name = if (mutable) "refmut" else "ref", .args = try l.arena.dupe([]const u8, &.{l.text(target)}) };

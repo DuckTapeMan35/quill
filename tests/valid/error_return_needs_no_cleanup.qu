@@ -2,7 +2,7 @@ extern fn alloc() -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn early(bad: bool) -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     if (bad) {
         return error.Bad;
     }

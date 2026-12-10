@@ -169,3 +169,37 @@ fn f() -> void {
         (binary_expression
           (identifier)
           (identifier))))))
+
+=================
+Owned pointer
+=================
+
+fn f() -> void {
+    own<*Path> p = try alloc.create(Path);
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (declaration
+        (effect
+          (identifier)
+          (effect_arguments
+            (effect
+              (effect
+                (identifier)))))
+        (identifier)
+        (try_expression
+          (call_expression
+            (field_expression
+              (identifier)
+              (identifier))
+            (arguments
+              (identifier))))))))

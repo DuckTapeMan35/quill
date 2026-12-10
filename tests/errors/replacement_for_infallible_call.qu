@@ -4,7 +4,7 @@ extern fn empty() -> own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn pointless() -> void {
-    Bar bar = empty() catch empty();
+    own<Bar> bar = empty() catch empty();
     free(bar);
 }
 

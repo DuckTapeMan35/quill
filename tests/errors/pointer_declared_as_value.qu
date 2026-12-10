@@ -1,0 +1,13 @@
+// error: `p` is declared as `own<Bar>`, but it's given `own<*Bar>`
+
+extern fn create() -> !own<*Bar>;
+extern fn destroy(b: [own<*Bar>, frees]) -> void;
+
+fn f() -> !void {
+    own<Bar> p = try create();
+    destroy(p);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

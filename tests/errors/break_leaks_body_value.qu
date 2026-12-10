@@ -5,7 +5,7 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn f(c: bool, d: bool) -> !void {
     while (c) {
-        Bar b = try alloc();
+        own<Bar> b = try alloc();
         if (d) {
             break;
         }

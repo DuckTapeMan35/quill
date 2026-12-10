@@ -5,7 +5,7 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 // The `continue` brings a Freed `bar` to the next pass
 fn f(c: bool, d: bool) -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     while (c) {
         if (d) {
             free(bar);

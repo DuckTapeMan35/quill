@@ -1,0 +1,11 @@
+// error: `Bar` has no field `dirty`
+
+fn f(b: &Bar) -> void {
+    if (b.dirty) {
+        b.x = 1;
+    }
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

@@ -4,7 +4,7 @@ extern fn show(b: &Bar) -> void;
 extern fn peek(b: &Bar) -> &Bar from<b>;
 
 fn f() -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     &Bar p = peek(&bar);
     show(p);
     free(bar);

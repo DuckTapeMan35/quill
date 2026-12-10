@@ -6,7 +6,7 @@ extern fn show(b: &Bar) -> void;
 
 // `show(r)` runs again on the next pass, after the write
 fn f(c: bool) -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     &Bar r = &bar;
     while (c) {
         show(r);

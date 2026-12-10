@@ -3,7 +3,7 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn f(n: i64) -> !void {
     for (0..n) |i| {
-        Bar b = try alloc();
+        own<Bar> b = try alloc();
         b.x = i;
         free(b);
     }

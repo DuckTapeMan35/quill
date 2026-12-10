@@ -5,7 +5,7 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 extern fn size(b: &Bar) -> i64;
 
 fn f() -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     &Bar r = &bar;
     free(bar);
     i64 n = size(r) + 1;

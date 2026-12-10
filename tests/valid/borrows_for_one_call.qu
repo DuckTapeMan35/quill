@@ -4,7 +4,7 @@ extern fn show(b: &Bar) -> void;
 extern fn reset(b: &mut Bar) -> void;
 
 fn f() -> !void {
-    Bar bar = try alloc();
+    own<Bar> bar = try alloc();
     show(&bar);
     reset(&mut bar);
     free(bar);

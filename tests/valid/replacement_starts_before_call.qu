@@ -4,7 +4,7 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 // On failure bar is Live again, so rebuild can take it
 fn upgrade(bar: [own<Bar>, frees]) -> void {
-    Bar next = convert(bar) catch rebuild(bar);
+    own<Bar> next = convert(bar) catch rebuild(bar);
     free(next);
 }
 

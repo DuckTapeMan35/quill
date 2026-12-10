@@ -265,7 +265,32 @@ test "structs keep their fields, and functions their declarations" {
         .{ .name = "x", .effects = &.{.{ .name = "f64" }} },
         .{ .name = "owner", .effects = &.{.{ .name = "own", .args = &.{"Bar"} }} },
     } }, program.structs[0]);
-    try std.testing.expectEqualDeep(&[_]syntax.Param{.{ .name = "n", .effects = &.{.{ .name = "i64" }} }}, program.fns[0].locals);
+    try std.testing.expectEqualDeep(&[_]syntax.Local{.{
+        .name = "n",
+        .effects = &.{.{ .name = "i64" }},
+        .value = .{ .literal = .integer },
+    }}, program.fns[0].locals);
+}
+
+test "expressions keep their shape for the types system" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(), "fn f(b: &Bar) -> void { g(&b.x, (1 + 2.5)); }");
+    const field: syntax.Expr.Field = .{ .value = .{ .name = "b" }, .name = "x" };
+    const borrowed: syntax.Expr.Borrowed = .{ .value = .{ .field = &field }, .exclusive = false };
+    try std.testing.expectEqualDeep(&[_]syntax.Expr{.{ .call = .{ .func = "g", .args = &.{
+        .{ .borrow = &borrowed },
+        .{ .other = &.{ .{ .literal = .integer }, .{ .literal = .float } } },
+    } } }}, program.fns[0].expressions);
+}
+
+test "a pointer is a type of its own" {
+    try expect_lowered("extern fn create() -> !own<*Bar>;", .{
+        .name = "create",
+        .returns = &.{.{ .name = "own", .args = &.{"*Bar"} }},
+        .effects = &.{.{ .name = "fails" }},
+        .body = null,
+    });
 }
 
 test "methods are named after their struct" {
