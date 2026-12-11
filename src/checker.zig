@@ -12,7 +12,7 @@ const Call = syntax.Call;
 const Stmt = syntax.Stmt;
 const FnDecl = syntax.FnDecl;
 const StructDecl = syntax.StructDecl;
-const HeapSet = states.HeapSet;
+const StateSet = states.StateSet;
 
 pub const Diagnostic = struct {
     where: []const u8,
@@ -25,7 +25,7 @@ pub const Diagnostic = struct {
     }
 };
 
-const Env = std.array_hash_map.String(HeapSet);
+const Env = std.array_hash_map.String(StateSet);
 
 const LocalRef = struct { kind: Arg.Kind, target: []const u8 };
 
@@ -99,7 +99,7 @@ fn ref_text(kind: Arg.Kind) []const u8 {
     return if (kind == .ref_mut) "&mut" else "&";
 }
 
-fn fitting_effect(s: HeapSet) ?[]const u8 {
+fn fitting_effect(s: StateSet) ?[]const u8 {
     if (s.is_exactly(.live)) return "keeps";
     if (s.is_exactly(.freed)) return "frees";
     if (s.is_exactly(.moved)) return "moves";
@@ -764,8 +764,8 @@ const Checker = struct {
         return false;
     }
 
-    fn group_state(c: *Checker, env: Env, x: []const u8) Allocator.Error!HeapSet {
-        var out: HeapSet = .{ .set = .empty };
+    fn group_state(c: *Checker, env: Env, x: []const u8) Allocator.Error!StateSet {
+        var out: StateSet = .{ .set = .empty };
         for (try c.group(x)) |m| {
             if (env.get(m)) |s| out = out.merge(s);
         }
@@ -781,7 +781,7 @@ const Checker = struct {
         }
     }
 
-    fn consume(c: *Checker, env: *Env, x: []const u8, h: states.Heap) Allocator.Error!void {
+    fn consume(c: *Checker, env: *Env, x: []const u8, h: states.State) Allocator.Error!void {
         for (try c.keys(env.*, x, false)) |k| {
             for (try c.group(k)) |m| {
                 if (env.contains(m)) try env.put(c.arena, m, .just(h));
@@ -1011,7 +1011,7 @@ const Checker = struct {
         for (c.self.params) |p| {
             const owned = try c.leaves(p.effects, p.name);
             if (owned.len == 0) continue;
-            var s: HeapSet = .{ .set = .empty };
+            var s: StateSet = .{ .set = .empty };
             for (owned) |k| s = s.merge(try c.group_state(env, k));
             const fit = fitting_effect(s);
             if (ownership(p)) |declared| {
