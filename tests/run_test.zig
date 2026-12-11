@@ -37,7 +37,14 @@ test "each run program exits with its code" {
         for ([_]bool{ true, false }) |debug| {
             const mode = if (debug) "debug" else "release";
             const exe = try std.fmt.allocPrint(alloc, "{s}/{s}-{s}", .{ out_dir, name[0 .. name.len - 3], mode });
-            switch (try quill.compile.compile(alloc, io, config.zig_exe, src, exe, .{ .debug = debug })) {
+            switch (try quill.compile.compile(
+                alloc,
+                io,
+                config.zig_exe,
+                src,
+                exe,
+                .{ .cache_dir = out_dir, .debug = debug },
+            )) {
                 .built => {},
                 .rejected => |found| {
                     std.debug.print("FAIL run/{s}: rejected\n", .{name});

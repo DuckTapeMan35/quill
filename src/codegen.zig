@@ -44,6 +44,7 @@ const runtime_decls =
     \\declare void @quill_end()
     \\declare void @quill_undo(i64)
     \\declare void @quill_forget(ptr, i64)
+    \\declare void @quill_exit()
     \\
     \\
 ;
@@ -342,28 +343,33 @@ const Gen = struct {
     fn entry_point(g: *Gen) Allocator.Error!void {
         const f = g.find_fn("main") orelse return;
         const t = try g.ty_of_effects(f.returns) orelse Ty.void;
+        const ret = try g.return_llvm(f);
+        var code: []const u8 = "0";
         try g.out.appendSlice(g.arena, "define i32 @main() {\nentry:\n");
-        if (f.can_fail()) {
-            try g.out.appendSlice(g.arena, try g.print("  %r = call {s} @\"q.main\"()\n", .{try g.return_llvm(f)}));
-            const e = if (t == .void) "%r" else "%e";
-            if (t != .void) try g.out.appendSlice(g.arena, try g.print("  %e = extractvalue {s} %r, 1\n", .{try g.return_llvm(f)}));
-            try g.out.appendSlice(g.arena, try g.print("  %failed = icmp ne i16 {s}, 0\n", .{e}));
-            if (t == .int) {
-                try g.out.appendSlice(
-                    g.arena,
-                    try g.print("  %v = extractvalue {s} %r, 0\n  %c = trunc i64 %v to i32\n", .{try g.return_llvm(f)}),
-                );
-                try g.out.appendSlice(g.arena, "  %code = select i1 %failed, i32 1, i32 %c\n  ret i32 %code\n}\n");
-            } else {
-                try g.out.appendSlice(g.arena, "  %code = zext i1 %failed to i32\n  ret i32 %code\n}\n");
-            }
-            return;
+        if (eql(ret, "void")) {
+            try g.out.appendSlice(g.arena, "  call void @\"q.main\"()\n");
+        } else {
+            try g.out.appendSlice(g.arena, try g.print("  %r = call {s} @\"q.main\"()\n", .{ret}));
         }
         if (t == .int) {
-            try g.out.appendSlice(g.arena, "  %r = call i64 @\"q.main\"()\n  %c = trunc i64 %r to i32\n  ret i32 %c\n}\n");
-        } else {
-            try g.out.appendSlice(g.arena, "  call void @\"q.main\"()\n  ret i32 0\n}\n");
+            const v = if (f.can_fail()) "%v" else "%r";
+            if (f.can_fail()) try g.out.appendSlice(g.arena, try g.print("  %v = extractvalue {s} %r, 0\n", .{ret}));
+            try g.out.appendSlice(g.arena, try g.print("  %value = trunc i64 {s} to i32\n", .{v}));
+            code = "%value";
         }
+        if (f.can_fail()) {
+            const e = if (t == .void) "%r" else "%e";
+            if (t != .void) try g.out.appendSlice(g.arena, try g.print("  %e = extractvalue {s} %r, 1\n", .{ret}));
+            try g.out.appendSlice(
+                g.arena,
+                try g.print(
+                    "  %failed = icmp ne i16 {s}, 0\n  %code = select i1 %failed, i32 1, i32 {s}\n",
+                    .{ e, code },
+                ),
+            );
+            code = "%code";
+        }
+        try g.out.appendSlice(g.arena, try g.print("  call void @quill_exit()\n  ret i32 {s}\n}}\n", .{code}));
     }
 
     // ---------- statements ----------

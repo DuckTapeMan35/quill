@@ -63,7 +63,14 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
         "{s}.out",
         .{path},
     );
-    switch (try quill.compile.compile(alloc, init.io, "zig", src, out, .{})) {
+    switch (try quill.compile.compile(
+        alloc,
+        init.io,
+        "zig",
+        src,
+        out,
+        .{ .cache_dir = try cache_dir(init, alloc) },
+    )) {
         .built => {},
         .rejected => |found| {
             for (found) |d| std.debug.print("{s}:{s}\n", .{ path, d });
@@ -74,6 +81,12 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
             return error.Reported;
         },
     }
+}
+
+fn cache_dir(init: std.process.Init, alloc: std.mem.Allocator) ![]const u8 {
+    if (init.environ_map.get("XDG_CACHE_HOME")) |dir| return std.fmt.allocPrint(alloc, "{s}/quill", .{dir});
+    if (init.environ_map.get("HOME")) |home| return std.fmt.allocPrint(alloc, "{s}/.cache/quill", .{home});
+    return ".quill-cache";
 }
 
 pub fn main(init: std.process.Init) !void {

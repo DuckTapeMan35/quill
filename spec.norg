@@ -314,6 +314,8 @@
 ** Built: transactions
    - `quill build prog.qu` checks the program, writes LLVM IR as text, and links it with the runtime
      using `zig cc`, giving the executable `prog`.
+   - The runtime is written in Zig and built with `zig build-obj`. It is the same for every program, so
+     each version of it is built once per mode and kept in `~/.cache/quill`.
    - Every fallible call is a transaction. The caller opens it in the runtime's undo log, and on failure
      undoes it before the `catch` runs or `try` passes the error on.
    - A write through a reference saves the old bytes first. A write to a function's own locals is never
@@ -325,8 +327,9 @@
    - Errors are numbered across the whole program, as in Zig's global error set, with 0 for success.
      A fallible function returns its value with the error code beside it.
    - `main` returns `void` or `i64`, and that is the exit code. A `main` that fails exits with 1.
-   - Debug builds are unoptimized and the runtime checks itself: an undo never writes below its own
-     frame, and at exit nothing is still open or logged.
+   - Debug builds are unoptimized, and the runtime is built in Zig's debug mode, so it gets Zig's safety
+     checks and checks itself: an undo never writes below its own frame, and when `main` returns
+     nothing is still open or logged.
 
 ** Not built yet
    - Snapshots of owned values, postponed destroys and allocation.

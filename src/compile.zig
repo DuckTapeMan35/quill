@@ -5,16 +5,17 @@ const lower = @import("lower.zig");
 const checker = @import("checker.zig");
 const codegen = @import("codegen.zig");
 
-const runtime = @embedFile("runtime.c");
+const runtime = @embedFile("runtime.zig");
 
 pub const Result = union(enum) {
     built,
-    rejected: []const []const u8, // what the program got wrong, each ready to print
-    link_failed: []const u8, // zig cc's output; the IR is wrong, not the program
+    rejected: []const []const u8,
+    link_failed: []const u8,
 };
 
 pub const Options = struct {
-    debug: bool = false, // unoptimized, and the runtime checks its own invariants
+    cache_dir: []const u8,
+    debug: bool = false,
 };
 
 pub fn compile(alloc: std.mem.Allocator, io: Io, zig_exe: []const u8, src: []const u8, out: []const u8, options: Options) !Result {
@@ -37,18 +38,41 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, zig_exe: []const u8, src: []con
     if (found.items.len > 0) return .{ .rejected = found.items };
 
     const ir_path = try std.fmt.allocPrint(alloc, "{s}.ll", .{out});
-    const runtime_path = try std.fmt.allocPrint(alloc, "{s}.runtime.c", .{out});
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = ir_path, .data = generated.ir });
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = runtime_path, .data = runtime });
-    const mode: []const []const u8 = if (options.debug) &.{ "-O0", "-DQUILL_CHECKS" } else &.{"-O2"};
-    var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(alloc, &.{ zig_exe, "cc" });
-    try argv.appendSlice(alloc, mode);
-    try argv.appendSlice(alloc, &.{ "-Wno-override-module", "-o", out, ir_path, runtime_path });
-    const result = try std.process.run(alloc, io, .{ .argv = argv.items });
+    const object_path = switch (try build_runtime(alloc, io, zig_exe, options)) {
+        .built => |path| path,
+        .failed => |stderr| return .{ .link_failed = stderr },
+    };
+    const ir_mode = if (options.debug) "-O0" else "-O2";
+    if (try run(alloc, io, &.{ zig_exe, "cc", ir_mode, "-Wno-override-module", "-o", out, ir_path, object_path })) |stderr| {
+        return .{ .link_failed = stderr };
+    }
+    return .built;
+}
+
+fn build_runtime(alloc: std.mem.Allocator, io: Io, zig_exe: []const u8, options: Options) !union(enum) { built: []const u8, failed: []const u8 } {
+    const mode = if (options.debug) "debug" else "fast";
+    const base = try std.fmt.allocPrint(alloc, "{s}/runtime-{x}-{s}", .{ options.cache_dir, std.hash.Wyhash.hash(0, runtime), mode });
+    const object_path = try std.fmt.allocPrint(alloc, "{s}.o", .{base});
+    if (Io.Dir.cwd().access(io, object_path, .{})) |_| {
+        return .{ .built = object_path };
+    } else |_| {}
+
+    const source_path = try std.fmt.allocPrint(alloc, "{s}.zig", .{base});
+    try Io.Dir.cwd().createDirPath(io, options.cache_dir);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = source_path, .data = runtime });
+    const emit = try std.fmt.allocPrint(alloc, "-femit-bin={s}", .{object_path});
+    if (try run(alloc, io, &.{ zig_exe, "build-obj", "-O", mode, source_path, emit })) |stderr| {
+        return .{ .failed = stderr };
+    }
+    return .{ .built = object_path };
+}
+
+fn run(alloc: std.mem.Allocator, io: Io, argv: []const []const u8) !?[]const u8 {
+    const result = try std.process.run(alloc, io, .{ .argv = argv });
     const ok = switch (result.term) {
         .exited => |code| code == 0,
         else => false,
     };
-    return if (ok) .built else .{ .link_failed = result.stderr };
+    return if (ok) null else result.stderr;
 }

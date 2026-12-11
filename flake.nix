@@ -55,8 +55,11 @@
               pkgs.tree-sitter
               pkgs.nodejs
             ];
+            # headers and library quill links against
+            buildInputs = [ pkgs.llvmPackages_22.llvm.dev ];
           };
         }
       );
+
     };
 }
