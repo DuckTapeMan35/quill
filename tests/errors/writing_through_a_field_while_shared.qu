@@ -1,0 +1,16 @@
+// error: can't write `c` while `s` borrows `list`
+fn f(list: &mut List) -> void {
+    Cursor c = .{ .list = &mut list };
+    &List s = &list;
+    c.list.len = 3;
+    i64 m = s.len;
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};

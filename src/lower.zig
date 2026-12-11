@@ -341,6 +341,16 @@ const Lowerer = struct {
             try out.append(l.arena, .{ .let_call = .{ .name = x, .call = c } });
             return true;
         }
+        if (kind(value) == .borrow_expression) {
+            const target = root_name(l, value.childByFieldName("value").?) orelse return false;
+            if (replace) |r| try out.append(l.arena, r);
+            try out.append(l.arena, .{ .borrow = .{
+                .ref = x,
+                .target = target,
+                .exclusive = kind(value.namedChild(0).?) == .mutable,
+            } });
+            return true;
+        }
         if (kind(value) == .struct_literal) {
             if (replace) |r| try out.append(l.arena, r);
             try out.append(l.arena, .{ .build = x });

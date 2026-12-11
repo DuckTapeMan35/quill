@@ -1,0 +1,21 @@
+// error: can't pass `&mut c` to `advance` while `d.list` borrows it with `&mut`
+fn advance(c: &mut Cursor) -> void {
+    c.at += 1;
+    c.list.len += 1;
+}
+
+fn f(list: &mut List) -> void {
+    Cursor c = .{ .list = &mut list };
+    Cursor d = c;
+    advance(&mut c);
+    advance(&mut d);
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};

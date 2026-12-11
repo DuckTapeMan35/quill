@@ -1,12 +1,11 @@
-// error: can't read `bar` while `m` borrows it with `&mut`
-
+// error: can't write `bar` while `m` borrows it with `&mut`
 extern fn alloc() -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn f() -> !void {
     own<Bar> bar = try alloc();
     &mut Bar m = &mut bar;
-    i64 x = bar.x;
+    bar.x = 2;
     m.x = 1;
     free(bar);
 }

@@ -1,0 +1,21 @@
+fn advance(c: &mut Cursor) -> void {
+    c.at += 1;
+    c.list.len += 1;
+}
+
+// `list` can still change through `r`, but a read now happens before that
+fn f(list: &mut List) -> void {
+    Cursor c = .{ .list = &mut list };
+    &mut Cursor r = &mut c;
+    i64 n = list.len;
+    advance(r);
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};

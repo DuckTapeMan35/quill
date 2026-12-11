@@ -304,6 +304,13 @@ test "~T is own<T>, and a struct can have effects" {
     try std.testing.expectEqualDeep(&[_]Effect{.{ .name = "own", .args = &.{"File"} }}, program.fns[0].returns);
 }
 
+test "a borrow given to a field makes the field a reference" {
+    try expect_body("fn f() -> void { Cursor c = .{ .list = &mut list.head, .at = 1 }; }", &.{
+        .{ .build = "c" },
+        .{ .borrow = .{ .ref = "c.list", .target = "list", .exclusive = true } },
+    });
+}
+
 test "conditions are read before the if" {
     try expect_body(
         \\fn f(b: &Bar) -> !void {

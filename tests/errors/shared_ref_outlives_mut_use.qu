@@ -1,0 +1,22 @@
+// error: can't pass `&mut c` to `advance` while `s` borrows `list`
+fn advance(c: &mut Cursor) -> void {
+    c.at += 1;
+    c.list.len += 1;
+}
+
+// `s` promises `list` won't change while it's used, but `advance` changes it through `c.list`
+fn f(list: &mut List) -> void {
+    Cursor c = .{ .list = &mut list };
+    &List s = &list;
+    advance(&mut c);
+    i64 m = s.len;
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};

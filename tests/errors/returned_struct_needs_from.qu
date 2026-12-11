@@ -1,0 +1,13 @@
+// error: `start` returns a struct holding a reference but doesn't say what it borrows from
+fn start(list: &mut List) -> Cursor {
+    return .{ .list = list };
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};

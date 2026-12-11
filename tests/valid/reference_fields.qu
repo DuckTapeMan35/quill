@@ -1,0 +1,27 @@
+// `c` borrows `list` with `&mut` until its last use, like a `&mut List` would
+fn advance(c: &mut Cursor) -> void {
+    c.at += 1;
+    c.list.len += 1;
+}
+
+fn start(list: &mut List) -> Cursor from<list> {
+    return .{ .list = list };
+}
+
+fn f(list: &mut List) -> void {
+    Cursor c = .{ .list = &mut list };
+    advance(&mut c);
+    i64 n = list.len;
+    Cursor d = start(&mut list);
+    advance(&mut d);
+    list.len = 0;
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};

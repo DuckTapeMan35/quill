@@ -197,7 +197,7 @@
   - There are no implicit number conversions: `i64 n = 1.5;` and `f64 x = 1;` are errors.
   - A struct literal gives each field its value: `.{ .data = p }` shares `p` with `buf.data`.
   - Built: copies, sharing, owned fields, and `moves`.
-  - Not built yet: `&mut` fields, owned fields inside an `own` value (it is opaque, and storing an owned
+  - Not built yet: owned fields inside an `own` value (it is opaque, and storing an owned
     value in one is an error), method calls on a field (`w.inner.deinit()`; write `Buffer.deinit(w.inner)`),
     and `?own<T>` locals.
 @code quill
@@ -277,13 +277,38 @@
    - Loans pass through chains: if `r` borrows `list` and `item = first(r)`, then `item` borrows `list`.
    - A reference into a borrowed parameter needs no loan: the caller already guarantees it for the call.
    - A loan lasts until the reference's last use, not until the end of the scope.
-   - While a loan on `x` is live, `x` can't be destroyed or given away. With a `&` loan, `x` can still be
-     read but not mutably borrowed. With a `&mut` loan, `x` can't be used at all except through the reference.
+   - Reading never conflicts with a loan: statements run one at a time, so a value read or copied
+     now is read before anything writes. Taking a `&` or passing `&x` to a call is a read.
+   - Changing a value (writing, freeing, taking `&mut`, giving it away) conflicts with every other
+     reference to it that's used later. That includes changes made through a `&mut`: changing `c`
+     can change what `c.list` points to, and passing `r = &mut c` can change `c` and then `list`.
+   - So a `&` taken during a `&mut` loan is fine if it's done before the `&mut` is next used to change
+     anything, and an error if it's used after.
+   - Concurrency is the async design's to handle, not this rule's: interactions between tasks are
+     known at compile time, and transactions bring the locks they need.
    - Lifetimes are expressed as these relations, not as a separate kind of annotation.
    - A reference returned by name must have the declared kind and borrow from the parameter its
      `from<...>` names, directly or through local references.
    - Gap: a computed reference like `return list.head;` isn't checked against `from<...>` yet.
    - Gap: names are assumed unique within a function, so shadowing isn't handled.
+
+** Built: reference fields
+   - A struct field can be a reference: `const Cursor = struct { list: &mut List, at: i64 = 0 };`.
+     Each value carries the loan: `Cursor c = .{ .list = &mut list };` borrows `list` as
+     `&mut List r = &mut list;` would, until the last use of `c` or `c.list`.
+   - Returning a struct that holds a reference needs `from<...>`, like a returned reference:
+     `-> Cursor from<list>`. The caller's result borrows the argument passed as `list`.
+   - Copying a struct reborrows its references: after `Cursor d = c;`, `d.list` borrows `c.list`,
+     so `c` is locked while `d` is still used. A `&` field copies freely; a `&mut` one is taken
+     exclusively.
+   - Borrowing a struct borrows what its fields borrow: through `&mut Cursor r = &mut c;`, `list`
+     can change for as long as `r` is used.
+   - Gap: passing a struct that holds a `&mut` by value doesn't count as taking the `&mut`.
+@code quill
+   fn start(list: &mut List) -> Cursor from<list> {
+       return .{ .list = list };
+   }
+@end
 
 * Code generation (decided, not built)
   - Target: *LLVM*. The compiler will emit textual LLVM IR and hand it to `clang`, so it needs no LLVM

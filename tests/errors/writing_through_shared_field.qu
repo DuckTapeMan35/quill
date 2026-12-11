@@ -1,0 +1,13 @@
+// error: `v.list` is a `&` reference, so it can't be written through
+fn f(list: &mut List) -> void {
+    View v = .{ .list = &list };
+    v.list.len = 3;
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const View = struct {
+    list: &List,
+};

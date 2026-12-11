@@ -1,0 +1,13 @@
+// error: the returned `list` doesn't borrow from `other`, but `start` returns a reference from `other`
+fn start(list: &mut List, other: &mut List) -> Cursor from<other> {
+    return .{ .list = list };
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};

@@ -1,0 +1,13 @@
+// error: `start` returns `&mut` from `list`, which is only borrowed with `&`
+fn start(list: &List) -> Cursor from<list> {
+    return .{ .list = list };
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};

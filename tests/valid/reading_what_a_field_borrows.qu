@@ -1,0 +1,22 @@
+fn advance(c: &mut Cursor) -> void {
+    c.at += 1;
+    c.list.len += 1;
+}
+
+// Reading `list` while `c.list` borrows it is fine, and so is a `&` that's done before `c` is used again
+fn f(list: &mut List) -> void {
+    Cursor c = .{ .list = &mut list };
+    i64 n = list.len;
+    &List s = &list;
+    i64 m = s.len;
+    advance(&mut c);
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};

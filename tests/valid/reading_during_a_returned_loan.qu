@@ -1,0 +1,23 @@
+fn advance(c: &mut Cursor) -> void {
+    c.at += 1;
+    c.list.len += 1;
+}
+
+fn start(list: &mut List) -> Cursor from<list> {
+    return .{ .list = list };
+}
+
+fn f(list: &mut List) -> void {
+    Cursor c = start(&mut list);
+    i64 n = list.len;
+    advance(&mut c);
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};

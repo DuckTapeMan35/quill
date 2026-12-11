@@ -1,0 +1,28 @@
+fn advance(c: &mut Cursor) -> void {
+    c.at += 1;
+    c.list.len += 1;
+}
+
+// `&` fields copy freely; a copy of a `&mut` field reborrows it, so `c` waits until `d` is done
+fn f(list: &mut List) -> void {
+    View a = .{ .list = &list };
+    View b = a;
+    i64 n = a.list.len + b.list.len + list.len;
+    Cursor c = .{ .list = &mut list };
+    Cursor d = c;
+    advance(&mut d);
+    advance(&mut c);
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};
+
+const View = struct {
+    list: &List,
+};

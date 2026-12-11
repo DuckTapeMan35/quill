@@ -1,0 +1,15 @@
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+// Reading copies `bar.x` out before `m` writes, so it doesn't conflict
+fn f() -> !void {
+    own<Bar> bar = try alloc();
+    &mut Bar m = &mut bar;
+    i64 x = bar.x;
+    m.x = 1;
+    free(bar);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

@@ -1,0 +1,23 @@
+// error: can't reborrow `c` while `r` borrows it
+fn advance(c: &mut Cursor) -> void {
+    c.at += 1;
+    c.list.len += 1;
+}
+
+// Copying `c` takes its `&mut`, which `r` still reads through
+fn f(list: &mut List) -> void {
+    Cursor c = .{ .list = &mut list };
+    &Cursor r = &c;
+    Cursor d = c;
+    advance(&mut d);
+    i64 n = r.list.len;
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+    at: i64 = 0,
+};
