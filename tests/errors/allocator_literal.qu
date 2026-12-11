@@ -1,0 +1,4 @@
+// error: an `Allocator` can't be built with `.{ ... }`
+fn f() -> void {
+    Allocator a = .{};
+}

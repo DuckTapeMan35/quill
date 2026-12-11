@@ -91,10 +91,14 @@
     `bar` goes to the method's first parameter, whatever it's called (`self` by convention), and is
     passed the way that parameter asks for: owned, `&` or `&mut`. The first parameter must be the
     struct's type. This is the one place where a borrow is not written at the call site.
-  - Allocation is not built in. `alloc` and `free` are *extern functions*: signatures with no body,
-    provided by the runtime, whose effects are trusted (`extern fn alloc() -> !own<Bar>;`,
-    `extern fn free(x: [own<Bar>, frees]) -> void;`). Calling them is no different from calling
-    `Bar.init()` or `bar.deinit()`: the checker only reads the signatures.
+  - Allocation goes through an `Allocator`, as in Zig. It's built in, and `main` is given one:
+    `fn main(alloc: Allocator)`. `try alloc.create(Bar)` gives an `own<*Bar>` whose fields start at their
+    defaults, so `create` needs every field of `Bar` to have one. `alloc.destroy(p)` frees it, and so does
+    `alloc.destroy(buf.data)` for a field. Running out of memory is an error, so `create` takes `try` or
+    a `catch`.
+  - An `own<*T>` says nothing about where its memory is: that's up to the allocator that made it.
+  - Until there are generics, each `create(Bar)` and each `destroy` of a `Bar` is lowered to a signature
+    for `Bar`, which the checker reads like any extern's.
   - `return x;` with an owned `x` passes ownership to the caller: `x` must be Live, and it ends Moved
     along with every value sharing it. That is not a leak, and the function must return an owned value.
     An owned parameter given back this way `frees`, since the caller can't use it afterwards.
@@ -326,15 +330,26 @@
      writes stay in the log until the outermost transaction closes.
    - A function that lent its own locals out forgets them in the log when it returns, so no later undo
      writes into a frame that no longer exists.
+   - Allocation is part of a transaction too. The runtime records each allocation with the allocator that
+     made it, and undo frees it there. A destroy is postponed, and undo just drops it; postponed destroys
+     happen once the outermost transaction succeeds.
+   - A `keeps` parameter is passed as a pointer to the caller's value, so what the callee puts in it, such
+     as a replaced field, is the caller's afterwards.
+   - Arrays are stored in place, and a slice is a pointer and a length. A borrowed array passed where a
+     slice is wanted is a slice of all of it.
+   - Indexing out of bounds panics, as in Zig. So does a `for` whose iterables have different lengths.
+   - `for` walks its arrays, slices and ranges together. `|x|` copies an item, or takes it if it's owned;
+     `|&x|` and `|&mut x|` point to it. Writes through a slice or a `&mut` item are logged like any write
+     to memory outside the function.
    - Errors are numbered across the whole program, as in Zig's global error set, with 0 for success.
      A fallible function returns its value with the error code beside it.
    - `main` returns `void` or `i64`, and that is the exit code. A `main` that fails exits with 1.
    - Debug builds are unoptimized, and the runtime is built in Zig's debug mode, so it gets Zig's safety
      checks and checks itself: an undo never writes below its own frame, and when `main` returns
-     nothing is still open or logged.
+     nothing is still open or logged. It also checks that every allocation is freed exactly once,
+     and fills freed memory with 0xaa so reading it shows.
 
 ** Not built yet
-   - Snapshots of owned values, postponed destroys and allocation.
    - Every type except `i64`, `bool`, structs of those, and references to them. Item loops.
    - Telling errors apart in a `catch`.
    - The log keeps one entry per write, so a long fallible loop that writes through a reference keeps
@@ -495,3 +510,8 @@
   - ( ) Which types need cleanup, so that they can only be declared `own`: a type with a function that
         takes it with `frees`, or something the struct declares, likely written like trait syntax.
   - ( ) Strings: a `Str` type, and how a literal like `"path.txt"` is borrowed as `&Str`.
+  - ( ) `create(T)` is the only place a type is passed as an argument, handled specially until there
+        are generics.
+  - ( ) A `struct: own` can only be freed by an extern: freeing its fields in a Quill `deinit` doesn't
+        discharge the struct's own obligation. Should a function that frees every owned field count?
+  - ( ) There's no way to write a whole primitive through a reference, like `x += 1` for `x: &mut i64`.

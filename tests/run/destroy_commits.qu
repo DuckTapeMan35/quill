@@ -1,0 +1,15 @@
+// exit: 0
+// A destroy in a call that succeeds really frees once the transaction closes
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn free_it(alloc: Allocator, p: [own<*Bar>, frees]) -> !void {
+    alloc.destroy(p);
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    own<*Bar> p = try alloc.create(Bar);
+    try free_it(alloc, p);
+    return 0;
+}

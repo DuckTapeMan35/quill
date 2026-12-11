@@ -1,0 +1,26 @@
+// exit: 46
+const Point = struct {
+    x: i64 = 0,
+    y: i64 = 0,
+};
+
+fn sum(points: &[]Point) -> i64 {
+    i64 total = 0;
+    for (points) |p| {
+        total += p.x;
+    }
+    return total;
+}
+
+fn sum_three(points: &[3]Point) -> i64 {
+    return sum(points);
+}
+
+fn main() -> i64 {
+    [3]Point line = .{ .{ .x = 1 }, .{ .x = 2 }, .{ .x = 3 } };
+    line[1].x += 10;
+    line[2] = .{ .x = 4, .y = 5 };
+    &[]Point all = &line;
+    [4]i64 counts = .{ 1, 1, 1, 1 };
+    return sum(all) + line[2].y + counts.len + all.len + sum_three(&line);
+}

@@ -1,9 +1,6 @@
-extern fn create() -> !own<*Bytes>;
-extern fn destroy(x: [own<*Bytes>, frees]) -> void;
-
-fn refill(buf: [Buffer, keeps]) -> !void {
-    destroy(buf.data);
-    buf.data = try create();
+fn refill(alloc: Allocator, buf: [Buffer, keeps]) -> !void {
+    alloc.destroy(buf.data);
+    buf.data = try alloc.create(Bytes);
 }
 
 const Bytes = struct {
@@ -14,7 +11,7 @@ const Buffer = struct {
     data: own<*Bytes>,
     len: i64 = 0,
 
-    pub fn deinit(self: [Buffer, frees]) -> void {
-        destroy(self.data);
+    pub fn deinit(self: [Buffer, frees], alloc: Allocator) -> void {
+        alloc.destroy(self.data);
     }
 };

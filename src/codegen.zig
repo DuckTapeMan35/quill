@@ -11,13 +11,15 @@ const Diagnostic = lower.Diagnostic;
 
 pub const Output = struct { ir: []const u8, diagnostics: []const Diagnostic };
 
+// Signatures and layouts come from the lowered program, bodies from the syntax tree: the lowered
+// statements only keep what ownership needs
 pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower.Program) Allocator.Error!Output {
     var g: Gen = .{ .arena = arena, .src = src, .program = program };
     try g.collect_struct_nodes(root);
     for (program.structs) |st| try g.struct_type(st);
     try g.out.appendSlice(arena, runtime_decls);
     for (program.fns) |*f| {
-        if (f.body == null) try g.extern_decl(f);
+        if (f.builtin != null) try g.builtin_fn(f) else if (f.body == null) try g.extern_decl(f);
     }
     var i: u32 = 0;
     while (root.namedChild(i)) |item| : (i += 1) {
@@ -33,7 +35,10 @@ pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower
             else => {},
         }
     }
-    if (g.find_fn("main") == null) try g.report(root, "a program needs `fn main` to be built", .{});
+    if (g.find_fn("main")) |main| {
+        const takes_allocator = main.params.len == 1 and if (try g.ty_of_effects(main.params[0].effects)) |t| t == .allocator else false;
+        if (main.params.len > 0 and !takes_allocator) try g.report(root, "`main` takes an `Allocator` or nothing", .{});
+    } else try g.report(root, "a program needs `fn main` to be built", .{});
     try g.entry_point();
     return .{ .ir = g.out.items, .diagnostics = g.diagnostics.items };
 }
@@ -45,6 +50,11 @@ const runtime_decls =
     \\declare void @quill_undo(i64)
     \\declare void @quill_forget(ptr, i64)
     \\declare void @quill_exit()
+    \\declare ptr @quill_heap()
+    \\declare ptr @quill_create(ptr, i64, i64)
+    \\declare void @quill_destroy(ptr, ptr, i64, i64)
+    \\declare void @quill_out_of_bounds(i64, i64) noreturn
+    \\declare void @quill_unequal_lengths(i64, i64) noreturn
     \\
     \\
 ;
@@ -70,10 +80,12 @@ const Kind = enum {
     error_value,
     comment,
     field_expression,
+    index_expression,
     binary_expression,
     unary_expression,
     parenthesized_expression,
     struct_literal,
+    array_literal,
     field_initializer,
     borrow_expression,
     call_expression,
@@ -96,11 +108,17 @@ const Ty = union(enum) {
     boolean,
     void,
     structure: []const u8,
-    ref: *const Ty, // &T and &mut T are both a pointer at run time
+    ref: *const Ty, // &T, &mut T and own<*T>
+    array: Array,
+    slice: *const Ty, // the item type; a slice is a pointer and a length
+    allocator,
+
+    const Array = struct { len: u64, item: *const Ty };
 };
 
 const Value = struct { text: []const u8, ty: Ty };
 
+// `shared` memory is outside this call, so writes to it are saved first
 const Place = struct { ptr: []const u8, ty: Ty, shared: bool };
 
 const Local = struct { slot: []const u8, ty: Ty };
@@ -116,17 +134,16 @@ const Gen = struct {
     struct_nodes: std.StringArrayHashMapUnmanaged(ts.Node) = .empty,
     errors: std.StringArrayHashMapUnmanaged(u16) = .empty,
 
-    // Per function
     self: ?*const FnDecl = null,
     allocas: std.ArrayList(u8) = .empty,
     body: std.ArrayList(u8) = .empty,
     locals: std.StringArrayHashMapUnmanaged(Local) = .empty,
     loops: std.ArrayList(Loop) = .empty,
-    lent: std.StringArrayHashMapUnmanaged(Ty) = .empty, // slots of locals whose address was given out
+    lent: std.StringArrayHashMapUnmanaged(Ty) = .empty, // slots whose address was given out
     ret_slot: ?[]const u8 = null,
     temp: u32 = 0,
     block: []const u8 = "entry",
-    ended: bool = false, // the current block already has its terminator
+    ended: bool = false,
 
     fn text(g: *Gen, node: ts.Node) []const u8 {
         return g.src[node.startByte()..node.endByte()];
@@ -151,7 +168,7 @@ const Gen = struct {
     }
 
     fn emit(g: *Gen, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
-        // Code after a `ret` or `br` is never reached, but LLVM still wants it in a block
+        // LLVM wants unreachable code in a block too
         if (g.ended) try g.label(try g.fresh("dead"));
         try g.body.appendSlice(g.arena, "  ");
         try g.body.appendSlice(g.arena, try g.print(fmt, args));
@@ -172,33 +189,61 @@ const Gen = struct {
         g.ended = false;
     }
 
-    // ---------- types ----------
     fn llvm(g: *Gen, t: Ty) Allocator.Error![]const u8 {
         return switch (t) {
             .int => "i64",
             .boolean => "i1",
             .void => "void",
             .structure => |name| g.print("%\"{s}\"", .{name}),
-            .ref => "ptr",
+            .ref, .allocator => "ptr",
+            .array => |a| g.print("[{d} x {s}]", .{ a.len, try g.llvm(a.item.*) }),
+            .slice => "{ ptr, i64 }",
         };
     }
 
     fn ty_of_effects(g: *Gen, effects: []const Effect) Allocator.Error!?Ty {
         for (effects) |e| {
-            if (eql(e.name, "ref") or eql(e.name, "refmut")) {
-                const pointee = try g.arena.create(Ty);
-                pointee.* = try g.named_ty(e.args[0]) orelse return null;
-                return .{ .ref = pointee };
+            if (eql(e.name, "ref") or eql(e.name, "refmut")) return g.pointer_to(e.args[0]);
+            if (eql(e.name, "own") and e.args.len == 1) {
+                const t = e.args[0];
+                return if (std.mem.startsWith(u8, t, "*")) g.pointer_to(t[1..]) else g.named_ty(t);
             }
             if (try g.named_ty(e.name)) |t| return t;
         }
         return null;
     }
 
+    // A `keeps` parameter is still the caller's afterwards, so it's passed as where the caller holds it
+    fn param_ty(g: *Gen, p: syntax.Param) Allocator.Error!?Ty {
+        const t = try g.ty_of_effects(p.effects) orelse return null;
+        return if (keeps(p)) .{ .ref = try g.boxed(t) } else t;
+    }
+
+    fn boxed(g: *Gen, t: Ty) Allocator.Error!*const Ty {
+        const p = try g.arena.create(Ty);
+        p.* = t;
+        return p;
+    }
+
+    // A slice is always borrowed, and already a pointer
+    fn pointer_to(g: *Gen, name: []const u8) Allocator.Error!?Ty {
+        const t = try g.named_ty(name) orelse return null;
+        return if (t == .slice) t else .{ .ref = try g.boxed(t) };
+    }
+
+    // "[3]Point", "[]Point", "[2]~File", or a single type
     fn named_ty(g: *Gen, name: []const u8) Allocator.Error!?Ty {
+        if (std.mem.startsWith(u8, name, "[")) {
+            const close = std.mem.indexOfScalar(u8, name, ']') orelse return null;
+            const item = try g.boxed(try g.named_ty(std.mem.trimStart(u8, name[close + 1 ..], "~")) orelse return null);
+            if (close == 1) return .{ .slice = item };
+            const len = std.fmt.parseInt(u64, name[1..close], 10) catch return null;
+            return .{ .array = .{ .len = len, .item = item } };
+        }
         if (eql(name, "i64")) return .int;
         if (eql(name, "bool")) return .boolean;
         if (eql(name, "void")) return .void;
+        if (eql(name, syntax.allocator_type)) return .allocator;
         for (g.program.structs) |st| {
             if (eql(st.name, name)) return .{ .structure = st.name };
         }
@@ -209,7 +254,7 @@ const Gen = struct {
         for (g.program.structs) |st| {
             if (eql(st.name, name)) return st;
         }
-        unreachable; // the type system checked it exists
+        unreachable;
     }
 
     fn find_fn(g: *Gen, name: []const u8) ?*const FnDecl {
@@ -227,6 +272,7 @@ const Gen = struct {
     }
 
     fn struct_type(g: *Gen, st: StructDecl) Allocator.Error!void {
+        if (eql(st.name, syntax.allocator_type)) return;
         var fields: std.ArrayList(u8) = .empty;
         for (st.fields, 0..) |f, i| {
             const t = try g.ty_of_effects(f.effects) orelse {
@@ -243,7 +289,7 @@ const Gen = struct {
         return try g.ty_of_effects(st.fields[i].effects) orelse .int;
     }
 
-    // ---------- functions ----------
+    // As Zig's error unions: the value, and beside it an error code that is 0 for success
     fn return_llvm(g: *Gen, f: *const FnDecl) Allocator.Error![]const u8 {
         const t = try g.ty_of_effects(f.returns) orelse Ty.void;
         if (!f.can_fail()) return g.llvm(t);
@@ -252,14 +298,13 @@ const Gen = struct {
     }
 
     fn symbol(g: *Gen, f: *const FnDecl) Allocator.Error![]const u8 {
-        // Externs keep their own names so the linker finds them; Quill's own get a prefix
-        return if (f.body == null) g.print("@\"{s}\"", .{f.name}) else g.print("@\"q.{s}\"", .{f.name});
+        return if (f.body == null and f.builtin == null) g.print("@\"{s}\"", .{f.name}) else g.print("@\"q.{s}\"", .{f.name});
     }
 
     fn param_list(g: *Gen, f: *const FnDecl, named: bool) Allocator.Error![]const u8 {
         var list: std.ArrayList(u8) = .empty;
         for (f.params, 0..) |p, i| {
-            const t = try g.ty_of_effects(p.effects) orelse Ty.int;
+            const t = try g.param_ty(p) orelse Ty.int;
             if (i > 0) try list.appendSlice(g.arena, ", ");
             try list.appendSlice(g.arena, try g.llvm(t));
             if (named) try list.appendSlice(g.arena, try g.print(" %p.{s}", .{p.name}));
@@ -273,10 +318,7 @@ const Gen = struct {
         }));
     }
 
-    fn function(g: *Gen, node: ts.Node, owner: ?[]const u8) Allocator.Error!void {
-        const name = g.text(node.childByFieldName("name").?);
-        const qualified = if (owner) |o| try g.print("{s}.{s}", .{ o, name }) else name;
-        const f = g.find_fn(qualified).?;
+    fn begin_function(g: *Gen, f: *const FnDecl) void {
         g.self = f;
         g.allocas = .empty;
         g.body = .empty;
@@ -286,31 +328,68 @@ const Gen = struct {
         g.temp = 0;
         g.block = "%entry";
         g.ended = false;
+    }
+
+    fn builtin_fn(g: *Gen, f: *const FnDecl) Allocator.Error!void {
+        g.begin_function(f);
+        const st = g.find_struct(switch (f.builtin.?) {
+            inline else => |name| name,
+        });
+        const t: Ty = .{ .structure = st.name };
+        const size = try g.size_of(t);
+        const alignment = try g.align_of(t);
+        switch (f.builtin.?) {
+            .create => {
+                const p = try g.fresh("t");
+                try g.emit("{s} = call ptr @quill_create(ptr %p.self, i64 {s}, i64 {s})", .{ p, size, alignment });
+                const failed = try g.fresh("t");
+                try g.emit("{s} = icmp eq ptr {s}, null", .{ failed, p });
+                const made = try g.fresh("made");
+                const out_of_memory = try g.fresh("oom");
+                try g.terminate("br i1 {s}, label {s}, label {s}", .{ failed, out_of_memory, made });
+                try g.label(out_of_memory);
+                try g.terminate("ret {{ ptr, i16 }} {{ ptr null, i16 {d} }}", .{try g.error_code("OutOfMemory")});
+                try g.label(made);
+                try g.store_fields(null, st, p);
+                const r = try g.fresh("t");
+                try g.emit("{s} = insertvalue {{ ptr, i16 }} zeroinitializer, ptr {s}, 0", .{ r, p });
+                try g.terminate("ret {{ ptr, i16 }} {s}", .{r});
+            },
+            .destroy => {
+                try g.emit("call void @quill_destroy(ptr %p.self, ptr %p.value, i64 {s}, i64 {s})", .{ size, alignment });
+                try g.terminate("ret void", .{});
+            },
+        }
+        try g.out.appendSlice(g.arena, try g.print("define {s} {s}({s}) {{\nentry:\n{s}{s}}}\n\n", .{
+            try g.return_llvm(f), try g.symbol(f), try g.param_list(f, true), g.allocas.items, g.body.items,
+        }));
+    }
+
+    fn function(g: *Gen, node: ts.Node, owner: ?[]const u8) Allocator.Error!void {
+        const name = g.text(node.childByFieldName("name").?);
+        const qualified = if (owner) |o| try g.print("{s}.{s}", .{ o, name }) else name;
+        const f = g.find_fn(qualified).?;
+        g.begin_function(f);
         const ret = try g.return_llvm(f);
         g.ret_slot = if (eql(ret, "void")) null else "%ret";
         if (g.ret_slot) |r| try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca {s}\n", .{ r, ret }));
 
         for (f.params) |p| {
-            const t = try g.ty_of_effects(p.effects) orelse {
+            const t = try g.param_ty(p) orelse {
                 try g.report(node, "the parameter `{s}` has a type that can't be compiled yet", .{p.name});
                 continue;
             };
-            const slot = try g.new_slot(p.name, t);
-            try g.emit("store {s} %p.{s}, ptr {s}", .{ try g.llvm(t), p.name, slot });
+            try g.emit("store {s} %p.{s}, ptr {s}", .{ try g.llvm(t), p.name, try g.new_local(p.name, t) });
         }
         if (try g.ty_of_effects(f.returns) == null and f.returns.len > 0) {
             try g.report(node, "the return type of `{s}` can't be compiled yet", .{qualified});
         }
         try g.block_stmts(node.childByFieldName("body").?);
-        // Reaching the end returns nothing; the checker made sure a value-returning function can't
         if (!g.ended) {
-            if (eql(ret, "void")) try g.return_with(null) else if (eql(ret, "i16")) try g.return_with("0") else try g.terminate(
-                "unreachable",
-                .{},
-            );
+            if (eql(ret, "void")) try g.return_with(null) else if (eql(ret, "i16")) try g.return_with("0") else try g.terminate("unreachable", .{});
         }
 
-        // Every return comes here, so the locals it lent out are forgotten on every way out
+        // Every return comes through here, so what was lent out is forgotten on every way out
         try g.label("%exit");
         for (g.lent.keys(), g.lent.values()) |s, t| {
             try g.emit("call void @quill_forget(ptr {s}, i64 {s})", .{ s, try g.size_of(t) });
@@ -326,11 +405,16 @@ const Gen = struct {
         }));
     }
 
-    // Every local gets its stack slot in the entry block, so loops don't grow the stack
-    fn new_slot(g: *Gen, name: []const u8, t: Ty) Allocator.Error![]const u8 {
+    // In the entry block, so loops don't grow the stack
+    fn slot(g: *Gen, prefix: []const u8, t: Ty) Allocator.Error![]const u8 {
         g.temp += 1;
-        const s = try g.print("%v.{s}.{d}", .{ name, g.temp });
+        const s = try g.print("%v.{s}.{d}", .{ prefix, g.temp });
         try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca {s}\n", .{ s, try g.llvm(t) }));
+        return s;
+    }
+
+    fn new_local(g: *Gen, name: []const u8, t: Ty) Allocator.Error![]const u8 {
+        const s = try g.slot(name, t);
         try g.locals.put(g.arena, name, .{ .slot = s, .ty = t });
         return s;
     }
@@ -340,16 +424,19 @@ const Gen = struct {
         try g.terminate("br label %exit", .{});
     }
 
+    // A failing `main` exits with 1
     fn entry_point(g: *Gen) Allocator.Error!void {
         const f = g.find_fn("main") orelse return;
         const t = try g.ty_of_effects(f.returns) orelse Ty.void;
         const ret = try g.return_llvm(f);
         var code: []const u8 = "0";
+        const args = if (f.params.len == 1) "ptr %heap" else "";
         try g.out.appendSlice(g.arena, "define i32 @main() {\nentry:\n");
+        if (f.params.len == 1) try g.out.appendSlice(g.arena, "  %heap = call ptr @quill_heap()\n");
         if (eql(ret, "void")) {
-            try g.out.appendSlice(g.arena, "  call void @\"q.main\"()\n");
+            try g.out.appendSlice(g.arena, try g.print("  call void @\"q.main\"({s})\n", .{args}));
         } else {
-            try g.out.appendSlice(g.arena, try g.print("  %r = call {s} @\"q.main\"()\n", .{ret}));
+            try g.out.appendSlice(g.arena, try g.print("  %r = call {s} @\"q.main\"({s})\n", .{ ret, args }));
         }
         if (t == .int) {
             const v = if (f.can_fail()) "%v" else "%r";
@@ -360,19 +447,12 @@ const Gen = struct {
         if (f.can_fail()) {
             const e = if (t == .void) "%r" else "%e";
             if (t != .void) try g.out.appendSlice(g.arena, try g.print("  %e = extractvalue {s} %r, 1\n", .{ret}));
-            try g.out.appendSlice(
-                g.arena,
-                try g.print(
-                    "  %failed = icmp ne i16 {s}, 0\n  %code = select i1 %failed, i32 1, i32 {s}\n",
-                    .{ e, code },
-                ),
-            );
+            try g.out.appendSlice(g.arena, try g.print("  %failed = icmp ne i16 {s}, 0\n  %code = select i1 %failed, i32 1, i32 {s}\n", .{ e, code }));
             code = "%code";
         }
         try g.out.appendSlice(g.arena, try g.print("  call void @quill_exit()\n  ret i32 {s}\n}}\n", .{code}));
     }
 
-    // ---------- statements ----------
     fn block_stmts(g: *Gen, node: ts.Node) Allocator.Error!void {
         var i: u32 = 0;
         while (node.namedChild(i)) |s| : (i += 1) try g.statement(s);
@@ -389,7 +469,7 @@ const Gen = struct {
                     return g.report(node, "a `{s}` can't be compiled yet", .{g.text(node.childByFieldName("effects").?)});
                 };
                 const v = try g.expr(node.childByFieldName("value").?, t) orelse return;
-                const s = try g.new_slot(name, t);
+                const s = try g.new_local(name, t);
                 try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(t), v.text, s });
             },
             .expression_statement => _ = try g.expr(node.namedChild(0).?, null),
@@ -434,40 +514,99 @@ const Gen = struct {
         try g.label(end);
     }
 
-    // Only a single range for now: `for (a..b) |i|`
+    const Source = union(enum) {
+        range: []const u8, // its start
+        items: struct { place: Place, node: ts.Node },
+    };
+
+    // As in Zig, the iterables are walked together, and all that have a length must agree on it
     fn for_statement(g: *Gen, node: ts.Node) Allocator.Error!void {
-        const range = node.childByFieldName("iterable").?;
-        const capture = node.childByFieldName("capture").?;
-        if (kind(range) != .range or node.namedChild(1).?.eql(capture) == false) {
-            return g.unsupported(node, "a `for` over anything but one range");
+        var sources: std.ArrayList(Source) = .empty;
+        var captures: std.ArrayList(ts.Node) = .empty;
+        var len: ?[]const u8 = null;
+        var i: u32 = 0;
+        while (node.namedChild(i)) |child| : (i += 1) {
+            const role = node.fieldNameForNamedChild(i) orelse continue;
+            if (eql(role, "capture")) try captures.append(g.arena, child);
+            if (!eql(role, "iterable")) continue;
+            var length: ?[]const u8 = null;
+            if (kind(child) == .range) {
+                const start = try g.expr(child.childByFieldName("start").?, .int) orelse return;
+                if (child.childByFieldName("end")) |end_node| {
+                    const end = try g.expr(end_node, .int) orelse return;
+                    length = try g.fresh("t");
+                    try g.emit("{s} = sub i64 {s}, {s}", .{ length.?, end.text, start.text });
+                }
+                try sources.append(g.arena, .{ .range = start.text });
+            } else {
+                const base = try g.through_refs(try g.place(child) orelse return);
+                length = try g.length_of(base) orelse return g.unsupported(child, "looping over something that isn't an array or a slice");
+                try sources.append(g.arena, .{ .items = .{ .place = base, .node = child } });
+            }
+            if (length) |l| if (len) |first| try g.check_equal(first, l) else {
+                len = l;
+            };
         }
-        const end_node = range.childByFieldName("end") orelse return g.unsupported(node, "a `for` without an end");
-        const start = try g.expr(range.childByFieldName("start").?, .int) orelse return;
-        const end_value = try g.expr(end_node, .int) orelse return;
-        const i = try g.new_slot(g.text(capture.childByFieldName("name").?), .int);
-        try g.emit("store i64 {s}, ptr {s}", .{ start.text, i });
+        const count = len orelse return g.unsupported(node, "a `for` with nothing that has a length");
+
+        const index = try g.slot("index", .int);
+        try g.emit("store i64 0, ptr {s}", .{index});
         const top = try g.fresh("for");
         const body = try g.fresh("do");
         const next = try g.fresh("next");
         const end = try g.fresh("done");
         try g.label(top);
         const at = try g.fresh("t");
-        try g.emit("{s} = load i64, ptr {s}", .{ at, i });
+        try g.emit("{s} = load i64, ptr {s}", .{ at, index });
         const more = try g.fresh("t");
-        try g.emit("{s} = icmp slt i64 {s}, {s}", .{ more, at, end_value.text });
+        try g.emit("{s} = icmp slt i64 {s}, {s}", .{ more, at, count });
         try g.terminate("br i1 {s}, label {s}, label {s}", .{ more, body, end });
         try g.label(body);
+        for (sources.items, captures.items) |source, capture| try g.bind(capture, source, at);
         try g.loops.append(g.arena, .{ .next = next, .end = end });
         try g.block_stmts(node.childByFieldName("body").?);
         _ = g.loops.pop();
         try g.label(next);
-        const was = try g.fresh("t");
-        try g.emit("{s} = load i64, ptr {s}", .{ was, i });
         const bumped = try g.fresh("t");
-        try g.emit("{s} = add i64 {s}, 1", .{ bumped, was });
-        try g.emit("store i64 {s}, ptr {s}", .{ bumped, i });
+        try g.emit("{s} = add i64 {s}, 1", .{ bumped, at });
+        try g.emit("store i64 {s}, ptr {s}", .{ bumped, index });
         try g.terminate("br label {s}", .{top});
         try g.label(end);
+    }
+
+    // `|x|` copies the item, or takes it if it's owned; `|&x|` and `|&mut x|` point to it
+    fn bind(g: *Gen, capture: ts.Node, source: Source, index: []const u8) Allocator.Error!void {
+        const name = g.text(capture.childByFieldName("name").?);
+        switch (source) {
+            .range => |start| {
+                const v = try g.fresh("t");
+                try g.emit("{s} = add i64 {s}, {s}", .{ v, start, index });
+                try g.emit("store i64 {s}, ptr {s}", .{ v, try g.new_local(name, .int) });
+            },
+            .items => |items| {
+                const item = try g.item_at(items.place, index);
+                if (capture.childByFieldName("borrow") == null) {
+                    const v = try g.load(item);
+                    try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(item.ty), v.text, try g.new_local(name, item.ty) });
+                } else {
+                    if (!items.place.shared) try g.lend(items.node);
+                    const t: Ty = .{ .ref = try g.boxed(item.ty) };
+                    try g.emit("store ptr {s}, ptr {s}", .{ item.ptr, try g.new_local(name, t) });
+                }
+            },
+        }
+    }
+
+    fn check_equal(g: *Gen, a: []const u8, b: []const u8) Allocator.Error!void {
+        const differ = try g.fresh("t");
+        try g.emit("{s} = icmp ne i64 {s}, {s}", .{ differ, a, b });
+        const bad = try g.fresh("unequal");
+        const ok = try g.fresh("equal");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ differ, bad, ok });
+        try g.label(bad);
+        try g.emit("call void @quill_unequal_lengths(i64 {s}, i64 {s})", .{ a, b });
+        try g.terminate("unreachable", .{});
+        try g.label(ok);
     }
 
     fn return_statement(g: *Gen, node: ts.Node) Allocator.Error!void {
@@ -494,6 +633,7 @@ const Gen = struct {
         try g.return_with(r);
     }
 
+    // One global error set, as in Zig
     fn error_code(g: *Gen, name: []const u8) Allocator.Error!u16 {
         if (g.errors.get(name)) |code| return code;
         const code: u16 = @intCast(g.errors.count() + 1);
@@ -522,6 +662,14 @@ const Gen = struct {
         try g.emit("call void @quill_save(ptr {s}, i64 {s})", .{ p.ptr, try g.size_of(p.ty) });
     }
 
+    fn align_of(g: *Gen, t: Ty) Allocator.Error![]const u8 {
+        const at = try g.fresh("t");
+        try g.emit("{s} = getelementptr {{ i8, {s} }}, ptr null, i32 0, i32 1", .{ at, try g.llvm(t) });
+        const alignment = try g.fresh("t");
+        try g.emit("{s} = ptrtoint ptr {s} to i64", .{ alignment, at });
+        return alignment;
+    }
+
     fn size_of(g: *Gen, t: Ty) Allocator.Error![]const u8 {
         const end = try g.fresh("t");
         try g.emit("{s} = getelementptr {s}, ptr null, i32 1", .{ end, try g.llvm(t) });
@@ -530,42 +678,35 @@ const Gen = struct {
         return size;
     }
 
+    // The log may hold writes to it, which must not outlive this call
     fn lend(g: *Gen, node: ts.Node) Allocator.Error!void {
         var root = node;
-        while (kind(root) == .field_expression or kind(root) == .parenthesized_expression) {
-            root = root.childByFieldName("value") orelse root.namedChild(0).?;
-        }
+        while (true) switch (kind(root)) {
+            .field_expression, .index_expression => root = root.childByFieldName("value").?,
+            .parenthesized_expression => root = root.namedChild(0).?,
+            else => break,
+        };
         const l = g.locals.get(g.text(root)) orelse return;
-        if (l.ty != .ref) try g.lent.put(g.arena, l.slot, l.ty);
+        if (l.ty != .ref and l.ty != .slice) try g.lent.put(g.arena, l.slot, l.ty);
     }
 
-    // ---------- places ----------
-    // `bar.x` through `bar: &mut Bar` is the caller's memory
     fn place(g: *Gen, node: ts.Node) Allocator.Error!?Place {
         switch (kind(node)) {
             .identifier, .self => {
-                const name = g.text(node);
-                // The checker knows every name, so a missing one's declaration was already refused
-                const l = g.locals.get(name) orelse return null;
+                // A name the checker knows but codegen doesn't had its declaration refused already
+                const l = g.locals.get(g.text(node)) orelse return null;
                 return .{ .ptr = l.slot, .ty = l.ty, .shared = false };
             },
-            .field_expression => {
-                const base = try g.deref(try g.place(node.childByFieldName("value").?) orelse return null);
-                const st_name = switch (base.ty) {
-                    .structure => |n| n,
-                    else => {
-                        try g.unsupported(node, "a field of something that isn't a struct");
-                        return null;
-                    },
+            .field_expression => return g.field(try g.base_of(node) orelse return null, node),
+            .index_expression => {
+                const base = try g.base_of(node) orelse return null;
+                const index = try g.expr(node.childByFieldName("index").?, .int) orelse return null;
+                const len = try g.length_of(base) orelse {
+                    try g.unsupported(node, "indexing something that isn't an array or a slice");
+                    return null;
                 };
-                const st = g.find_struct(st_name);
-                const field = g.text(node.childByFieldName("field").?);
-                const index = for (st.fields, 0..) |f, i| {
-                    if (eql(f.name, field)) break i;
-                } else unreachable;
-                const ptr = try g.fresh("t");
-                try g.emit("{s} = getelementptr inbounds {s}, ptr {s}, i32 0, i32 {d}", .{ ptr, try g.llvm(base.ty), base.ptr, index });
-                return .{ .ptr = ptr, .ty = try g.field_ty(st, index), .shared = base.shared };
+                try g.check_bounds(index.text, len);
+                return try g.item_at(base, index.text);
             },
             .parenthesized_expression => return g.place(node.namedChild(0).?),
             else => {
@@ -575,7 +716,80 @@ const Gen = struct {
         }
     }
 
-    // Through a reference, the place is what it points to
+    fn base_of(g: *Gen, node: ts.Node) Allocator.Error!?Place {
+        return try g.through_refs(try g.place(node.childByFieldName("value").?) orelse return null);
+    }
+
+    // A `keeps` parameter can point to an owned pointer, so this may take more than one step
+    fn through_refs(g: *Gen, p: Place) Allocator.Error!Place {
+        var at = p;
+        while (at.ty == .ref) at = try g.deref(at);
+        return at;
+    }
+
+    fn field(g: *Gen, base: Place, node: ts.Node) Allocator.Error!?Place {
+        const st_name = switch (base.ty) {
+            .structure => |n| n,
+            else => {
+                try g.unsupported(node, "a field of something that isn't a struct");
+                return null;
+            },
+        };
+        const st = g.find_struct(st_name);
+        const name = g.text(node.childByFieldName("field").?);
+        const index = for (st.fields, 0..) |f, i| {
+            if (eql(f.name, name)) break i;
+        } else unreachable;
+        const ptr = try g.fresh("t");
+        try g.emit("{s} = getelementptr inbounds {s}, ptr {s}, i32 0, i32 {d}", .{ ptr, try g.llvm(base.ty), base.ptr, index });
+        return .{ .ptr = ptr, .ty = try g.field_ty(st, index), .shared = base.shared };
+    }
+
+    fn length_of(g: *Gen, p: Place) Allocator.Error!?[]const u8 {
+        return switch (p.ty) {
+            .array => |a| try g.print("{d}", .{a.len}),
+            .slice => try g.slice_part(p, 1),
+            else => null,
+        };
+    }
+
+    // 0 is the pointer, 1 the length
+    fn slice_part(g: *Gen, p: Place, part: u1) Allocator.Error![]const u8 {
+        const s = try g.load(p);
+        const r = try g.fresh("t");
+        try g.emit("{s} = extractvalue {{ ptr, i64 }} {s}, {d}", .{ r, s.text, part });
+        return r;
+    }
+
+    // Unchecked: callers check the index first
+    fn item_at(g: *Gen, base: Place, index: []const u8) Allocator.Error!Place {
+        const at = try g.fresh("t");
+        switch (base.ty) {
+            .array => |a| {
+                try g.emit("{s} = getelementptr inbounds {s}, ptr {s}, i64 0, i64 {s}", .{ at, try g.llvm(base.ty), base.ptr, index });
+                return .{ .ptr = at, .ty = a.item.*, .shared = base.shared };
+            },
+            .slice => |item| {
+                try g.emit("{s} = getelementptr inbounds {s}, ptr {s}, i64 {s}", .{ at, try g.llvm(item.*), try g.slice_part(base, 0), index });
+                return .{ .ptr = at, .ty = item.*, .shared = true };
+            },
+            else => unreachable,
+        }
+    }
+
+    // Out of bounds is a panic, as in Zig
+    fn check_bounds(g: *Gen, index: []const u8, len: []const u8) Allocator.Error!void {
+        const inside = try g.fresh("t");
+        try g.emit("{s} = icmp ult i64 {s}, {s}", .{ inside, index, len });
+        const ok = try g.fresh("inbounds");
+        const bad = try g.fresh("outofbounds");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ inside, ok, bad });
+        try g.label(bad);
+        try g.emit("call void @quill_out_of_bounds(i64 {s}, i64 {s})", .{ index, len });
+        try g.terminate("unreachable", .{});
+        try g.label(ok);
+    }
+
     fn deref(g: *Gen, p: Place) Allocator.Error!Place {
         const pointee = switch (p.ty) {
             .ref => |t| t.*,
@@ -586,7 +800,7 @@ const Gen = struct {
         return .{ .ptr = ptr, .ty = pointee, .shared = true };
     }
 
-    // ---------- expressions ----------
+    // `want` is the type the context expects, which literals need
     fn expr(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
         switch (kind(node)) {
             .integer => {
@@ -594,9 +808,13 @@ const Gen = struct {
                 return .{ .text = digits, .ty = .int };
             },
             .boolean => return .{ .text = g.text(node), .ty = .boolean },
-            .identifier, .self, .field_expression => {
-                const p = try g.deref_value(try g.place(node) orelse return null, want);
-                return try g.load(p);
+            .identifier, .self, .index_expression => return g.read(try g.place(node) orelse return null, want),
+            .field_expression => {
+                const base = try g.base_of(node) orelse return null;
+                if (eql(g.text(node.childByFieldName("field").?), "len")) {
+                    if (try g.length_of(base)) |len| return .{ .text = len, .ty = .int };
+                }
+                return g.read(try g.field(base, node) orelse return null, want);
             },
             .parenthesized_expression => return g.expr(node.namedChild(0).?, want),
             .unary_expression => {
@@ -611,13 +829,16 @@ const Gen = struct {
             },
             .binary_expression => return g.binary(node),
             .borrow_expression => {
-                const p = try g.place(node.childByFieldName("value").?) orelse return null;
-                if (!p.shared) try g.lend(node.childByFieldName("value").?);
-                const pointee = try g.arena.create(Ty);
-                pointee.* = p.ty;
-                return .{ .text = p.ptr, .ty = .{ .ref = pointee } };
+                const target = node.childByFieldName("value").?;
+                const p = try g.place(target) orelse return null;
+                // Borrowing through a pointer reaches what it points to
+                if (p.ty == .ref or p.ty == .slice) return try g.load(p);
+                if (!p.shared) try g.lend(target);
+                if (want) |w| if (w == .slice and p.ty == .array) return try g.slice_of(p);
+                return .{ .text = p.ptr, .ty = .{ .ref = try g.boxed(p.ty) } };
             },
             .struct_literal => return g.struct_literal(node, want),
+            .array_literal => return g.array_literal(node, want),
             .call_expression, .try_expression, .catch_expression => return g.call_form(node, want),
             else => {
                 try g.unsupported(node, "this expression");
@@ -626,9 +847,25 @@ const Gen = struct {
         }
     }
 
-    fn deref_value(g: *Gen, p: Place, want: ?Ty) Allocator.Error!Place {
-        if (p.ty == .ref) if (want) |w| if (w == .ref) return p;
-        return g.deref(p);
+    // A reference passed on stays a reference, and a borrowed array passed as a slice is all of it;
+    // anywhere else the value is meant
+    fn read(g: *Gen, p: Place, want: ?Ty) Allocator.Error!?Value {
+        if (want) |w| {
+            if (p.ty == .ref and w == .ref) return try g.load(p);
+            if (w == .slice) {
+                const base = try g.through_refs(p);
+                if (base.ty == .array) return try g.slice_of(base);
+            }
+        }
+        return try g.load(try g.deref(p));
+    }
+
+    fn slice_of(g: *Gen, array: Place) Allocator.Error!Value {
+        const with_ptr = try g.fresh("t");
+        try g.emit("{s} = insertvalue {{ ptr, i64 }} poison, ptr {s}, 0", .{ with_ptr, array.ptr });
+        const r = try g.fresh("t");
+        try g.emit("{s} = insertvalue {{ ptr, i64 }} {s}, i64 {d}, 1", .{ r, with_ptr, array.ty.array.len });
+        return .{ .text = r, .ty = .{ .slice = array.ty.array.item } };
     }
 
     fn load(g: *Gen, p: Place) Allocator.Error!Value {
@@ -647,7 +884,7 @@ const Gen = struct {
             try g.emit("{s} = {s} i64 {s}, {s}", .{ out, instr, l.text, r.text });
             return .{ .text = out, .ty = .int };
         }
-        const cmp = get_cmp(op);
+        const cmp: []const u8 = if (eql(op, "==")) "eq" else if (eql(op, "!=")) "ne" else if (eql(op, "<")) "slt" else if (eql(op, ">")) "sgt" else if (eql(op, "<=")) "sle" else "sge";
         try g.emit("{s} = icmp {s} {s} {s}, {s}", .{ out, cmp, try g.llvm(l.ty), l.text, r.text });
         return .{ .text = out, .ty = .boolean };
     }
@@ -676,24 +913,45 @@ const Gen = struct {
             try g.unsupported(node, "a struct literal whose type isn't known from where it's used");
             return null;
         };
-        const st = g.find_struct(switch (t) {
-            .structure => |n| n,
-            else => unreachable,
-        });
-        const tmp = try g.new_slot("literal", t);
+        const st = g.find_struct(t.structure);
+        const tmp = try g.slot("literal", t);
+        try g.store_fields(node, st, tmp);
+        return try g.load(.{ .ptr = tmp, .ty = t, .shared = false });
+    }
+
+    // Given in the literal, or the field's default
+    fn store_fields(g: *Gen, literal: ?ts.Node, st: StructDecl, ptr: []const u8) Allocator.Error!void {
         const decl = g.struct_nodes.get(st.name).?;
-        for (st.fields, 0..) |field, index| {
+        const t: Ty = .{ .structure = st.name };
+        for (st.fields, 0..) |f, index| {
             const ft = try g.field_ty(st, index);
-            const value_node = given_field(g, node, field.name) orelse default_of(g, decl, field.name) orelse continue;
+            const given = if (literal) |l| given_field(g, l, f.name) else null;
+            const value_node = given orelse default_of(g, decl, f.name) orelse continue;
             const v = try g.expr(value_node, ft) orelse continue;
-            const ptr = try g.fresh("t");
-            try g.emit("{s} = getelementptr inbounds {s}, ptr {s}, i32 0, i32 {d}", .{ ptr, try g.llvm(t), tmp, index });
-            try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(ft), v.text, ptr });
+            const at = try g.fresh("t");
+            try g.emit("{s} = getelementptr inbounds {s}, ptr {s}, i32 0, i32 {d}", .{ at, try g.llvm(t), ptr, index });
+            try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(ft), v.text, at });
+        }
+    }
+
+    fn array_literal(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
+        const t = want orelse {
+            try g.unsupported(node, "an array literal whose type isn't known from where it's used");
+            return null;
+        };
+        const tmp = try g.slot("literal", t);
+        var index: u64 = 0;
+        var i: u32 = 0;
+        while (node.namedChild(i)) |item| : (i += 1) {
+            if (kind(item) == .comment) continue;
+            const v = try g.expr(item, t.array.item.*) orelse return null;
+            const at = try g.item_at(.{ .ptr = tmp, .ty = t, .shared = false }, try g.print("{d}", .{index}));
+            try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(v.ty), v.text, at.ptr });
+            index += 1;
         }
         return try g.load(.{ .ptr = tmp, .ty = t, .shared = false });
     }
 
-    // ---------- calls ----------
     fn call_form(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
         return switch (kind(node)) {
             .call_expression => g.call(node, .cannot_fail, want),
@@ -715,18 +973,14 @@ const Gen = struct {
                 const object = callee_node.childByFieldName("value").?;
                 const method = g.text(callee_node.childByFieldName("field").?);
                 if (g.struct_nodes.contains(g.text(object))) break :blk try g.print("{s}.{s}", .{ g.text(object), method });
-                // `bar.deinit()` is `Bar.deinit(bar)`
-                const p = try g.place(object) orelse return null;
-                const st = switch (p.ty) {
-                    .structure => |n| n,
-                    .ref => |t| switch (t.*) {
-                        .structure => |n| n,
-                        else => return null,
-                    },
-                    else => return null,
-                };
+                const p = try g.through_refs(try g.place(object) orelse return null);
                 receiver = object;
-                break :blk try g.print("{s}.{s}", .{ st, method });
+                if (p.ty == .allocator) break :blk try g.allocator_method(node, method) orelse return null;
+                if (p.ty != .structure) {
+                    try g.unsupported(callee_node, "calling a method on this");
+                    return null;
+                }
+                break :blk try g.print("{s}.{s}", .{ p.ty.structure, method });
             },
             else => {
                 try g.unsupported(callee_node, "calling this");
@@ -740,14 +994,14 @@ const Gen = struct {
         const arg_nodes = node.childByFieldName("arguments").?;
         var n: u32 = 0;
         for (f.params, 0..) |p, i| {
-            const pt = try g.ty_of_effects(p.effects) orelse return null;
+            const pt = try g.param_ty(p) orelse return null;
             const given = if (i == 0 and receiver != null) try g.receiver_arg(receiver.?, pt) else blk: {
                 while (arg_nodes.namedChild(n)) |a| : (n += 1) {
                     if (kind(a) != .comment) break;
                 }
                 const a = arg_nodes.namedChild(n) orelse return null;
                 n += 1;
-                break :blk try g.expr(a, pt);
+                break :blk if (keeps(p)) try g.address_of(a, pt) else try g.expr(a, pt);
             };
             const v = given orelse return null;
             if (i > 0) try args.appendSlice(g.arena, ", ");
@@ -767,6 +1021,23 @@ const Gen = struct {
         return g.fallible_call(f, args.items, ret_ty, on_error, want);
     }
 
+    // Lowering made a signature for each type allocated
+    fn allocator_method(g: *Gen, node: ts.Node, method: []const u8) Allocator.Error!?[]const u8 {
+        const arg = first_argument(node) orelse return null;
+        if (eql(method, "create")) return try g.print("{s}.create({s})", .{ syntax.allocator_type, g.text(arg) });
+        const p = try g.place(arg) orelse return null;
+        if (p.ty != .ref) return null;
+        return try g.print("{s}.destroy({s})", .{ syntax.allocator_type, p.ty.ref.structure });
+    }
+
+    // A `keeps` parameter passed on is already where the caller holds it
+    fn address_of(g: *Gen, node: ts.Node, pt: Ty) Allocator.Error!?Value {
+        const p = try g.place(node) orelse return null;
+        if (same(p.ty, pt)) return try g.load(p);
+        if (!p.shared) try g.lend(node);
+        return .{ .text = p.ptr, .ty = pt };
+    }
+
     fn receiver_arg(g: *Gen, object: ts.Node, pt: Ty) Allocator.Error!?Value {
         const p = try g.place(object) orelse return null;
         if (pt == .ref) {
@@ -777,7 +1048,6 @@ const Gen = struct {
         return try g.load(try g.deref(p));
     }
 
-    // The transaction around a fallible call: begin, call, then either end it or undo it and handle the error
     fn fallible_call(g: *Gen, f: *const FnDecl, args: []const u8, ret_ty: Ty, on_error: OnError, want: ?Ty) Allocator.Error!?Value {
         const ret = try g.return_llvm(f);
         const mark = try g.fresh("mark");
@@ -796,7 +1066,6 @@ const Gen = struct {
         const join = try g.fresh("after");
         try g.terminate("br i1 {s}, label {s}, label {s}", .{ ok, succeeded, failed });
 
-        // The failed call is undone before anything else sees its changes
         try g.label(failed);
         try g.emit("call void @quill_undo(i64 {s})", .{mark});
         var replacement: ?Value = null;
@@ -832,15 +1101,21 @@ const Gen = struct {
     }
 };
 
-fn get_cmp(op: []const u8) []const u8 {
-    const map = std.StaticStringMap([]const u8).initComptime(.{
-        .{ "==", "eq" },
-        .{ "!=", "ne" },
-        .{ "<", "slt" },
-        .{ ">", "sgt" },
-        .{ "<=", "sle" },
-    });
-    return map.get(op) orelse "sge";
+fn keeps(p: syntax.Param) bool {
+    for (p.effects) |e| {
+        if (eql(e.name, "keeps")) return true;
+    }
+    return false;
+}
+
+fn same(a: Ty, b: Ty) bool {
+    return switch (a) {
+        .structure => |n| b == .structure and eql(n, b.structure),
+        .ref => |t| b == .ref and same(t.*, b.ref.*),
+        .slice => |t| b == .slice and same(t.*, b.slice.*),
+        .array => |x| b == .array and x.len == b.array.len and same(x.item.*, b.array.item.*),
+        else => std.meta.activeTag(a) == std.meta.activeTag(b),
+    };
 }
 
 fn arithmetic(op: []const u8) ?[]const u8 {
@@ -849,6 +1124,15 @@ fn arithmetic(op: []const u8) ?[]const u8 {
     if (eql(op, "*")) return "mul";
     if (eql(op, "/")) return "sdiv";
     if (eql(op, "%")) return "srem";
+    return null;
+}
+
+fn first_argument(call: ts.Node) ?ts.Node {
+    const arguments = call.childByFieldName("arguments").?;
+    var i: u32 = 0;
+    while (arguments.namedChild(i)) |a| : (i += 1) {
+        if (kind(a) != .comment) return a;
+    }
     return null;
 }
 

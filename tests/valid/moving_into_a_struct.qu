@@ -1,15 +1,12 @@
-extern fn create() -> !own<*Bytes>;
-extern fn destroy(x: [own<*Bytes>, frees]) -> void;
-
 fn wrap(b: [Buffer, moves]) -> Wrapper {
     return .{ .inner = b };
 }
 
-fn f() -> !void {
-    Buffer buf = .{ .data = try create() };
+fn f(alloc: Allocator) -> !void {
+    Buffer buf = .{ .data = try alloc.create(Bytes) };
     Wrapper w = wrap(buf);
     i64 n = buf.len;                // `len` was copied, so it's still here
-    Buffer.deinit(w.inner);
+    Buffer.deinit(w.inner, alloc);
 }
 
 const Bytes = struct {
@@ -20,8 +17,8 @@ const Buffer = struct {
     data: own<*Bytes>,
     len: i64 = 0,
 
-    pub fn deinit(self: [Buffer, frees]) -> void {
-        destroy(self.data);
+    pub fn deinit(self: [Buffer, frees], alloc: Allocator) -> void {
+        alloc.destroy(self.data);
     }
 };
 

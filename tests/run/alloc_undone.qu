@@ -1,0 +1,20 @@
+// exit: 3
+// An allocation in a call that fails is freed again when the call is undone
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn make_then_fail(alloc: Allocator) -> !void {
+    own<*Bar> p = try alloc.create(Bar);
+    p.x = 5;
+    return error.Nope;
+}
+
+fn main(alloc: Allocator) -> i64 {
+    i64 tries = 0;
+    while (tries < 3) {
+        make_then_fail(alloc) catch {};
+        tries += 1;
+    }
+    return tries;
+}

@@ -1,0 +1,22 @@
+// exit: 7
+// A destroy in a call that fails is undone: the value is still there, as it was
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn change_and_free(alloc: Allocator, p: [own<*Bar>, frees]) -> !void {
+    p.x = 100;
+    alloc.destroy(p);
+    return error.Nope;
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    own<*Bar> p = try alloc.create(Bar);
+    p.x = 7;
+    i64 x = 0;
+    change_and_free(alloc, p) catch {
+        x = p.x;
+        alloc.destroy(p);
+    };
+    return x;
+}

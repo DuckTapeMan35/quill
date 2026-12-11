@@ -1,11 +1,8 @@
-extern fn create() -> !own<*Bytes>;
-extern fn destroy(x: [own<*Bytes>, frees]) -> void;
-
-// Each `b` takes its item's `data`, which `b.deinit()` then frees
-fn f() -> !void {
-    [2]Buffer bufs = .{ .{ .data = try create() }, .{ .data = try create() } };
+// Each `b` takes its item's `data`, which `b.deinit(alloc)` then frees
+fn f(alloc: Allocator) -> !void {
+    [2]Buffer bufs = .{ .{ .data = try alloc.create(Bytes) }, .{ .data = try alloc.create(Bytes) } };
     for (bufs) |b| {
-        b.deinit();
+        b.deinit(alloc);
     }
 }
 
@@ -17,7 +14,7 @@ const Buffer = struct {
     data: own<*Bytes>,
     len: i64 = 0,
 
-    pub fn deinit(self: [Buffer, frees]) -> void {
-        destroy(self.data);
+    pub fn deinit(self: [Buffer, frees], alloc: Allocator) -> void {
+        alloc.destroy(self.data);
     }
 };

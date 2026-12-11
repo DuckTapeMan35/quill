@@ -1,5 +1,3 @@
-extern fn create() -> !own<*Bar>;
-extern fn destroy(b: [own<*Bar>, frees]) -> void;
 extern fn show(b: &Bar) -> void;
 
 const Bar = struct {
@@ -11,11 +9,11 @@ const Bar = struct {
 };
 
 // `p` points to a Bar; borrowing it, or calling a method on it, reaches that Bar
-fn f() -> !void {
-    own<*Bar> p = try create();
+fn f(alloc: Allocator) -> !void {
+    own<*Bar> p = try alloc.create(Bar);
     &Bar r = &p;
     show(r);
     p.bump();
     i64 n = p.x;
-    destroy(p);
+    alloc.destroy(p);
 }

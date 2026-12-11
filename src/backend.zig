@@ -7,6 +7,7 @@ const runtime_fast = @embedFile("runtime_fast.bc");
 
 pub const Mode = enum { debug, fast };
 
+// The program and the runtime become one module, so the runtime can be inlined into the program
 pub fn emit_object(alloc: std.mem.Allocator, ir: []const u8, path: [:0]const u8, mode: Mode) !?[]const u8 {
     llvm.initialize_native_target();
     const context = llvm.LLVMContextCreate();
@@ -23,7 +24,7 @@ pub fn emit_object(alloc: std.mem.Allocator, ir: []const u8, path: [:0]const u8,
         .module => |m| m,
         .failed => |message| return message,
     };
-    // The runtime was built for this machine, so the program takes its triple and data layout
+    // The runtime was built for this machine
     llvm.LLVMSetTarget(program, llvm.LLVMGetTarget(runtime));
     llvm.LLVMSetDataLayout(program, llvm.LLVMGetDataLayoutStr(runtime));
     if (llvm.LLVMLinkModules2(program, runtime) != 0) return diagnostics.errors.items;
@@ -54,6 +55,8 @@ pub fn emit_object(alloc: std.mem.Allocator, ir: []const u8, path: [:0]const u8,
     return null;
 }
 
+// Only `main` is called from outside. This also turns the runtime's exports, which Zig makes aliases
+// that calls can't be inlined through, into plain functions.
 fn internalize(module: *llvm.Module) void {
     var function = llvm.LLVMGetFirstFunction(module);
     while (function) |f| : (function = llvm.LLVMGetNextFunction(f)) hide(f);
@@ -67,7 +70,7 @@ fn hide(value: *llvm.Value) void {
     if (llvm.LLVMIsDeclaration(value) != 0) return;
     var length: usize = 0;
     const name = llvm.LLVMGetValueName2(value, &length)[0..length];
-    // `llvm.` globals mean something to LLVM itself, such as the list of constructors
+    // `llvm.` globals are LLVM's own, like the list of constructors
     if (std.mem.eql(u8, name, "main") or std.mem.startsWith(u8, name, "llvm.")) return;
     llvm.LLVMSetLinkage(value, .internal);
     llvm.LLVMSetVisibility(value, .default);
@@ -82,7 +85,6 @@ fn parse(alloc: std.mem.Allocator, context: *llvm.Context, bytes: []const u8, na
     return .{ .module = module.? };
 }
 
-// LLVM's messages are freed by LLVM
 fn take(alloc: std.mem.Allocator, message: [*:0]u8) ![]const u8 {
     defer llvm.LLVMDisposeMessage(message);
     return alloc.dupe(u8, std.mem.span(message));

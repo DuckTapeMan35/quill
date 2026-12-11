@@ -1,0 +1,31 @@
+// exit: 5
+// Lending items that own memory leaves them in place; taking them consumes each one
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Handle = struct {
+    data: own<*Bytes>,
+
+    pub fn deinit(self: [Handle, frees], alloc: Allocator) -> void {
+        alloc.destroy(self.data);
+    }
+};
+
+fn make(alloc: Allocator, n: i64) -> !Handle {
+    own<*Bytes> data = try alloc.create(Bytes);
+    data.n = n;
+    return .{ .data = data };
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    [2]Handle handles = .{ try make(alloc, 2), try make(alloc, 3) };
+    i64 total = 0;
+    for (handles) |&h| {
+        total += h.data.n;
+    }
+    for (handles) |h| {
+        h.deinit(alloc);
+    }
+    return total;
+}

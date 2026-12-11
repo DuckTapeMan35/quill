@@ -1,0 +1,9 @@
+// error: `create(Bar)` needs every field of `Bar` to have a default
+const Bar = struct {
+    x: i64,
+};
+
+fn main(alloc: Allocator) -> !void {
+    own<*Bar> p = try alloc.create(Bar);
+    alloc.destroy(p);
+}

@@ -1,0 +1,23 @@
+// exit: 4
+// `&mut` captures write the function's own array through pointers, so those writes are logged and
+// must be forgotten when it returns, before its failed call is undone
+const Point = struct {
+    x: i64 = 0,
+};
+
+fn bump_local(fail: bool) -> !i64 {
+    [3]Point points = .{ .{ .x = 1 }, .{ .x = 2 }, .{ .x = 3 } };
+    for (points) |&mut p| {
+        p.x += 1;
+    }
+    if (fail) {
+        return error.Nope;
+    }
+    return points[2].x;
+}
+
+fn main() -> i64 {
+    i64 a = bump_local(true) catch 0;
+    i64 b = bump_local(false) catch 0;
+    return a + b;
+}

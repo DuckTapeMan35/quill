@@ -1,0 +1,22 @@
+// exit: 12
+// Methods and borrows reach through an owned pointer to what it points to
+const Bar = struct {
+    x: i64 = 10,
+
+    pub fn bump(self: &mut Bar) -> void {
+        self.x += 1;
+    }
+};
+
+fn get(b: &Bar) -> i64 {
+    return b.x;
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    own<*Bar> p = try alloc.create(Bar);
+    p.bump();
+    p.bump();
+    i64 x = get(&p);
+    alloc.destroy(p);
+    return x;
+}

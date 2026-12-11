@@ -458,6 +458,13 @@ const System = struct {
             try s.report(try s.print("`{s}` isn't a struct, so it can't be given `.{{ ... }}`", .{w.base()}), null);
             return null;
         };
+        if (std.mem.eql(u8, st.name, syntax.allocator_type)) {
+            try s.report(
+                try s.print("an `{s}` can't be built with `.{{ ... }}`", .{st.name}),
+                "`main` is given one: `fn main(alloc: Allocator)`",
+            );
+            return null;
+        }
         for (fields) |f| {
             const field = find_field(st, f.name) orelse {
                 try s.report(try s.print("`{s}` has no field `{s}`", .{ st.name, f.name }), null);

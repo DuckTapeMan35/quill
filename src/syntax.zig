@@ -139,6 +139,15 @@ pub const StructDecl = struct {
     }
 };
 
+// Like Zig's `std.mem.Allocator`; `main` is given one
+pub const allocator_type = "Allocator";
+
+// Until there are generics, `alloc.create(Bar)` and `alloc.destroy(p)` get a signature for each type
+pub const Builtin = union(enum) {
+    create: []const u8,
+    destroy: []const u8,
+};
+
 pub const FnDecl = struct {
     name: []const u8,
     params: []const Param = &.{},
@@ -148,6 +157,7 @@ pub const FnDecl = struct {
     locals: []const Local = &.{},
     uses: []const Use = &.{},
     captures: []const Captured = &.{},
+    builtin: ?Builtin = null,
 
     pub const Captured = struct { name: []const u8, kind: Arg.Kind = .value, of: ?Expr = null }; // `of`: null for a range
 

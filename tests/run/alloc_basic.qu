@@ -1,0 +1,13 @@
+// exit: 8
+// `create` starts a value with its fields' defaults
+const Bar = struct {
+    x: i64 = 7,
+};
+
+fn main(alloc: Allocator) -> !i64 {
+    own<*Bar> p = try alloc.create(Bar);
+    p.x += 1;
+    i64 x = p.x;
+    alloc.destroy(p);
+    return x;
+}

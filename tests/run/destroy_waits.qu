@@ -1,0 +1,26 @@
+// exit: 9
+// A destroy in a call that succeeded is still undone if a call around it fails,
+// so nothing is freed until no transaction is open
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn free_it(alloc: Allocator, p: [own<*Bar>, frees]) -> !void {
+    alloc.destroy(p);
+}
+
+fn free_then_fail(alloc: Allocator, p: [own<*Bar>, frees]) -> !void {
+    try free_it(alloc, p);
+    return error.Late;
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    own<*Bar> p = try alloc.create(Bar);
+    p.x = 9;
+    i64 x = 0;
+    free_then_fail(alloc, p) catch {
+        x = p.x;
+        alloc.destroy(p);
+    };
+    return x;
+}

@@ -1,0 +1,8 @@
+// error: `p` may still be Live at exit, so it leaks
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn main(alloc: Allocator) -> !void {
+    own<*Bar> p = try alloc.create(Bar);
+}

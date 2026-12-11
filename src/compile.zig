@@ -9,11 +9,11 @@ const backend = @import("backend.zig");
 pub const Result = union(enum) {
     built,
     rejected: []const []const u8,
-    backend_failed: []const u8,
+    backend_failed: []const u8, // the IR or the runtime is wrong, not the program
 };
 
 pub const Options = struct {
-    debug: bool = false,
+    debug: bool = false, // unoptimized, and the runtime checks its own invariants
 };
 
 pub fn compile(alloc: std.mem.Allocator, io: Io, zig_exe: []const u8, src: []const u8, out: []const u8, options: Options) !Result {

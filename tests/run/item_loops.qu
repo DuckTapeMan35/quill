@@ -1,0 +1,29 @@
+// exit: 30
+const Point = struct {
+    x: i64 = 0,
+};
+
+fn shift(points: &mut []Point, by: i64) -> void {
+    for (points, 0..) |&mut p, i| {
+        p.x += by + i;
+    }
+}
+
+fn main() -> i64 {
+    [4]Point line = .{ .{ .x = 1 }, .{ .x = 2 }, .{ .x = 3 }, .{ .x = 4 } };
+    shift(&mut line, 1);
+    i64 total = 0;
+    for (line, 10..14) |p, weight| {
+        if (weight == 12) {
+            continue;
+        }
+        if (weight == 13) {
+            break;
+        }
+        total += p.x * weight - p.x * 9;
+    }
+    for (line) |&p| {
+        total += p.x;
+    }
+    return total;
+}

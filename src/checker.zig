@@ -185,14 +185,15 @@ const Checker = struct {
             }
         } else {
             // A value with nothing owned in it is a copy, which the type system has already checked
-            if ((try c.keys(env, x, false)).len > 0 and !try c.gives(f)) {
+            const owned = (try c.keys(env, x, false)).len > 0;
+            if (owned and !try c.gives(f)) {
                 try c.report(
                     try c.print("`return {s}` gives away `{s}`, but `{s}` doesn't return an owned value", .{ x, x, f.name }),
                     "declare an owned return, e.g. `-> own<Bar>`",
                 );
             }
             try c.require_live(env, x, "returning it");
-            if (!try c.one_item(x)) try c.consume(&env, x, .moved);
+            if (owned and !try c.one_item(x)) try c.consume(&env, x, .moved);
             if (from_index(f)) |i| for (try c.refs_under(x)) |k| {
                 const from = f.params[i].name;
                 if (c.borrows_from(k, from)) continue;

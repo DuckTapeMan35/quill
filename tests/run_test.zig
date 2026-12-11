@@ -4,14 +4,38 @@ const config = @import("config");
 
 const io = std.testing.io;
 
-fn expected_exit(src: []const u8) ?u8 {
-    const prefix = "// exit: ";
-    if (!std.mem.startsWith(u8, src, prefix)) return null;
-    const line_end = std.mem.indexOfScalar(u8, src, '\n') orelse src.len;
-    return std.fmt.parseInt(u8, std.mem.trim(u8, src[prefix.len..line_end], " \r"), 10) catch null;
-}
+// The first line: `// exit: N`, or `// panic: message`
+const Expected = union(enum) {
+    exit: u8,
+    panic: []const u8,
 
-test "each run program exits with its code" {
+    fn of(src: []const u8) ?Expected {
+        const line = src[0 .. std.mem.indexOfScalar(u8, src, '\n') orelse src.len];
+        if (std.mem.startsWith(u8, line, "// exit: ")) {
+            return .{ .exit = std.fmt.parseInt(u8, std.mem.trim(u8, line["// exit: ".len..], " \r"), 10) catch return null };
+        }
+        if (std.mem.startsWith(u8, line, "// panic: ")) return .{
+            .panic = std.mem.trim(u8, line["// panic: ".len..], " \r"),
+        };
+        return null;
+    }
+
+    pub fn format(e: Expected, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (e) {
+            .exit => |code| try w.print("exit {d}", .{code}),
+            .panic => |message| try w.print("a panic with \"{s}\"", .{message}),
+        }
+    }
+
+    fn met(e: Expected, result: std.process.RunResult) bool {
+        return switch (e) {
+            .exit => |code| result.term == .exited and result.term.exited == code,
+            .panic => |message| result.term != .exited and std.mem.indexOf(u8, result.stderr, message) != null,
+        };
+    }
+};
+
+test "each run program exits as its first line says" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -28,8 +52,8 @@ test "each run program exits with its code" {
         count += 1;
         const name = try alloc.dupe(u8, entry.name);
         const src = try dir.readFileAlloc(io, name, alloc, .limited(1 << 24));
-        const want = expected_exit(src) orelse {
-            std.debug.print("FAIL run/{s}: no `// exit:` line\n", .{name});
+        const expected = Expected.of(src) orelse {
+            std.debug.print("FAIL run/{s}: no `// exit:` or `// panic:` line\n", .{name});
             failures += 1;
             continue;
         };
@@ -37,14 +61,7 @@ test "each run program exits with its code" {
         for ([_]bool{ true, false }) |debug| {
             const mode = if (debug) "debug" else "release";
             const exe = try std.fmt.allocPrint(alloc, "{s}/{s}-{s}", .{ out_dir, name[0 .. name.len - 3], mode });
-            switch (try quill.compile.compile(
-                alloc,
-                io,
-                config.zig_exe,
-                src,
-                exe,
-                .{ .debug = debug },
-            )) {
+            switch (try quill.compile.compile(alloc, io, config.zig_exe, src, exe, .{ .debug = debug })) {
                 .built => {},
                 .rejected => |found| {
                     std.debug.print("FAIL run/{s}: rejected\n", .{name});
@@ -59,12 +76,8 @@ test "each run program exits with its code" {
                 },
             }
             const result = try std.process.run(alloc, io, .{ .argv = &.{exe} });
-            const got: ?u8 = switch (result.term) {
-                .exited => |code| code,
-                else => null,
-            };
-            if (got != want) {
-                std.debug.print("FAIL run/{s} ({s}): exited with {?d}, expected {d}\n{s}", .{ name, mode, got, want, result.stderr });
+            if (!expected.met(result)) {
+                std.debug.print("FAIL run/{s} ({s}): ended with {any}, expected {f}\n{s}", .{ name, mode, result.term, expected, result.stderr });
                 failures += 1;
             }
         }

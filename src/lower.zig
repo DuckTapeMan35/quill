@@ -65,6 +65,8 @@ pub fn lower(arena: Allocator, src: []const u8, root: ts.Node) Allocator.Error!P
             else => {},
         }
     }
+    try structs.append(arena, .{ .name = syntax.allocator_type, .fields = &.{} });
+    try fns.appendSlice(arena, l.builtins.values());
     return .{ .structs = structs.items, .fns = fns.items, .diagnostics = l.diagnostics.items };
 }
 
@@ -132,6 +134,9 @@ const Lowerer = struct {
     uses: std.ArrayList(Use) = .empty,
     captures: std.ArrayList(FnDecl.Captured) = .empty,
     loop_depth: u32 = 0,
+    builtins: std.array_hash_map.String(FnDecl) = .empty,
+    defaulted: std.array_hash_map.String(void) = .empty,
+    fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
 
     fn text(l: *Lowerer, node: ts.Node) []const u8 {
         return l.src[node.startByte()..node.endByte()];
@@ -142,10 +147,29 @@ const Lowerer = struct {
         try l.diagnostics.append(l.arena, .{ .line = p.row + 1, .column = p.column + 1, .message = message });
     }
 
+    // Before any body, so a method can be called above where its struct is declared
     fn collect_structs(l: *Lowerer, root: ts.Node) Allocator.Error!void {
+        try l.types.put(l.arena, syntax.allocator_type, {});
         var i: u32 = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
-            if (kind(item) == .struct_declaration) try l.types.put(l.arena, l.text(item.childByFieldName("name").?), {});
+            if (kind(item) != .struct_declaration) continue;
+            const name = l.text(item.childByFieldName("name").?);
+            try l.types.put(l.arena, name, {});
+            var fields: std.ArrayList(syntax.StructField) = .empty;
+            var defaulted = true;
+            var j: u32 = 0;
+            while (item.namedChild(j)) |member| : (j += 1) {
+                if (kind(member) != .field_declaration) continue;
+                const has_default = member.childByFieldName("default") != null;
+                defaulted = defaulted and has_default;
+                try fields.append(l.arena, .{
+                    .name = l.text(member.childByFieldName("name").?),
+                    .effects = try l.field_effects(member, "effects"),
+                    .has_default = has_default,
+                });
+            }
+            try l.fields.put(l.arena, name, fields.items);
+            if (defaulted) try l.defaulted.put(l.arena, name, {});
         }
         i = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
@@ -560,6 +584,7 @@ const Lowerer = struct {
                         try l.report(object, try std.fmt.allocPrint(l.arena, "can't tell the type of `{s}`", .{name}));
                         return null;
                     };
+                    if (eql(v.type, syntax.allocator_type)) return l.allocator_call(out, node, name, method);
                     func = try l.qualified(v.type, method);
                     const entry = l.receivers.get(func) orelse {
                         try l.report(callee, try std.fmt.allocPrint(l.arena, "`{s}` has no method `{s}`", .{ v.type, method }));
@@ -597,6 +622,108 @@ const Lowerer = struct {
             try args.append(l.arena, try l.operand(out, a) orelse return null);
         }
         return .{ .func = func, .args = args.items };
+    }
+
+    fn allocator_call(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, allocator: []const u8, method: []const u8) Allocator.Error!?Call {
+        const arguments = node.childByFieldName("arguments").?;
+        var args: std.ArrayList(ts.Node) = .empty;
+        var i: u32 = 0;
+        while (arguments.namedChild(i)) |a| : (i += 1) {
+            if (kind(a) != .comment) try args.append(l.arena, a);
+        }
+        const self: Param = .{
+            .name = "self",
+            .effects = try l.arena.dupe(
+                Effect,
+                &.{.{ .name = syntax.allocator_type }},
+            ),
+        };
+        if (eql(method, "create")) {
+            const t = if (args.items.len == 1) l.text(args.items[0]) else "";
+            if (args.items.len != 1 or kind(args.items[0]) != .identifier or !l.types.contains(t) or eql(t, syntax.allocator_type)) {
+                try l.report(arguments, "`create` takes the type to allocate, such as `create(Bar)`");
+                return null;
+            }
+            // So a new value is never uninitialized
+            if (!l.defaulted.contains(t)) {
+                try l.report(
+                    arguments,
+                    try std.fmt.allocPrint(
+                        l.arena,
+                        "`create({s})` needs every field of `{s}` to have a default",
+                        .{ t, t },
+                    ),
+                );
+                return null;
+            }
+            const pointer = try std.fmt.allocPrint(l.arena, "*{s}", .{t});
+            const name = try std.fmt.allocPrint(l.arena, "{s}.create({s})", .{ syntax.allocator_type, t });
+            try l.builtin(.{
+                .name = name,
+                .params = try l.arena.dupe(Param, &.{self}),
+                .returns = try l.arena.dupe(
+                    Effect,
+                    &.{.{
+                        .name = "own",
+                        .args = try l.arena.dupe([]const u8, &.{pointer}),
+                    }},
+                ),
+                .effects = try l.arena.dupe(Effect, &.{.{ .name = "fails" }}),
+                .builtin = .{ .create = t },
+            });
+            return .{ .func = name, .args = try l.arena.dupe(Arg, &.{.{ .value = allocator }}) };
+        }
+        if (eql(method, "destroy")) {
+            const t = (if (args.items.len == 1) l.struct_of(args.items[0]) else null) orelse {
+                try l.report(arguments, "`destroy` takes what to free, such as `destroy(p)` or `destroy(buf.data)`");
+                return null;
+            };
+            const pointer = try std.fmt.allocPrint(l.arena, "*{s}", .{t});
+            const value: Param = .{ .name = "value", .effects = try l.arena.dupe(Effect, &.{
+                .{ .name = "own", .args = try l.arena.dupe([]const u8, &.{pointer}) },
+                .{ .name = "frees" },
+            }) };
+            const name = try std.fmt.allocPrint(l.arena, "{s}.destroy({s})", .{ syntax.allocator_type, t });
+            try l.builtin(.{
+                .name = name,
+                .params = try l.arena.dupe(Param, &.{ self, value }),
+                .builtin = .{ .destroy = t },
+            });
+            const freed = try l.operand(out, args.items[0]) orelse return null;
+            return .{ .func = name, .args = try l.arena.dupe(Arg, &.{ .{ .value = allocator }, freed }) };
+        }
+        try l.report(
+            node.childByFieldName("function").?,
+            try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` has no method `{s}`",
+                .{ syntax.allocator_type, method },
+            ),
+        );
+        return null;
+    }
+
+    // With `data: own<*Bytes>`, `buf.data` is a `Bytes`
+    fn struct_of(l: *Lowerer, node: ts.Node) ?[]const u8 {
+        switch (kind(node)) {
+            .identifier, .self => return if (l.vars.get(l.text(node))) |v| v.type else null,
+            .field_expression => {
+                const owner = l.struct_of(node.childByFieldName("value").?) orelse return null;
+                const name = l.text(node.childByFieldName("field").?);
+                for (l.fields.get(owner) orelse return null) |f| {
+                    if (eql(f.name, name)) return if (l.type_of(f.effects)) |v| v.type else null;
+                }
+                return null;
+            },
+            else => return null,
+        }
+    }
+
+    fn builtin(l: *Lowerer, f: FnDecl) Allocator.Error!void {
+        if (l.builtins.contains(f.name)) return;
+        var extern_fn = f;
+        extern_fn.body = null;
+        try l.builtins.put(l.arena, f.name, extern_fn);
     }
 
     fn operand(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!?Arg {
@@ -638,15 +765,20 @@ const Lowerer = struct {
         return true;
     }
 
+    // `b.x > 1 && !b.dirty` reads `b.x` and `b.dirty`; what's computed from them doesn't matter to ownership
     fn reads(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         switch (kind(node)) {
             .identifier, .self => try out.append(l.arena, .{ .read = l.text(node) }),
             .integer, .float, .string, .boolean, .null, .error_value, .comment => {},
-            .field_expression => if (try l.path_of(node)) |x| {
+            .field_expression, .index_expression => if (try l.path_of(node)) |x| {
+                try l.index_reads(out, node);
                 try out.append(l.arena, .{ .read = x });
-            } else try l.reads(out, node.childByFieldName("value").?),
+            } else {
+                try l.reads(out, node.childByFieldName("value").?);
+                if (node.childByFieldName("index")) |index| try l.reads(out, index);
+            },
             .borrow_expression, .field_initializer => try l.reads(out, node.childByFieldName("value").?),
-            .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal => {
+            .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal, .array_literal => {
                 var i: u32 = 0;
                 while (node.namedChild(i)) |child| : (i += 1) {
                     try l.reads(out, child);
