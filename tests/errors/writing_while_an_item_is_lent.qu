@@ -1,0 +1,12 @@
+// error: can't write `points` while `p` borrows it with `&mut`
+fn f(points: &mut []Point) -> void {
+    for (points) |&mut p| {
+        points[0].x = 1;
+        p.x = 2;
+    }
+}
+
+const Point = struct {
+    x: i64 = 0,
+    y: i64 = 0,
+};

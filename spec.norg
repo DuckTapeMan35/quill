@@ -310,13 +310,30 @@
    }
 @end
 
-* Code generation (decided, not built)
-  - Target: *LLVM*. The compiler will emit textual LLVM IR and hand it to `clang`, so it needs no LLVM
-    bindings.
-  - Rollback is lowered explicitly: every error edge in a function branches to cleanup code that
-    restores snapshots and undoes the memory log. This is the same plan as before, without relying on
-    Zig's `errdefer`.
-  - The runtime (allocation and the memory log) is a small C library linked into every program.
+* Code generation
+** Built: transactions
+   - `quill build prog.qu` checks the program, writes LLVM IR as text, and links it with the runtime
+     using `zig cc`, giving the executable `prog`.
+   - Every fallible call is a transaction. The caller opens it in the runtime's undo log, and on failure
+     undoes it before the `catch` runs or `try` passes the error on.
+   - A write through a reference saves the old bytes first. A write to a function's own locals is never
+     saved: if the function fails, its locals are gone anyway.
+   - A call that succeeded inside a transaction that later fails is undone with it, because its saved
+     writes stay in the log until the outermost transaction closes.
+   - A function that lent its own locals out forgets them in the log when it returns, so no later undo
+     writes into a frame that no longer exists.
+   - Errors are numbered across the whole program, as in Zig's global error set, with 0 for success.
+     A fallible function returns its value with the error code beside it.
+   - `main` returns `void` or `i64`, and that is the exit code. A `main` that fails exits with 1.
+   - Debug builds are unoptimized and the runtime checks itself: an undo never writes below its own
+     frame, and at exit nothing is still open or logged.
+
+** Not built yet
+   - Snapshots of owned values, postponed destroys and allocation.
+   - Every type except `i64`, `bool`, structs of those, and references to them. Item loops.
+   - Telling errors apart in a `catch`.
+   - The log keeps one entry per write, so a long fallible loop that writes through a reference keeps
+     growing it until the transaction closes.
 
 * Irrevocable effects
   - `io`: the function may change the outside world. Calling an `io` function makes the caller `io` too,

@@ -1,0 +1,8 @@
+// error: `&List` isn't an array or a slice, so it can't be looped over
+fn f(items: &List) -> void {
+    for (items) |item| {}
+}
+
+const List = struct {
+    len: i64 = 0,
+};

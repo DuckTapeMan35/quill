@@ -1,0 +1,24 @@
+// exit: 3
+// `try` passes the error up, and the caller's catch undoes every level
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn check(n: i64) -> !i64 {
+    if (n > 100) {
+        return error.TooBig;
+    }
+    return n;
+}
+
+fn grow(bar: &mut Bar, by: i64) -> !void {
+    bar.x = bar.x * 2;
+    bar.x = try check(bar.x + by);
+}
+
+fn main() -> i64 {
+    Bar bar = .{ .x = 1 };
+    grow(&mut bar, 1) catch {};
+    grow(&mut bar, 500) catch {};
+    return bar.x;
+}

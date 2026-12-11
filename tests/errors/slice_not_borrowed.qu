@@ -1,0 +1,7 @@
+// error: a slice is always borrowed, but `points` is a plain `[]Point`
+fn f(points: []Point) -> void {}
+
+const Point = struct {
+    x: i64 = 0,
+    y: i64 = 0,
+};

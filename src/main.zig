@@ -7,10 +7,11 @@ const usage =
     \\
     \\  parse  print the syntax tree
     \\  check  check the program's effects
+    \\  build  compile the program to an executable beside it
     \\
 ;
 
-const Command = enum { parse, check };
+const Command = enum { parse, check, build };
 
 fn main_impl(init: std.process.Init) !void {
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
@@ -24,6 +25,7 @@ fn main_impl(init: std.process.Init) !void {
         return error.InvalidArgs;
     }
     const path = args[2];
+    if (command.? == .build) return build(init, alloc, path);
     const src = try Io.Dir.cwd().readFileAlloc(init.io, path, alloc, .limited(16 * 1024 * 1024));
 
     const tree = try quill.parse.parse(src);
@@ -49,6 +51,27 @@ fn main_impl(init: std.process.Init) !void {
             const found = try quill.checker.check_program(alloc, program.structs, program.fns);
             for (found) |d| std.debug.print("{f}\n\n", .{d});
             if (found.len > 0) return error.Reported;
+        },
+        .build => unreachable,
+    }
+}
+
+fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !void {
+    const src = try Io.Dir.cwd().readFileAlloc(init.io, path, alloc, .limited(16 * 1024 * 1024));
+    const out = if (std.mem.endsWith(u8, path, ".qu")) path[0 .. path.len - 3] else try std.fmt.allocPrint(
+        alloc,
+        "{s}.out",
+        .{path},
+    );
+    switch (try quill.compile.compile(alloc, init.io, "zig", src, out, .{})) {
+        .built => {},
+        .rejected => |found| {
+            for (found) |d| std.debug.print("{s}:{s}\n", .{ path, d });
+            return error.Reported;
+        },
+        .link_failed => |stderr| {
+            std.debug.print("{s}: the generated code didn't compile, which is a bug in quill:\n{s}", .{ path, stderr });
+            return error.Reported;
         },
     }
 }

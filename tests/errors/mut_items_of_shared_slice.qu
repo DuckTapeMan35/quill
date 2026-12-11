@@ -1,0 +1,11 @@
+// error: can't lend the items of `points` with `&mut`, since `points` is only borrowed with `&`
+fn f(points: &[]Point) -> void {
+    for (points) |&mut p| {
+        p.x = 1;
+    }
+}
+
+const Point = struct {
+    x: i64 = 0,
+    y: i64 = 0,
+};

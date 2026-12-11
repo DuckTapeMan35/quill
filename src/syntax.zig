@@ -52,12 +52,13 @@ pub const Call = struct {
 };
 
 pub const Stmt = union(enum) {
-    read: []const u8, // print(x.a)
-    write: []const u8, // x.a = 1;
+    read: []const u8,
+    write: []const u8,
     share: Share,
     build: []const u8,
     reassign: []const u8,
     borrow: Borrow, // &Bar r = &x;   &mut Bar r = &mut x;
+    capture: Capture, // |item|  |&item|  |&mut item|   at the start of each pass of an item loop
     call: Call,
     let_call: LetCall, // Bar x = f(args);
     if_else: IfElse,
@@ -72,8 +73,9 @@ pub const Stmt = union(enum) {
     pub const Borrow = struct { ref: []const u8, target: []const u8, exclusive: bool = false };
     pub const LetCall = struct { name: []const u8, call: Call };
     pub const Share = struct { name: []const u8, source: []const u8 };
+    pub const Capture = struct { name: []const u8, source: []const u8, kind: Arg.Kind };
     pub const IfElse = struct { then_body: []const Stmt, else_body: []const Stmt = &.{} };
-    pub const Loop = struct { condition: []const Stmt = &.{}, body: []const Stmt };
+    pub const Loop = struct { condition: []const Stmt = &.{}, body: []const Stmt, takes: []const []const u8 = &.{} };
 };
 
 pub const Expr = union(enum) {
@@ -85,6 +87,8 @@ pub const Expr = union(enum) {
     binary: *const Binary, // a + b, a == b, a && b
     unary: *const Unary, // !a, -a
     struct_literal: []const FieldValue, // .{ .x = 1 }: which struct depends on where it's used
+    array_literal: []const Expr, // .{ a, b }: how long an array depends on where it's used
+    index: *const Index, // items[i]
     other: []const Expr,
 
     pub const Literal = enum { integer, float, string, boolean, null };
@@ -93,6 +97,7 @@ pub const Expr = union(enum) {
     pub const Binary = struct { op: []const u8, left: Expr, right: Expr };
     pub const Unary = struct { op: []const u8, value: Expr };
     pub const FieldValue = struct { name: []const u8, value: Expr };
+    pub const Index = struct { value: Expr, index: Expr };
     pub const Called = struct {
         func: ?[]const u8, // null when it can't be named
         args: []const Expr,
@@ -142,6 +147,9 @@ pub const FnDecl = struct {
     body: ?[]const Stmt = &.{},
     locals: []const Local = &.{},
     uses: []const Use = &.{},
+    captures: []const Captured = &.{},
+
+    pub const Captured = struct { name: []const u8, kind: Arg.Kind = .value, of: ?Expr = null }; // `of`: null for a range
 
     pub fn has_call_effect(f: FnDecl, name: []const u8) bool {
         for (f.effects) |e| {

@@ -1,0 +1,18 @@
+// exit: 42
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn bump(bar: &mut Bar, fail: bool) -> !void {
+    bar.x += 1;
+    if (fail) {
+        return error.Nope;
+    }
+}
+
+fn main() -> i64 {
+    Bar bar = .{ .x = 41 };
+    bump(&mut bar, false) catch {};
+    bump(&mut bar, true) catch {};
+    return bar.x;
+}

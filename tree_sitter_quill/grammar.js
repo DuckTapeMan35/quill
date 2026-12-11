@@ -109,13 +109,14 @@ module.exports = grammar({
       choice($.effect_list, repeat1($.effect)),
     ),
 
-    effect_list: ($) => seq('[', commaSep($.effect), ']'),
+    effect_list: ($) => seq('[', commaSep1($.effect), ']'),
 
     effect: ($) => choice(
       seq(field('name', $.identifier), optional($.effect_arguments)),
       seq('&', optional($.mutable), field('target', $.effect)),
       seq('~', field('owned', $.effect)),
       seq('*', field('pointee', $.effect)),
+      seq('[', optional(field('length', $.integer)), ']', field('element', $.effect)),
     ),
 
     effect_arguments: ($) => seq('<', commaSep($.effect), '>'),
@@ -180,10 +181,13 @@ module.exports = grammar({
       commaSep1(field('iterable', choice($.range, $._expression))),
       ')',
       '|',
-      commaSep1(field('capture', $.identifier)),
+      commaSep1(field('capture', $.capture)),
       '|',
       field('body', $.block),
     ),
+
+    // |item|    |&item|    |&mut item|
+    capture: ($) => seq(optional(seq(field('borrow', '&'), optional($.mutable))), field('name', $.identifier)),
 
     // 0..n    0..
     range: ($) => seq(field('start', $._expression), '..', optional(field('end', $._expression))),
@@ -211,6 +215,8 @@ module.exports = grammar({
       $.try_expression,
       $.catch_expression,
       $.struct_literal,
+      $.array_literal,
+      $.index_expression,
       $.parenthesized_expression,
     ),
 
@@ -226,6 +232,14 @@ module.exports = grammar({
     )),
 
     arguments: ($) => seq('(', commaSep($._expression), ')'),
+
+    // points[i]
+    index_expression: ($) => prec(PREC.call, seq(
+      field('value', $._expression),
+      '[',
+      field('index', $._expression),
+      ']',
+    )),
 
     // &x    &mut x
     borrow_expression: ($) => prec(PREC.unary, seq('&', optional($.mutable), field('value', $._expression))),
@@ -267,6 +281,9 @@ module.exports = grammar({
     struct_literal: ($) => seq('.', '{', commaSep($.field_initializer), '}'),
 
     field_initializer: ($) => seq('.', field('name', $.identifier), '=', field('value', $._expression)),
+
+    // .{ a, b, c }
+    array_literal: ($) => seq('.', '{', commaSep1($._expression), '}'),
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),
 

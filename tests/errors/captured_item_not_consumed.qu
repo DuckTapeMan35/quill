@@ -1,0 +1,14 @@
+// error: `file` is created in the loop but may still be Live at the end of a pass, so it leaks
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+
+fn f() -> !void {
+    [2]~File files = .{ try open(), try open() };
+    for (files) |file| {
+        i64 n = file.fd;
+    }
+}
+
+const File = struct: own {
+    fd: i64,
+};

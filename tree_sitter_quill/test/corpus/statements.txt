@@ -257,7 +257,67 @@ fn f() -> void {
           (identifier))
         (range
           (integer))
-        (identifier)
-        (identifier)
+        (capture
+          (identifier))
+        (capture
+          (identifier))
         (block
           (break_statement))))))
+
+=================================
+Item loops, arrays and slices
+=================================
+
+fn f(points: &mut []Point) -> void {
+    [2]~File files = .{ a, b };
+    for (points, 0..) |&mut p, i| {
+        p.x = files[i].fd;
+    }
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect
+          (mutable)
+          (effect
+            (effect
+              (identifier))))))
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (declaration
+        (effect
+          (integer)
+          (effect
+            (effect
+              (identifier))))
+        (identifier)
+        (array_literal
+          (identifier)
+          (identifier)))
+      (for_statement
+        (identifier)
+        (range
+          (integer))
+        (capture
+          (mutable)
+          (identifier))
+        (capture
+          (identifier))
+        (block
+          (assignment
+            (field_expression
+              (identifier)
+              (identifier))
+            (field_expression
+              (index_expression
+                (identifier)
+                (identifier))
+              (identifier))))))))

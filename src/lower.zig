@@ -99,6 +99,8 @@ const Kind = enum {
     unary_expression,
     parenthesized_expression,
     struct_literal,
+    array_literal,
+    index_expression,
     borrow_expression,
     call_expression,
     try_expression,
@@ -128,6 +130,7 @@ const Lowerer = struct {
     vars: std.array_hash_map.String(Var) = .empty,
     locals: std.ArrayList(Local) = .empty,
     uses: std.ArrayList(Use) = .empty,
+    captures: std.ArrayList(FnDecl.Captured) = .empty,
     loop_depth: u32 = 0,
 
     fn text(l: *Lowerer, node: ts.Node) []const u8 {
@@ -172,15 +175,24 @@ const Lowerer = struct {
         l.vars.clearRetainingCapacity();
         l.locals = .empty;
         l.uses = .empty;
+        l.captures = .empty;
         for (f.params) |p| try l.declare(p.name, p.effects);
         f.body = try l.block(node.childByFieldName("body").?);
         f.locals = l.locals.items;
         f.uses = l.uses.items;
+        f.captures = l.captures.items;
         return f;
     }
 
     fn declare(l: *Lowerer, name: []const u8, effects: []const Effect) Allocator.Error!void {
         if (l.type_of(effects)) |v| try l.vars.put(l.arena, name, v);
+    }
+
+    // `[4]Point` and `[]Point` hold `Point`s; `[2]~File` holds `File`s
+    fn element_of(name: []const u8) ?[]const u8 {
+        if (!std.mem.startsWith(u8, name, "[")) return null;
+        const end = std.mem.indexOfScalar(u8, name, ']') orelse return null;
+        return std.mem.trimStart(u8, name[end + 1 ..], "~*");
     }
 
     fn type_of(l: *Lowerer, effects: []const Effect) ?Var {
@@ -191,7 +203,7 @@ const Lowerer = struct {
                 .type = std.mem.trimStart(u8, e.args[0], "*"),
                 .is_ref = is_ref,
             };
-            if (l.types.contains(e.name)) return .{ .type = e.name, .is_ref = false };
+            if (l.types.contains(e.name) or element_of(e.name) != null) return .{ .type = e.name, .is_ref = false };
         }
         return null;
     }
@@ -238,6 +250,7 @@ const Lowerer = struct {
                 const value = node.childByFieldName("value").?;
                 const target = node.childByFieldName("target").?;
                 const x = try l.path_of(target) orelse return l.report(target, "only names and their fields can be assigned to for now");
+                try l.index_reads(out, target);
                 const whole = kind(target) == .identifier or kind(target) == .self;
                 // `n += 1` reads `n` and computes the new value from it
                 if (!eql(l.text(node.childByFieldName("operator").?), "=")) {
@@ -286,33 +299,70 @@ const Lowerer = struct {
     }
 
     fn for_statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
-        var iterables: u32 = 0;
-        var captures: u32 = 0;
+        var iterables: std.ArrayList(ts.Node) = .empty;
+        var captures: std.ArrayList(ts.Node) = .empty;
         var bounded = false;
         var i: u32 = 0;
         while (node.namedChild(i)) |child| : (i += 1) {
             const field = node.fieldNameForNamedChild(i) orelse continue;
-            if (eql(field, "capture")) captures += 1;
+            if (eql(field, "capture")) try captures.append(l.arena, child);
             if (!eql(field, "iterable")) continue;
-            iterables += 1;
-            if (kind(child) != .range) return l.report(child, "loops over items need collection types, which don't exist yet");
+            try iterables.append(l.arena, child);
+            if (kind(child) != .range) {
+                bounded = true;
+                continue;
+            }
             try l.reads(out, child.childByFieldName("start").?);
             if (child.childByFieldName("end")) |end| {
                 bounded = true;
                 try l.reads(out, end);
             }
         }
-        if (!bounded) return l.report(node, "a `for` loop needs at least one range with an end");
-        if (iterables != captures) {
+        if (!bounded) return l.report(node, "a `for` loop needs at least one range with an end, or items to loop over");
+        if (iterables.items.len != captures.items.len) {
             return l.report(node, try std.fmt.allocPrint(
                 l.arena,
-                "`for` loops over {d} ranges but has {d} captures",
-                .{ iterables, captures },
+                "a `for` needs one capture per range or array, but has {d} captures for {d}",
+                .{ captures.items.len, iterables.items.len },
             ));
+        }
+        var start: std.ArrayList(Stmt) = .empty;
+        var takes: std.ArrayList([]const u8) = .empty;
+        for (iterables.items, captures.items) |iterable, capture| {
+            const name = l.text(capture.childByFieldName("name").?);
+            const capture_kind: Arg.Kind = if (capture.childByFieldName("borrow") == null)
+                .value
+            else if (kind(capture.namedChild(0).?) == .mutable) .ref_mut else .ref;
+            if (kind(iterable) == .range) {
+                try l.captures.append(l.arena, .{ .name = name });
+                continue;
+            }
+            const source = try l.path_of(iterable) orelse return l.report(
+                iterable,
+                "only names and their fields can be looped over for now",
+            );
+            try l.index_reads(out, iterable);
+            try l.captures.append(
+                l.arena,
+                .{ .name = name, .kind = capture_kind, .of = try l.expr(iterable) },
+            );
+            if (l.vars.get(root_of(source))) |v| if (element_of(v.type)) |element| {
+                try l.vars.put(l.arena, name, .{ .type = element, .is_ref = capture_kind != .value });
+            };
+            try start.append(
+                l.arena,
+                .{ .capture = .{
+                    .name = name,
+                    .source = source,
+                    .kind = capture_kind,
+                } },
+            );
+            if (capture_kind == .value) try takes.append(l.arena, source);
         }
         l.loop_depth += 1;
         defer l.loop_depth -= 1;
-        try out.append(l.arena, .{ .loop = .{ .body = try l.block(node.childByFieldName("body").?) } });
+        try start.appendSlice(l.arena, try l.block(node.childByFieldName("body").?));
+        try out.append(l.arena, .{ .loop = .{ .body = start.items, .takes = takes.items } });
     }
 
     fn declaration(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
@@ -357,7 +407,20 @@ const Lowerer = struct {
             try l.literal_fields(out, x, value);
             return true;
         }
+        // Every item of `.{ a, b }` is given to `x[]`, which stands for all of them
+        if (kind(value) == .array_literal) {
+            if (replace) |r| try out.append(l.arena, r);
+            try out.append(l.arena, .{ .build = x });
+            const items = try std.fmt.allocPrint(l.arena, "{s}[]", .{x});
+            var i: u32 = 0;
+            while (value.namedChild(i)) |item| : (i += 1) {
+                if (kind(item) == .comment) continue;
+                if (!try l.given(out, items, item, null)) try l.reads(out, item);
+            }
+            return true;
+        }
         const source = try l.path_of(value) orelse return false;
+        try l.index_reads(out, value);
         if (replace) |r| try out.append(l.arena, r);
         try out.append(l.arena, .{ .share = .{ .name = x, .source = source } });
         return true;
@@ -380,13 +443,27 @@ const Lowerer = struct {
                 try std.fmt.allocPrint(l.arena, "{s}.{s}", .{ base, l.text(node.childByFieldName("field").?) })
             else
                 null,
+            .index_expression => if (try l.path_of(node.childByFieldName("value").?)) |base|
+                try std.fmt.allocPrint(l.arena, "{s}[]", .{base})
+            else
+                null,
             else => null,
         };
     }
 
+    fn index_reads(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        switch (kind(node)) {
+            .field_expression => try l.index_reads(out, node.childByFieldName("value").?),
+            .index_expression => {
+                try l.index_reads(out, node.childByFieldName("value").?);
+                try l.reads(out, node.childByFieldName("index").?);
+            },
+            else => {},
+        }
+    }
+
     fn through_ref(l: *Lowerer, x: []const u8) bool {
-        const name = x[0 .. std.mem.indexOfScalar(u8, x, '.') orelse x.len];
-        return if (l.vars.get(name)) |v| v.is_ref else false;
+        return if (l.vars.get(root_of(x))) |v| v.is_ref else false;
     }
 
     fn return_statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
@@ -396,7 +473,8 @@ const Lowerer = struct {
             .error_value => return out.append(l.arena, .{ .ret_error = l.text(value.childByFieldName("name").?) }),
             .identifier, .self => return out.append(l.arena, .{ .ret_value = l.text(value) }),
             // `return buf.data;` gives the field away, unless it's only read through a reference
-            .field_expression => if (try l.path_of(value)) |x| if (!l.through_ref(x)) {
+            .field_expression, .index_expression => if (try l.path_of(value)) |x| if (!l.through_ref(x)) {
+                try l.index_reads(out, value);
                 return out.append(l.arena, .{ .ret_value = x });
             },
             // `return .{ .data = p };` builds the value under its own text, then gives it away
@@ -525,10 +603,13 @@ const Lowerer = struct {
         switch (kind(node)) {
             .identifier, .self => return .{ .value = l.text(node) },
             // `free(buf.data)` passes the field itself
-            .field_expression => if (try l.path_of(node)) |x| return .{ .value = x },
+            .field_expression, .index_expression => if (try l.path_of(node)) |x| {
+                try l.index_reads(out, node);
+                return .{ .value = x };
+            },
             // A literal argument is built under its own text, like any other temporary
-            .struct_literal => {
-                try l.literal_fields(out, l.text(node), node);
+            .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal, .array_literal => {
+                _ = try l.given(out, l.text(node), node, null);
                 return .{ .value = l.text(node) };
             },
             .borrow_expression => {
@@ -633,6 +714,22 @@ const Lowerer = struct {
                 };
                 return .{ .unary = unary };
             },
+            .index_expression => {
+                const index = try l.arena.create(Expr.Index);
+                index.* = .{
+                    .value = try l.expr(node.childByFieldName("value").?),
+                    .index = try l.expr(node.childByFieldName("index").?),
+                };
+                return .{ .index = index };
+            },
+            .array_literal => {
+                var items: std.ArrayList(Expr) = .empty;
+                var i: u32 = 0;
+                while (node.namedChild(i)) |child| : (i += 1) {
+                    if (kind(child) != .comment) try items.append(l.arena, try l.expr(child));
+                }
+                return .{ .array_literal = items.items };
+            },
             .struct_literal => {
                 var fields: std.ArrayList(Expr.FieldValue) = .empty;
                 var i: u32 = 0;
@@ -704,6 +801,11 @@ const Lowerer = struct {
     fn effect(l: *Lowerer, node: ts.Node) Allocator.Error!Effect {
         // A pointer is a type of its own: `*Path`
         if (node.childByFieldName("pointee") != null) return .{ .name = l.text(node) };
+        // `[4]Point`, `[]Point`, `[2]~File`: the whole text names the type
+        if (node.childByFieldName("element")) |element| {
+            const length = if (node.childByFieldName("length")) |n| l.text(n) else "";
+            return .{ .name = try std.fmt.allocPrint(l.arena, "[{s}]{s}", .{ length, l.text(element) }) };
+        }
         if (node.childByFieldName("owned")) |owned| {
             return .{ .name = "own", .args = try l.arena.dupe([]const u8, &.{l.text(owned)}) };
         }
@@ -730,10 +832,14 @@ fn ref_kind_of(effects: []const Effect) Arg.Kind {
     return .value;
 }
 
+fn root_of(path: []const u8) []const u8 {
+    return path[0 .. std.mem.indexOfAny(u8, path, ".[") orelse path.len];
+}
+
 fn root_name(l: *Lowerer, node: ts.Node) ?[]const u8 {
     return switch (kind(node)) {
         .identifier, .self => l.text(node),
-        .field_expression => root_name(l, node.childByFieldName("value").?),
+        .field_expression, .index_expression => root_name(l, node.childByFieldName("value").?),
         else => null,
     };
 }

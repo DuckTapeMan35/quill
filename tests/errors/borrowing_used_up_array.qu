@@ -1,0 +1,16 @@
+// error: borrowing it for `show` needs `files[]` to be Live, but it may be {Moved}
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+extern fn show(files: &[2]~File) -> void;
+
+fn f() -> !void {
+    [2]~File files = .{ try open(), try open() };
+    for (files) |file| {
+        close(file);
+    }
+    show(&files);
+}
+
+const File = struct: own {
+    fd: i64,
+};

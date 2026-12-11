@@ -29,7 +29,9 @@ const Env = std.array_hash_map.String(HeapSet);
 
 const LocalRef = struct { kind: Arg.Kind, target: []const u8 };
 
-const LoopExits = struct { breaks: ?Env = null, continues: ?Env = null };
+const LoopExits = struct { breaks: ?Env = null, continues: ?Env = null, takes: []const []const u8 = &.{} };
+
+const Link = struct { name: []const u8, source: []const u8 };
 
 fn find_effect(effects: []const Effect, name: []const u8) ?Effect {
     for (effects) |e| {
@@ -51,7 +53,7 @@ fn ownership(p: Param) ?[]const u8 {
 
 fn is_under(k: []const u8, x: []const u8) bool {
     if (std.mem.eql(u8, k, x)) return true;
-    return k.len > x.len and std.mem.startsWith(u8, k, x) and k[x.len] == '.';
+    return k.len > x.len and std.mem.startsWith(u8, k, x) and (k[x.len] == '.' or k[x.len] == '[');
 }
 
 fn overlaps(a: []const u8, b: []const u8) bool {
@@ -61,9 +63,9 @@ fn overlaps(a: []const u8, b: []const u8) bool {
 fn root(x: []const u8) []const u8 {
     if (x.len == 0 or x[0] == '.') return x;
     for (x) |ch| {
-        if (!std.ascii.isAlphanumeric(ch) and ch != '_' and ch != '.') return x;
+        if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "_.[]", ch) == null) return x;
     }
-    return x[0 .. std.mem.indexOfScalar(u8, x, '.') orelse x.len];
+    return x[0 .. std.mem.indexOfAny(u8, x, ".[") orelse x.len];
 }
 
 fn param_kind(p: Param) Arg.Kind {
@@ -133,7 +135,7 @@ const Checker = struct {
     self: *const FnDecl,
     diagnostics: *std.ArrayList(Diagnostic),
     local_refs: std.array_hash_map.String(LocalRef) = .empty,
-    shares: std.array_hash_map.String([]const u8) = .empty,
+    shares: std.ArrayList(Link) = .empty,
     remaining: std.ArrayList([]const Stmt) = .empty,
     muted: bool = false,
     loops: std.ArrayList(LoopExits) = .empty,
@@ -190,7 +192,7 @@ const Checker = struct {
                 );
             }
             try c.require_live(env, x, "returning it");
-            try c.consume(&env, x, .moved);
+            if (!try c.one_item(x)) try c.consume(&env, x, .moved);
             if (from_index(f)) |i| for (try c.refs_under(x)) |k| {
                 const from = f.params[i].name;
                 if (c.borrows_from(k, from)) continue;
@@ -271,6 +273,7 @@ const Checker = struct {
             .write => |x| try c.check_write(&env, x),
             .share => |sh| {
                 // References given whole are reborrowed: `Cursor d = c;` makes `d.list` borrow `c.list`
+                c.forget_refs(sh.name);
                 const refs = try c.refs_under(sh.source);
                 var exclusive = false;
                 for (refs) |k| {
@@ -299,11 +302,12 @@ const Checker = struct {
                             );
                         }
                         try env.put(c.arena, to, env.get(k).?);
-                        try c.shares.put(c.arena, to, k);
+                        // `.{ a, b }` gives both to `x[]`, which then holds them together
+                        try c.shares.append(c.arena, .{ .name = to, .source = k });
                     }
                 }
             },
-            .build => |x| if (c.effects_of(x)) |effects| if (has_effect(effects, "own")) {
+            .build => |x| if (try c.effects_of(x)) |effects| if (has_effect(effects, "own")) {
                 try env.put(c.arena, x, .just(.live));
             },
             .reassign => |x| {
@@ -359,15 +363,68 @@ const Checker = struct {
                 return null;
             },
             .borrow => |b| try c.check_borrow(&env, b),
+            .capture => |cp| try c.check_capture(&env, cp),
             .loop => |l| return c.check_loop(env, l),
             .loop_break, .loop_continue => {
                 const exits = &c.loops.items[c.loops.items.len - 1];
+                if (s == .loop_break) for (exits.takes) |source| {
+                    if ((try c.keys(env, try c.print("{s}[]", .{source}), false)).len == 0) continue;
+                    try c.report(
+                        try c.print("`break` leaves the rest of the items of `{s}` unconsumed", .{source}),
+                        "a loop that takes owned items must run to the end",
+                    );
+                };
                 const slot = if (s == .loop_break) &exits.breaks else &exits.continues;
                 slot.* = try c.merge(try env.clone(c.arena), slot.*);
                 return null;
             },
         }
         return env;
+    }
+
+    fn check_capture(c: *Checker, env: *Env, cp: Stmt.Capture) Allocator.Error!void {
+        c.forget_refs(cp.name);
+        const items = try c.print("{s}[]", .{cp.source});
+        if (cp.kind == .value) {
+            try c.require_live(env.*, items, try c.print("taking an item of `{s}`", .{cp.source}));
+            const owned = try c.keys(env.*, items, false);
+            if (owned.len == 0 and c.ref_kind(cp.source) != null) if (try c.effects_of(items)) |effects| {
+                if ((try c.leaves(effects, "item")).len > 0) try c.report(
+                    try c.print("can't take the items of `{s}`, which is only borrowed", .{cp.source}),
+                    "lend them with `|&item|` or `|&mut item|`",
+                );
+            };
+            for (owned) |k| try env.put(c.arena, try c.print("{s}{s}", .{ cp.name, k[items.len..] }), .just(.live));
+            return;
+        }
+        const exclusive = cp.kind == .ref_mut;
+        if (exclusive and c.ref_kind(cp.source) == .ref) {
+            const r = c.ref_name(cp.source).?;
+            try c.report(
+                try c.print("can't lend the items of `{s}` with `&mut`, since `{s}` is only borrowed with `&`", .{ cp.source, r }),
+                try c.make_mut_help(r),
+            );
+        }
+        if (c.ref_kind(cp.source) == null) try c.require_live(env.*, cp.source, "lending its items");
+        try c.check_loans(cp.source, exclusive, try c.print("lend the items of `{s}` with `&mut`", .{cp.source}));
+        if (exclusive) try c.change(env, cp.source);
+        try c.local_refs.put(c.arena, cp.name, .{ .kind = cp.kind, .target = cp.source });
+    }
+
+    fn forget_refs(c: *Checker, x: []const u8) void {
+        var i: usize = 0;
+        while (i < c.local_refs.count()) {
+            if (is_under(c.local_refs.keys()[i], x)) c.local_refs.swapRemoveAt(i) else i += 1;
+        }
+    }
+
+    fn one_item(c: *Checker, x: []const u8) Allocator.Error!bool {
+        const at = std.mem.indexOf(u8, x, "[]") orelse return false;
+        try c.report(
+            try c.print("can't give away one item of `{s}`, since which items are left couldn't be known", .{x[0..at]}),
+            try c.print("take them all with `for ({s}) |item|`", .{x[0..at]}),
+        );
+        return true;
     }
 
     fn check_write_then(c: *Checker, before: Env, x: []const u8) Allocator.Error!?Env {
@@ -402,13 +459,19 @@ const Checker = struct {
         c.muted = was_muted;
         const pass = try c.loop_pass(top, l, entry);
         // The loop ends when the condition is false, or at a `break`
-        return c.merge(try c.check_block(try top.clone(c.arena), l.condition), pass.broken);
+        var exit = try c.merge(
+            try c.check_block(try top.clone(c.arena), l.condition),
+            pass.broken,
+        ) orelse return null;
+        // Every item was taken by some pass
+        for (l.takes) |source| try c.consume(&exit, try c.print("{s}[]", .{source}), .moved);
+        return exit;
     }
 
     const Pass = struct { next: ?Env, broken: ?Env };
 
     fn loop_pass(c: *Checker, top: Env, l: Stmt.Loop, entry: Env) Allocator.Error!Pass {
-        try c.loops.append(c.arena, .{});
+        try c.loops.append(c.arena, .{ .takes = l.takes });
         const after_condition = try c.check_block(try top.clone(c.arena), l.condition);
         const end = if (after_condition) |env| try c.check_block(
             env,
@@ -444,6 +507,7 @@ const Checker = struct {
     }
 
     fn check_call(c: *Checker, before: Env, call: Call, declares: ?[]const u8) Allocator.Error!?Env {
+        if (declares) |x| c.forget_refs(x);
         var env = try before.clone(c.arena);
         const callee = try c.apply_call(&env, call);
         const owned = try c.gives(callee);
@@ -544,6 +608,7 @@ const Checker = struct {
                 .value => if (owned) {
                     try c.require_live(env.*, x, try c.print("passing it to `{s}`", .{callee.name}));
                     const effect = ownership(p) orelse "";
+                    if (!std.mem.eql(u8, effect, "keeps") and try c.one_item(x)) continue;
                     if (std.mem.eql(u8, effect, "frees")) {
                         try c.consume(env, x, .freed);
                     } else if (std.mem.eql(u8, effect, "moves")) {
@@ -578,6 +643,7 @@ const Checker = struct {
     }
 
     fn check_borrow(c: *Checker, env: *Env, b: Stmt.Borrow) Allocator.Error!void {
+        c.forget_refs(b.ref);
         const kind: Arg.Kind = if (b.exclusive) .ref_mut else .ref;
         if (c.ref_kind(b.target)) |held| {
             if (held == .ref and kind == .ref_mut) {
@@ -677,12 +743,11 @@ const Checker = struct {
         var i: usize = 0;
         while (i < members.items.len) : (i += 1) {
             const m = members.items[i];
-            var it = c.shares.iterator();
-            while (it.next()) |e| {
-                const other = if (std.mem.eql(u8, e.key_ptr.*, m))
-                    e.value_ptr.*
-                else if (std.mem.eql(u8, e.value_ptr.*, m))
-                    e.key_ptr.*
+            for (c.shares.items) |link| {
+                const other = if (std.mem.eql(u8, link.name, m))
+                    link.source
+                else if (std.mem.eql(u8, link.source, m))
+                    link.name
                 else
                     continue;
                 if (!contains(members.items, other)) try members.append(c.arena, other);
@@ -741,6 +806,7 @@ const Checker = struct {
     fn collect_leaves(c: *Checker, out: *std.ArrayList([]const u8), effects: []const Effect, x: []const u8) Allocator.Error!void {
         if (has_effect(effects, "ref") or has_effect(effects, "refmut")) return;
         if (has_effect(effects, "own")) return out.append(c.arena, x);
+        if (try c.element_effects(effects)) |items| return c.collect_leaves(out, items, try c.print("{s}[]", .{x}));
         for (effects) |e| {
             for (c.structs) |st| {
                 if (!std.mem.eql(u8, st.name, e.name)) continue;
@@ -749,16 +815,45 @@ const Checker = struct {
         }
     }
 
-    fn effects_of(c: *Checker, x: []const u8) ?[]const Effect {
+    fn effects_of(c: *Checker, x: []const u8) Allocator.Error!?[]const Effect {
         var parts = std.mem.splitScalar(u8, x, '.');
-        const name = parts.first();
+        const first = parts.first();
+        const name = root(first);
         var effects: []const Effect = for (c.self.params) |p| {
             if (std.mem.eql(u8, p.name, name)) break p.effects;
         } else for (c.self.locals) |l| {
             if (std.mem.eql(u8, l.name, name)) break l.effects;
         } else return null;
-        while (parts.next()) |field| effects = c.field_effects(effects, field) orelse return null;
+        effects = try c.items_effects(effects, first[name.len..]) orelse return null;
+        while (parts.next()) |part| {
+            const field = part[0 .. std.mem.indexOfScalar(u8, part, '[') orelse part.len];
+            effects = c.field_effects(effects, field) orelse return null;
+            effects = try c.items_effects(effects, part[field.len..]) orelse return null;
+        }
         return effects;
+    }
+
+    fn items_effects(c: *Checker, effects: []const Effect, suffix: []const u8) Allocator.Error!?[]const Effect {
+        var out = effects;
+        var rest = suffix;
+        while (std.mem.startsWith(u8, rest, "[]")) : (rest = rest[2..]) {
+            out = try c.element_effects(out) orelse return null;
+        }
+        return out;
+    }
+
+    fn element_effects(c: *Checker, effects: []const Effect) Allocator.Error!?[]const Effect {
+        for (effects) |e| {
+            const name = if (e.args.len == 1) e.args[0] else e.name;
+            if (!std.mem.startsWith(u8, name, "[")) continue;
+            const item = name[(std.mem.indexOfScalar(u8, name, ']') orelse continue) + 1 ..];
+            const effect: Effect = if (std.mem.startsWith(u8, item, "~"))
+                .{ .name = "own", .args = try c.arena.dupe([]const u8, &.{item[1..]}) }
+            else
+                .{ .name = item };
+            return try c.arena.dupe(Effect, &.{effect});
+        }
+        return null;
     }
 
     fn field_effects(c: *Checker, effects: []const Effect, field: []const u8) ?[]const Effect {
@@ -785,10 +880,10 @@ const Checker = struct {
 
     // Gap: this is for every path, so `if (k) { c = make(); }` also unshares `c` where `k` is false
     fn unshare(c: *Checker, x: []const u8) Allocator.Error!void {
-        _ = c.shares.swapRemove(x);
         var i: usize = 0;
-        while (i < c.shares.count()) {
-            if (std.mem.eql(u8, c.shares.values()[i], x)) c.shares.swapRemoveAt(i) else i += 1;
+        while (i < c.shares.items.len) {
+            const link = c.shares.items[i];
+            if (std.mem.eql(u8, link.name, x) or std.mem.eql(u8, link.source, x)) _ = c.shares.swapRemove(i) else i += 1;
         }
     }
 
@@ -954,6 +1049,7 @@ const Checker = struct {
 fn mentions(s: Stmt, x: []const u8) bool {
     return switch (s) {
         .read, .write, .reassign, .build, .ret_value => |y| overlaps(x, y),
+        .capture => |cp| overlaps(x, cp.source),
         .share => |sh| overlaps(x, sh.name) or overlaps(x, sh.source),
         .borrow => |b| overlaps(x, b.target),
         .call => |call| call_mentions(call, x),
@@ -988,6 +1084,7 @@ fn block_declares(stmts: []const Stmt, x: []const u8) bool {
             .borrow => |b| if (std.mem.eql(u8, b.ref, x)) return true,
             .let_call => |let| if (std.mem.eql(u8, let.name, x)) return true,
             .share => |sh| if (std.mem.eql(u8, sh.name, x)) return true,
+            .capture => |cp| if (std.mem.eql(u8, cp.name, x)) return true,
             .if_else => |b| if (block_declares(b.then_body, x) or block_declares(b.else_body, x)) return true,
             .loop => |l| if (block_declares(l.body, x)) return true,
             else => {},

@@ -1,0 +1,12 @@
+// error: `Point` has no field `z`
+fn f(points: &[]Point) -> i64 {
+    i64 total = 0;
+    for (points) |p| {
+        total += p.z;
+    }
+    return total;
+}
+
+const Point = struct {
+    x: i64 = 0,
+};

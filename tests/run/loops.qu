@@ -1,0 +1,18 @@
+// exit: 25
+fn main() -> i64 {
+    i64 sum = 0;
+    for (0..10) |i| {
+        if (i == 7) {
+            break;
+        }
+        if (i % 2 == 0 && i != 0) {
+            continue;
+        }
+        sum += i;
+    }
+    i64 n = 0;
+    while (n < 3 || false) {
+        n += 1;
+    }
+    return sum + n * 5 + 1;
+}

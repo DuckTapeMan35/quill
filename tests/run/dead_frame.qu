@@ -1,0 +1,52 @@
+// exit: 6
+// `scratch` is lent to a call that succeeds inside a transaction that later fails.
+// By then `use_scratch` has returned, so undoing must not write into its old frame.
+const Bar = struct {
+    x: i64 = 0,
+
+    pub fn set_to(self: &mut Bar, n: i64) -> !void {
+        self.x = n;
+    }
+};
+
+fn set(bar: &mut Bar, n: i64) -> !void {
+    bar.x = n;
+}
+
+fn use_scratch(out: &mut Bar) -> void {
+    Bar scratch = .{ .x = 1 };
+    set(&mut scratch, 99) catch {};
+    out.x += scratch.x - 98;
+}
+
+// The same, lent as a method's receiver
+fn use_receiver(out: &mut Bar) -> void {
+    Bar scratch = .{ .x = 1 };
+    scratch.set_to(2) catch {};
+    out.x += scratch.x - 2;
+}
+
+fn fails(out: &mut Bar) -> !void {
+    use_scratch(out);
+    return error.Nope;
+}
+
+fn fails_again(out: &mut Bar) -> !void {
+    use_receiver(out);
+    return error.Nope;
+}
+
+fn deep(n: i64) -> i64 {
+    if (n == 0) {
+        return 0;
+    }
+    return 1 + deep(n - 1);
+}
+
+fn main() -> i64 {
+    Bar out = .{ .x = 5 };
+    fails(&mut out) catch {};
+    fails_again(&mut out) catch {};
+    use_scratch(&mut out);
+    return out.x + deep(50) - 50;
+}

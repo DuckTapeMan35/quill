@@ -1,0 +1,19 @@
+// error: taking an item of `copy` needs `copy[]` to be Live, but it may be {Live, Changed}
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+
+// `copy` shares the items, which may have changed through `f` if the loop ran
+fn f() -> !void {
+    [2]~File files = .{ try open(), try open() };
+    [2]~File copy = files;
+    for (files) |&mut f| {
+        f.fd = 1;
+    }
+    for (copy) |file| {
+        close(file);
+    }
+}
+
+const File = struct: own {
+    fd: i64,
+};

@@ -14,6 +14,8 @@ const primitives = [_][]const u8{ "i64", "f64", "bool", "void" };
 const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from" };
 const call_effects = [_][]const u8{ "fails", "io", "irrevocable" };
 
+const ArrayParts = struct { length: []const u8, element: []const u8 };
+
 const Type = struct {
     wrapper: Wrapper = .none,
     name: []const u8,
@@ -38,6 +40,11 @@ const Type = struct {
 
     fn is_number(t: Type) bool {
         return t.is("i64") or t.is("f64");
+    }
+
+    fn accepts(want: Type, got: Type) bool {
+        if (got.eql(want)) return true;
+        return want.wrapper == got.wrapper and want.wrapper != .none and fits(want.name, got.name);
     }
 
     pub fn format(t: Type, w: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -79,7 +86,7 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
             const given = try s.type_of(local.value, declared);
             const d = declared orelse continue;
             const g = given orelse continue;
-            if (g.eql(d)) continue;
+            if (d.accepts(g)) continue;
             // `?own<Item> maybe = null;`
             if (g.is_null() and has(local.effects, "nullable")) continue;
             try s.report(
@@ -89,6 +96,12 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         }
         const returns = s.declared_type(f.returns);
         for (f.uses) |use| try s.check_use(use, returns);
+        for (f.captures) |c| {
+            const t = try s.type_of(c.of orelse continue, null) orelse continue;
+            if (s.items_of(t.base()) == null) {
+                try s.report(try s.print("`{f}` isn't an array or a slice, so it can't be looped over", .{t}), null);
+            }
+        }
     }
 }
 
@@ -108,6 +121,19 @@ fn find_field(st: StructDecl, name: []const u8) ?syntax.StructField {
         if (std.mem.eql(u8, field.name, name)) return field;
     }
     return null;
+}
+
+fn fits(want: []const u8, got: []const u8) bool {
+    if (std.mem.eql(u8, want, got)) return true;
+    const w = array_parts(want) orelse return false;
+    const g = array_parts(got) orelse return false;
+    return w.length.len == 0 and std.mem.eql(u8, w.element, g.element);
+}
+
+fn array_parts(name: []const u8) ?ArrayParts {
+    if (!std.mem.startsWith(u8, name, "[")) return null;
+    const end = std.mem.indexOfScalar(u8, name, ']') orelse return null;
+    return .{ .length = name[1..end], .element = name[end + 1 ..] };
 }
 
 fn has(effects: []const Effect, name: []const u8) bool {
@@ -145,8 +171,26 @@ const System = struct {
     }
 
     fn is_type(s: *System, name: []const u8) bool {
+        if (array_parts(name)) |parts| return s.element_type(parts.element) != null;
         const base = std.mem.trimStart(u8, name, "*");
         return contains(&primitives, base) or s.find_struct(base) != null;
+    }
+
+    fn element_type(s: *System, text: []const u8) ?Type {
+        const t: Type = if (std.mem.startsWith(u8, text, "~"))
+            .{ .wrapper = .own, .name = text[1..] }
+        else if (std.mem.startsWith(u8, text, "&mut "))
+            .{ .wrapper = .refmut, .name = text[5..] }
+        else if (std.mem.startsWith(u8, text, "&"))
+            .{ .wrapper = .ref, .name = text[1..] }
+        else
+            .{ .name = text };
+        return if (s.is_type(t.name)) t else null;
+    }
+
+    fn items_of(s: *System, name: []const u8) ?Type {
+        const parts = array_parts(name) orelse return null;
+        return s.element_type(parts.element);
     }
 
     fn type_from(s: *System, e: Effect) ?Type {
@@ -187,11 +231,38 @@ const System = struct {
                 try s.print("write `~{s}`", .{t.name}),
             );
         };
+        if (found) |t| try s.check_array(what, t);
         // An unknown type already explains why there is none
         if (found == null and effects.len > 0 and s.diagnostics.items.len == reported) {
             try s.report(try s.print("{s} has no type", .{what}), "give it one, e.g. `[own<Bar>, keeps]`");
         }
         return found;
+    }
+
+    fn check_array(s: *System, what: []const u8, t: Type) Allocator.Error!void {
+        const parts = array_parts(t.name) orelse return;
+        const item = s.element_type(parts.element) orelse return;
+        if (parts.length.len == 0 and t.wrapper == .none) {
+            try s.report(
+                try s.print("a slice is always borrowed, but {s} is a plain `{s}`", .{ what, t.name }),
+                try s.print("write `&{s}`, or `[N]{s}` for an array in place", .{ t.name, parts.element }),
+            );
+        }
+        if (parts.length.len == 0 and t.wrapper == .own) {
+            try s.report(
+                try s.print("{s} is an owned slice, which needs allocators that make arrays, and those aren't built yet", .{what}),
+                null,
+            );
+        }
+        if (item.wrapper == .ref or item.wrapper == .refmut) {
+            try s.report(try s.print("{s} holds references, and arrays of references aren't built yet", .{what}), null);
+        }
+        if (item.wrapper == .none) if (s.find_struct(item.name)) |st| if (st.is_owned()) {
+            try s.report(
+                try s.print("{s} holds `{s}`s, which always need cleanup, so they must be owned", .{ what, item.name }),
+                try s.print("write `[{s}]~{s}`", .{ parts.length, item.name }),
+            );
+        };
     }
 
     fn report_unknown(s: *System, e: Effect) Allocator.Error!void {
@@ -220,14 +291,14 @@ const System = struct {
                 const target = try s.type_of(a.target, null);
                 const given = try s.type_of(a.value, target) orelse return;
                 const t = target orelse return;
-                if (!given.eql(t) and !given.is_null()) {
+                if (!t.accepts(given) and !given.is_null()) {
                     try s.report(try s.print("a `{f}` can't be assigned a `{f}`", .{ t, given }), null);
                 }
             },
             .ret => |e| {
                 const given = try s.type_of(e, returns) orelse return;
                 const want = returns orelse return;
-                if (!given.eql(want) and !given.is_null()) {
+                if (!want.accepts(given) and !given.is_null()) {
                     try s.report(try s.print("this returns `{f}`, but the function returns `{f}`", .{ given, want }), null);
                 }
             },
@@ -246,6 +317,7 @@ const System = struct {
             },
             .field => |f| {
                 const t = try s.type_of(f.value, null) orelse return null;
+                if (array_parts(t.base()) != null and std.mem.eql(u8, f.name, "len")) return .{ .name = "i64" };
                 const st = s.find_struct(t.base()) orelse {
                     try s.report(try s.print("`{s}` has no fields, so it has no `{s}`", .{ t.base(), f.name }), null);
                     return null;
@@ -272,6 +344,18 @@ const System = struct {
                 return t;
             },
             .struct_literal => |fields| return s.type_of_struct_literal(fields, want),
+            .array_literal => |items| return s.type_of_array_literal(items, want),
+            .index => |ix| {
+                const t = try s.type_of(ix.value, null);
+                if (try s.type_of(ix.index, null)) |i| if (!i.is("i64")) {
+                    try s.report(try s.print("an index must be an `i64`, but this one is `{f}`", .{i}), null);
+                };
+                const of = t orelse return null;
+                return s.items_of(of.base()) orelse {
+                    try s.report(try s.print("`{f}` isn't an array or a slice, so it can't be indexed", .{of}), null);
+                    return null;
+                };
+            },
             .other => |parts| {
                 for (parts) |p| _ = try s.type_of(p, null);
                 return null;
@@ -293,7 +377,7 @@ const System = struct {
             const want = s.declared_type(param.effects);
             const got = try s.type_of(a, want) orelse continue;
             const w = want orelse continue;
-            if (!got.is_null() and !std.mem.eql(u8, got.base(), w.base())) {
+            if (!got.is_null() and !fits(w.base(), got.base())) {
                 try s.report(
                     try s.print(
                         "`{s}` takes `{s}` as `{s}`, but it's given `{s}`",
@@ -331,6 +415,38 @@ const System = struct {
             return result;
         }
         return result orelse l;
+    }
+
+    fn type_of_array_literal(s: *System, items: []const Expr, want: ?Type) Allocator.Error!?Type {
+        const w = want orelse {
+            for (items) |item| _ = try s.type_of(item, null);
+            return null;
+        };
+        const parts = array_parts(w.base()) orelse {
+            try s.report(try s.print("`{s}` isn't an array, so it can't be given `.{{ a, b }}`", .{w.base()}), null);
+            return null;
+        };
+        const element = s.element_type(parts.element) orelse return null;
+        const length = std.fmt.parseInt(usize, parts.length, 10) catch {
+            try s.report(
+                try s.print(
+                    "a slice can't be given `.{{ a, b }}`; give it an array, e.g. `[{d}]{s}`",
+                    .{ items.len, parts.element },
+                ),
+                null,
+            );
+            return null;
+        };
+        if (length != items.len) {
+            try s.report(try s.print("`{s}` holds {d} items, but it's given {d}", .{ w.base(), length, items.len }), null);
+        }
+        for (items) |item| {
+            const got = try s.type_of(item, element) orelse continue;
+            if (!element.accepts(got) and !got.is_null()) {
+                try s.report(try s.print("the items of `{s}` are `{f}`, but one is `{f}`", .{ w.base(), element, got }), null);
+            }
+        }
+        return .{ .name = w.base() };
     }
 
     fn type_of_struct_literal(s: *System, fields: []const Expr.FieldValue, want: ?Type) Allocator.Error!?Type {
@@ -383,6 +499,20 @@ const System = struct {
         for (f.locals) |local| {
             if (std.mem.eql(u8, local.name, x)) return s.declared_type(local.effects);
         }
+        for (f.captures) |c| {
+            if (std.mem.eql(u8, c.name, x)) return s.type_of_capture(c);
+        }
         return null;
+    }
+
+    fn type_of_capture(s: *System, c: FnDecl.Captured) ?Type {
+        const of = c.of orelse return .{ .name = "i64" };
+        const t = (s.type_of(of, null) catch return null) orelse return null;
+        const item = s.items_of(t.base()) orelse return null;
+        return switch (c.kind) {
+            .value => item,
+            .ref => .{ .wrapper = .ref, .name = item.name },
+            .ref_mut => .{ .wrapper = .refmut, .name = item.name },
+        };
     }
 };

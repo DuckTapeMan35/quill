@@ -1,0 +1,21 @@
+// exit: 10
+// A call that succeeded inside one that failed is undone with it
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn add(bar: &mut Bar, n: i64) -> !void {
+    bar.x += n;
+}
+
+fn add_then_fail(bar: &mut Bar) -> !void {
+    try add(bar, 5);
+    add(bar, 7) catch {};
+    return error.Late;
+}
+
+fn main() -> i64 {
+    Bar bar = .{ .x = 10 };
+    add_then_fail(&mut bar) catch {};
+    return bar.x;
+}

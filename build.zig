@@ -53,19 +53,26 @@ pub fn build(b: *std.Build) void {
     run.addPassthruArgs();
     b.step("run", "Run quill").dependOn(&run.step);
 
+    // The run tests compile programs with the same zig that builds quill
+    const test_config = b.addOptions();
+    test_config.addOption([]const u8, "zig_exe", b.graph.zig_exe);
+
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
-    for ([_][]const u8{ "states", "syntax", "parse", "lower", "programs" }) |name| {
+    for ([_][]const u8{ "states", "syntax", "parse", "lower", "programs", "run" }) |name| {
         const tests = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("tests/{s}_test.zig", .{name})),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "quill", .module = mod }},
+            .imports = &.{
+                .{ .name = "quill", .module = mod },
+                .{ .name = "config", .module = test_config.createModule() },
+            },
         }) });
         const run_tests = b.addRunArtifact(tests);
         run_tests.setCwd(b.path("."));
         // The .qu programs are read at run time, so the cache can't tell when they change
-        if (std.mem.eql(u8, name, "programs")) run_tests.has_side_effects = true;
+        if (std.mem.eql(u8, name, "programs") or std.mem.eql(u8, name, "run")) run_tests.has_side_effects = true;
         test_step.dependOn(&run_tests.step);
     }
 }

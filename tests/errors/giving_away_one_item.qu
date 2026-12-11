@@ -1,0 +1,15 @@
+// error: can't give away one item of `files`, since which items are left couldn't be known
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+
+fn f() -> !void {
+    [2]~File files = .{ try open(), try open() };
+    close(files[0]);
+    for (files) |file| {
+        close(file);
+    }
+}
+
+const File = struct: own {
+    fd: i64,
+};

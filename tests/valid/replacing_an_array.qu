@@ -1,0 +1,20 @@
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+
+// Once its items are taken, `files` can be given new ones
+fn f() -> !void {
+    [2]~File files = .{ try open(), try open() };
+    for (files) |file| {
+        close(file);
+    }
+    ~File a = try open();
+    ~File b = try open();
+    files = .{ a, b };
+    for (files) |file| {
+        close(file);
+    }
+}
+
+const File = struct: own {
+    fd: i64,
+};

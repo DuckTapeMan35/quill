@@ -1,0 +1,16 @@
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+
+// `a` and `b` go into `files[]` together, so taking every item consumes both
+fn f() -> !void {
+    ~File a = try open();
+    ~File b = try open();
+    [2]~File files = .{ a, b };
+    for (files) |file| {
+        close(file);
+    }
+}
+
+const File = struct: own {
+    fd: i64,
+};

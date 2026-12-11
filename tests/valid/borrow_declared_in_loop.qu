@@ -1,0 +1,11 @@
+// `m` is a new reference on each pass, so taking `&mut bar` again doesn't conflict with the last one
+fn f(bar: &mut Bar, n: i64) -> void {
+    for (0..n) |i| {
+        &mut Bar m = &mut bar;
+        m.x = i;
+    }
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

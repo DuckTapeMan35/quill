@@ -178,16 +178,41 @@ test "range bounds are read before the loop" {
     });
 }
 
-test "a for loop has one capture per range" {
-    try expect_lowering_error("fn f() -> void { for (0..3) |i, j| {} }", "1:18: `for` loops over 1 ranges but has 2 captures");
+test "a for loop has one capture per range or array" {
+    try expect_lowering_error("fn f() -> void { for (0..3) |i, j| {} }", "1:18: a `for` needs one capture per range or array, but has 2 captures for 1");
 }
 
-test "a for loop needs a range with an end" {
-    try expect_lowering_error("fn f() -> void { for (0..) |i| {} }", "1:18: a `for` loop needs at least one range with an end");
+test "a for loop needs a range with an end, or items" {
+    try expect_lowering_error("fn f() -> void { for (0..) |i| {} }", "1:18: a `for` loop needs at least one range with an end, or items to loop over");
 }
 
-test "loops over items aren't lowered yet" {
-    try expect_lowering_error("fn f() -> void { for (items) |item| {} }", "1:23: loops over items need collection types, which don't exist yet");
+test "an item loop captures each item at the start of a pass" {
+    try expect_body(
+        \\fn f(items: &mut []Point, files: [2]~File) -> void {
+        \\    for (items, files, 0..) |&mut p, file, i| {
+        \\        p.x = files[i].fd;
+        \\    }
+        \\}
+    , &.{
+        .{ .loop = .{
+            .body = &.{
+                .{ .capture = .{ .name = "p", .source = "items", .kind = .ref_mut } },
+                .{ .capture = .{ .name = "file", .source = "files", .kind = .value } },
+                .{ .read = "i" },
+                .{ .reassign = "p.x" },
+                .{ .share = .{ .name = "p.x", .source = "files[].fd" } },
+            },
+            .takes = &.{"files"},
+        } },
+    });
+}
+
+test "an array literal gives every item to the array" {
+    try expect_body("fn f(a: Point) -> void { [2]Point line = .{ a, .{ .x = 1 } }; }", &.{
+        .{ .build = "line" },
+        .{ .share = .{ .name = "line[]", .source = "a" } },
+        .{ .build = "line[]" },
+    });
 }
 
 test "a call inside an expression becomes a temporary" {
@@ -207,6 +232,7 @@ test "computed arguments are temporaries" {
         .{ .let_call = .{ .name = "make()", .call = .{ .func = "make" } } },
         .{ .call = .{ .func = "free", .args = &.{.{ .value = "make()" }} } },
         .{ .call = .{ .func = "show", .args = &.{.{ .ref = "b" }} } },
+        .{ .build = ".{ .x = n }" },
         .{ .share = .{ .name = ".{ .x = n }.x", .source = "n" } },
         .{ .call = .{ .func = "put", .args = &.{.{ .value = ".{ .x = n }" }} } },
     });

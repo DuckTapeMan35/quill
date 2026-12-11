@@ -1,0 +1,4 @@
+// error: the items of `[2]i64` are `i64`, but one is `bool`
+fn f() -> void {
+    [2]i64 xs = .{ 1, true };
+}

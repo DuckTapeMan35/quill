@@ -1,0 +1,11 @@
+// error: `p` is a `&` reference, so it can't be written through
+fn f(points: &mut []Point) -> void {
+    for (points) |&p| {
+        p.x = 1;
+    }
+}
+
+const Point = struct {
+    x: i64 = 0,
+    y: i64 = 0,
+};

@@ -1,0 +1,9 @@
+// error: an index must be an `i64`, but this one is `bool`
+fn f(points: &[]Point) -> i64 {
+    return points[true].x;
+}
+
+const Point = struct {
+    x: i64 = 0,
+    y: i64 = 0,
+};

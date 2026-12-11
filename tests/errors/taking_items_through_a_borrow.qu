@@ -1,0 +1,13 @@
+// error: can't take the items of `files`, which is only borrowed
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+
+fn f(files: &mut [2]~File) -> void {
+    for (files) |file| {
+        close(file);
+    }
+}
+
+const File = struct: own {
+    fd: i64,
+};

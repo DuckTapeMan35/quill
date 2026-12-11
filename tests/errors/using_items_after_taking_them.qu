@@ -1,0 +1,15 @@
+// error: reading it needs `files[]` to be Live, but it may be {Moved}
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+
+fn f() -> !void {
+    [2]~File files = .{ try open(), try open() };
+    for (files) |file| {
+        close(file);
+    }
+    i64 n = files[0].fd;
+}
+
+const File = struct: own {
+    fd: i64,
+};

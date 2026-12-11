@@ -1,0 +1,14 @@
+// exit: 57
+// `catch value` stands in for what a failed call would have returned
+fn half(n: i64) -> !i64 {
+    if (n % 2 != 0) {
+        return error.Odd;
+    }
+    return n / 2;
+}
+
+fn main() -> i64 {
+    i64 a = half(100) catch 0;
+    i64 b = half(7) catch 7;
+    return a + b;
+}

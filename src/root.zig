@@ -5,6 +5,8 @@ pub const parse = @import("parse.zig");
 pub const lower = @import("lower.zig");
 pub const io = @import("io.zig");
 pub const types = @import("types.zig");
+pub const codegen = @import("codegen.zig");
+pub const compile = @import("compile.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

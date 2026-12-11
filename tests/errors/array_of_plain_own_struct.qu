@@ -1,0 +1,6 @@
+// error: holds `File`s, which always need cleanup, so they must be owned
+fn f(files: &[2]File) -> void {}
+
+const File = struct: own {
+    fd: i64,
+};

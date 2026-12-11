@@ -1,0 +1,15 @@
+// error: `break` leaves the rest of the items of `files` unconsumed
+extern fn open() -> !~File;
+extern fn close(f: [~File, frees]) -> void;
+
+fn f() -> !void {
+    [2]~File files = .{ try open(), try open() };
+    for (files) |file| {
+        close(file);
+        break;
+    }
+}
+
+const File = struct: own {
+    fd: i64,
+};

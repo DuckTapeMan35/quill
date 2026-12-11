@@ -1,0 +1,29 @@
+// exit: 9
+const Counter = struct {
+    count: i64 = 0,
+    step: i64 = 3,
+
+    pub fn bump(self: &mut Counter) -> void {
+        self.count += self.step;
+    }
+
+    pub fn get(self: &Counter) -> i64 {
+        return self.count;
+    }
+
+    pub fn bump_unless(self: &mut Counter, limit: i64) -> !void {
+        self.bump();
+        if (self.count > limit) {
+            return error.OverLimit;
+        }
+    }
+};
+
+fn main() -> i64 {
+    Counter c = .{};
+    c.bump();
+    c.bump();
+    c.bump_unless(100) catch {};
+    c.bump_unless(5) catch {};
+    return c.get();
+}
