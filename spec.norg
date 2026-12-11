@@ -312,10 +312,12 @@
 
 * Code generation
 ** Built: transactions
-   - `quill build prog.qu` checks the program, writes LLVM IR as text, and links it with the runtime
-     using `zig cc`, giving the executable `prog`.
-   - The runtime is written in Zig and built with `zig build-obj`. It is the same for every program, so
-     each version of it is built once per mode and kept in `~/.cache/quill`.
+   - `quill build prog.qu` checks the program and generates its LLVM IR. Through LLVM's C API, quill puts
+     the runtime into the same module, optimizes the two together, writes an object file, and links it
+     with `zig cc`, giving the executable `prog`.
+   - The runtime is written in Zig and compiled to bitcode when quill is built, once for debug builds and
+     once for release. Everything in the module except `main` is made internal, so LLVM inlines the
+     runtime into the program and drops whatever isn't used.
    - Every fallible call is a transaction. The caller opens it in the runtime's undo log, and on failure
      undoes it before the `catch` runs or `try` passes the error on.
    - A write through a reference saves the old bytes first. A write to a function's own locals is never
@@ -337,6 +339,8 @@
    - Telling errors apart in a `catch`.
    - The log keeps one entry per write, so a long fallible loop that writes through a reference keeps
      growing it until the transaction closes.
+   - The backend writes a temporary object file beside the output for `zig cc` to link. It moves into a
+     build directory once there are incremental builds, and goes away when quill links by itself.
 
 * Irrevocable effects
   - `io`: the function may change the outside world. Calling an `io` function makes the caller `io` too,

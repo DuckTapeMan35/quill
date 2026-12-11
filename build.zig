@@ -37,6 +37,29 @@ pub fn build(b: *std.Build) void {
     });
     mod.addCSourceFile(.{ .file = parser_dir.path(b, "parser.c") });
     mod.addIncludePath(parser_dir);
+    mod.linkSystemLibrary("LLVM", .{});
+
+    // The runtime goes into every program's module as bitcode, one for each mode. It's built for the
+    // baseline CPU, so LLVM can inline it into code built for this machine's.
+    const runtime_target = b.resolveTargetQuery(.{
+        .cpu_arch = target.result.cpu.arch,
+        .os_tag = target.result.os.tag,
+        .abi = target.result.abi,
+        .cpu_model = .baseline,
+    });
+    for ([_]std.builtin.Optimize{ .debug, .fast }) |mode| {
+        const runtime = b.addObject(.{
+            .name = b.fmt("runtime_{t}", .{mode}),
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/runtime.zig"),
+                .target = runtime_target,
+                .optimize = mode,
+                .strip = true,
+            }),
+            .use_llvm = true,
+        });
+        mod.addAnonymousImport(b.fmt("runtime_{t}.bc", .{mode}), .{ .root_source_file = runtime.getEmittedLlvmBc() });
+    }
 
     const exe = b.addExecutable(.{
         .name = "quill",

@@ -43,7 +43,7 @@ test "each run program exits with its code" {
                 config.zig_exe,
                 src,
                 exe,
-                .{ .cache_dir = out_dir, .debug = debug },
+                .{ .debug = debug },
             )) {
                 .built => {},
                 .rejected => |found| {
@@ -52,8 +52,8 @@ test "each run program exits with its code" {
                     failures += 1;
                     break;
                 },
-                .link_failed => |stderr| {
-                    std.debug.print("FAIL run/{s}: the IR didn't compile\n{s}\n", .{ name, stderr });
+                .backend_failed => |message| {
+                    std.debug.print("FAIL run/{s}: the IR didn't compile\n{s}\n", .{ name, message });
                     failures += 1;
                     break;
                 },

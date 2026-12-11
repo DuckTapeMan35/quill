@@ -63,21 +63,14 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
         "{s}.out",
         .{path},
     );
-    switch (try quill.compile.compile(
-        alloc,
-        init.io,
-        "zig",
-        src,
-        out,
-        .{ .cache_dir = try cache_dir(init, alloc) },
-    )) {
+    switch (try quill.compile.compile(alloc, init.io, "zig", src, out, .{})) {
         .built => {},
         .rejected => |found| {
             for (found) |d| std.debug.print("{s}:{s}\n", .{ path, d });
             return error.Reported;
         },
-        .link_failed => |stderr| {
-            std.debug.print("{s}: the generated code didn't compile, which is a bug in quill:\n{s}", .{ path, stderr });
+        .backend_failed => |message| {
+            std.debug.print("{s}: the generated code didn't compile, which is a bug in quill:\n{s}", .{ path, message });
             return error.Reported;
         },
     }

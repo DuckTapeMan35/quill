@@ -4,6 +4,18 @@ const builtin = @import("builtin");
 // Debug builds check the runtime's own invariants
 const checks = builtin.mode == .debug;
 
+// The runtime is compiled into every program, so its panics only write the message and abort: Zig's
+// default handler would bring stack traces, the debug-info reader and its I/O with it
+pub const panic = std.debug.FullPanic(fail);
+
+fn fail(message: []const u8, _: ?usize) noreturn {
+    @branchHint(.cold);
+    for ([_][]const u8{ "quill: ", message, "\n" }) |part| {
+        _ = std.posix.system.write(std.posix.STDERR_FILENO, part.ptr, part.len);
+    }
+    std.process.abort();
+}
+
 const Entry = struct {
     addr: [*]u8,
     size: usize, // 0 once forgotten
