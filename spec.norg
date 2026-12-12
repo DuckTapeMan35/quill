@@ -65,6 +65,7 @@
   - `-> [e1, e2]: T`: effects of the call, then the returned value's effects
   - `-> !T`: shorthand for `-> [fails]: T`
   - `-> ?T`: the returned value may be null, i.e. `T` plus `nullable`
+  - `?` can also go inside brackets, on the type: `x: [?own<Bar>, frees]`.
   - Each shorthand is exactly one effect, and the name can always be written instead: `?` is
     `nullable`, `!` is `fails`, `$` is `irrevocable`.
   - Effects can imply others, wherever they're written: `irrevocable` implies `fails` and `io`. So
@@ -120,8 +121,10 @@
     at a `break` or `continue`, as at the end of the body.
 
 * Ownership
-  - Every owned value is in one of four states: *Live*, *Freed*, *Moved* (returned to the caller) or
-    *Changed* (another holder of the same value wrote to it).
+  - Every owned value is in one of five states: *Live*, *Freed*, *Moved* (returned to the caller),
+    *Changed* (another holder of the same value wrote to it) or *Null* (a value that may be null is, so
+    there's nothing in it to consume). Null counts as consumed: `{Freed, Null}` fits `frees`, and a
+    value that's Null at exit doesn't leak.
   - The checker tracks the *set* of states a value may be in. Where paths merge, the sets are unioned.
     Using, destroying or passing a value requires the set to be exactly `{Live}`, so "freed on some paths"
     is always an error.
@@ -202,7 +205,14 @@
     value must already be consumed, or it leaks.
   - `?own<T>` locals can be declared, set to `null` and replaced, and leak like any owned value. Using one
     takes unwrapping, as in Zig: `if (maybe) |p| { ... }` gives the Live value inside the block, and
-    `maybe orelse ...` gives a replacement when it's null. (Not built yet: unwrapping.)
+    `maybe orelse ...` gives a replacement when it's null.
+    - Unwrapping splits the path in two. Where `maybe` holds a value, `p` shares it, so freeing `p`
+      frees `maybe`. Where it's null, `maybe` is Null and the `else` block runs.
+    - `|&p|` and `|&mut p|` borrow what `maybe` holds instead.
+    - `x = maybe orelse other;` is `if (maybe) |m| { x = m; } else { x = other; }`.
+    - Until it's unwrapped, a value that may be null has no fields or methods, can't be indexed, borrowed
+      or dereferenced, and can only go where null is allowed. Only a `?` value takes `null`.
+      `maybe == null` compares it.
   - Every pointer is either borrowed (`&T`, `&mut T`) or owned (`own<*T>`). There are no pointers that
     nobody owns.
   - Borrowing an owned pointer borrows what it points to: `&mut path` is a `&mut Path`.
@@ -498,6 +508,7 @@
 
 ** Not built yet
    - The types `f64`, `?own<T>` and strings.
+   - The types `f64`, `?own<T>` (with unwrapping and `orelse`) and strings.
    - Telling errors apart in a `catch`.
    - The log keeps one entry per write, so a long fallible loop that writes through a reference keeps
      growing it until the transaction closes.

@@ -377,34 +377,29 @@ const Checker = struct {
                 if (c.ref_kind(x) == null) try c.require_live(env, x, "reading it");
             },
             .write => |x| try c.check_write(&env, x),
-            // Sharing is a read. Each owned value under the source is shared with the same place under
-            // the name; a value with none, like a `Point`, is just copied.
-            .share => |sh| {
-                // References given whole are reborrowed: `Cursor d = c;` makes `d.list` borrow `c.list`
-                c.forget_refs(sh.name);
-                const refs = try c.refs_under(sh.source);
-                const exclusive = try c.holds_mut(sh.source);
-                try c.check_loans(
-                    sh.source,
-                    exclusive,
-                    try c.print(
-                        "{s} `{s}`",
-                        .{ if (exclusive) "reborrow" else "read", root(sh.source) },
-                    ),
-                );
-                for (refs) |k| {
-                    const to = try c.print("{s}{s}", .{ sh.name, k[sh.source.len..] });
-                    try c.local_refs.put(c.arena, to, .{ .kind = c.ref_kind(k).?, .target = k });
-                }
-                if (c.ref_kind(sh.source) == null) {
-                    try c.require_live(env, sh.source, "reading it");
-                    for (try c.keys(env, sh.source, false)) |k| {
-                        const to = try c.print("{s}{s}", .{ sh.name, k[sh.source.len..] });
-                        try env.put(c.arena, to, env.get(k).?);
-                        // `.{ a, b }` gives both to `x[]`, which then holds them together
-                        try env.share(c.arena, .{ .name = to, .source = k });
+            .share => |sh| try c.check_share(&env, sh, "reading it"),
+            // On the path where `maybe` holds a value, whatever it may own is there, and `p` gets it or
+            // borrows it
+            .unwrap => |u| {
+                for (try c.keys(env, u.source, false)) |k| {
+                    var state = env.get(k).?;
+                    if (state.set.contains(.null)) {
+                        state.set.remove(.null);
+                        state.set.insert(.live);
                     }
+                    try env.put(c.arena, k, state);
                 }
+                if (u.kind == .value) {
+                    try c.check_share(&env, .{ .name = u.name, .source = u.source }, "unwrapping it");
+                } else try c.check_borrow(&env, .{ .ref = u.name, .target = u.source, .exclusive = u.kind == .ref_mut });
+            },
+            // On the path where `x` is null, nothing in it needs consuming
+            .none => |x| {
+                if ((try c.keys(env, x, false)).len > 0) {
+                    try c.consume(&env, x, .null);
+                } else if (try c.effects_of(x)) |effects| for (try c.leaves(effects, x)) |k| {
+                    try env.put(c.arena, k, .just(.null));
+                };
             },
             // `~File f = .{ ... };` makes a new owned value; a struct that isn't `own` gets its owned
             // values from its fields
@@ -445,8 +440,9 @@ const Checker = struct {
                 try c.check_return(env, x);
                 return &.{};
             },
+            // `return null;` is the one computed value that can stand for an owned one
             .ret_computed => {
-                if (try c.gives(c.self)) {
+                if (try c.gives(c.self) and !has_effect(c.self.returns, "nullable")) {
                     try c.report(
                         try c.print("`{s}` returns an owned value, which can only be returned by name for now", .{c.self.name}),
                         "declare it first, then `return` it",
@@ -482,6 +478,28 @@ const Checker = struct {
             },
         }
         return c.one(env);
+    }
+
+    // Sharing is a read. Each owned value under the source is shared with the same place under the name;
+    // a value with none, like a `Point`, is just copied.
+    fn check_share(c: *Checker, env: *Env, sh: Stmt.Share, action: []const u8) Allocator.Error!void {
+        // References given whole are reborrowed: `Cursor d = c;` makes `d.list` borrow `c.list`
+        c.forget_refs(sh.name);
+        const refs = try c.refs_under(sh.source);
+        const exclusive = try c.holds_mut(sh.source);
+        try c.check_loans(sh.source, exclusive, try c.print("{s} `{s}`", .{ if (exclusive) "reborrow" else "read", root(sh.source) }));
+        for (refs) |k| {
+            const to = try c.print("{s}{s}", .{ sh.name, k[sh.source.len..] });
+            try c.local_refs.put(c.arena, to, .{ .kind = c.ref_kind(k).?, .target = k });
+        }
+        if (c.ref_kind(sh.source) != null) return;
+        try c.require_live(env.*, sh.source, action);
+        for (try c.keys(env.*, sh.source, false)) |k| {
+            const to = try c.print("{s}{s}", .{ sh.name, k[sh.source.len..] });
+            try env.put(c.arena, to, env.get(k).?);
+            // `.{ a, b }` gives both to `x[]`, which then holds them together
+            try env.share(c.arena, .{ .name = to, .source = k });
+        }
     }
 
     // Each pass, `|file|` takes the next item, and `|&item|` or `|&mut item|` lends it. Which item is
@@ -1146,6 +1164,7 @@ const Checker = struct {
         for (try c.keys(env, x, true)) |k| {
             const s = env.get(k).?;
             if (s.is_exactly(.live)) continue;
+            if (live_or_null(s)) continue;
             try c.report(
                 try c.print("{s} needs `{s}` to be Live, but it may be {f}", .{ action, k, c.on_any_path(k, s) }),
                 if (s.set.contains(.changed)) try c.print("a value sharing `{s}` was written to, and after that only it can be used", .{k}) else null,
@@ -1205,6 +1224,9 @@ const Checker = struct {
             if (owned.len == 0) continue;
             var s: StateSet = .{ .set = .empty };
             for (owned) |k| s = s.merge(try c.group_state(env, k));
+            // A path where it's null has nothing to keep, free or move
+            s.set.remove(.null);
+            if (s.set.count() == 0) continue;
             const fit = fitting_effect(s);
             if (ownership(p)) |declared| {
                 if (fit == null or !std.mem.eql(u8, fit.?, declared)) {
@@ -1229,10 +1251,14 @@ const Checker = struct {
             const members = try c.group(env, x);
             try done.appendSlice(c.arena, members);
             if (any_param(c.self, members)) continue;
+            // Named after a holder the code names, rather than a call's temporary
+            const shown = for (members) |m| {
+                if (std.mem.indexOfAny(u8, m, "( {") == null) break m;
+            } else x;
             if ((try c.group_state(env, x)).set.contains(.live)) {
                 try c.report(
-                    try c.print("`{s}` may still be Live at exit, so it leaks", .{x}),
-                    try c.print("free `{s}` on every path", .{x}),
+                    try c.print("`{s}` may still be Live at exit, so it leaks", .{shown}),
+                    try c.print("free `{s}` on every path", .{shown}),
                 );
             }
         }
@@ -1241,9 +1267,8 @@ const Checker = struct {
 
 fn mentions(s: Stmt, x: []const u8) bool {
     return switch (s) {
-        .read, .write, .reassign, .build, .ret_value => |y| overlaps(x, y),
-        // Like a borrow, a capture declares its name rather than using it
-        .capture => |cp| overlaps(x, cp.source),
+        .read, .write, .reassign, .build, .ret_value, .none => |y| overlaps(x, y),
+        .capture, .unwrap => |cp| overlaps(x, cp.source),
         .share => |sh| overlaps(x, sh.name) or overlaps(x, sh.source),
         .borrow => |b| overlaps(x, b.target),
         .call => |call| call_mentions(call, x),
@@ -1278,13 +1303,20 @@ fn block_declares(stmts: []const Stmt, x: []const u8) bool {
             .borrow => |b| if (std.mem.eql(u8, b.ref, x)) return true,
             .let_call => |let| if (std.mem.eql(u8, let.name, x)) return true,
             .share => |sh| if (std.mem.eql(u8, sh.name, x)) return true,
-            .capture => |cp| if (std.mem.eql(u8, cp.name, x)) return true,
+            .capture, .unwrap => |cp| if (std.mem.eql(u8, cp.name, x)) return true,
             .if_else => |b| if (block_declares(b.then_body, x) or block_declares(b.else_body, x)) return true,
             .loop => |l| if (block_declares(l.body, x)) return true,
             else => {},
         }
     }
     return false;
+}
+
+fn live_or_null(s: StateSet) bool {
+    var rest = s;
+    rest.set.remove(.live);
+    rest.set.remove(.null);
+    return rest.set.count() == 0;
 }
 
 fn same_paths(a: Paths, b: Paths) bool {

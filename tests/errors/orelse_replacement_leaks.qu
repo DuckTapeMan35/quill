@@ -1,0 +1,11 @@
+// error: `b` may still be Live at exit, so it leaks
+extern fn find() -> ?own<Bar>;
+extern fn make() -> !own<Bar>;
+
+fn f() -> !void {
+    own<Bar> b = find() orelse try make();
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

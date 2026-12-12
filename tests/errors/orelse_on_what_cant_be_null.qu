@@ -1,0 +1,12 @@
+// error: `orelse` gives a replacement for a value that may be null, but this one is `own<Bar>`
+extern fn make() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f(b: [own<Bar>, frees]) -> !void {
+    own<Bar> c = b orelse try make();
+    free(c);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

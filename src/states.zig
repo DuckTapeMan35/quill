@@ -1,6 +1,8 @@
 const std = @import("std");
 
-pub const State = enum { live, freed, moved, changed };
+// Changed: a value sharing this one was written to, so this one can't be used any more.
+// Null: a value that may be null is, so there's nothing in it to consume.
+pub const State = enum { live, freed, moved, changed, null };
 
 pub const StateSet = struct {
     set: std.EnumSet(State),
@@ -29,6 +31,7 @@ pub const StateSet = struct {
                 .freed => "Freed",
                 .moved => "Moved",
                 .changed => "Changed",
+                .null => "Null",
             });
         }
         try w.writeAll("}");

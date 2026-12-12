@@ -518,8 +518,25 @@
           "type": "SEQ",
           "members": [
             {
-              "type": "SYMBOL",
-              "name": "effect"
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "SYMBOL",
+                      "name": "nullable_marker"
+                    },
+                    {
+                      "type": "BLANK"
+                    }
+                  ]
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "effect"
+                }
+              ]
             },
             {
               "type": "REPEAT",
@@ -531,8 +548,25 @@
                     "value": ","
                   },
                   {
-                    "type": "SYMBOL",
-                    "name": "effect"
+                    "type": "SEQ",
+                    "members": [
+                      {
+                        "type": "CHOICE",
+                        "members": [
+                          {
+                            "type": "SYMBOL",
+                            "name": "nullable_marker"
+                          },
+                          {
+                            "type": "BLANK"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "SYMBOL",
+                        "name": "effect"
+                      }
+                    ]
                   }
                 ]
               }
@@ -974,6 +1008,35 @@
             "value": ")"
           },
           {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SEQ",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "|"
+                  },
+                  {
+                    "type": "FIELD",
+                    "name": "capture",
+                    "content": {
+                      "type": "SYMBOL",
+                      "name": "capture"
+                    }
+                  },
+                  {
+                    "type": "STRING",
+                    "value": "|"
+                  }
+                ]
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          },
+          {
             "type": "FIELD",
             "name": "consequence",
             "content": {
@@ -1384,6 +1447,10 @@
         {
           "type": "SYMBOL",
           "name": "catch_expression"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "orelse_expression"
         },
         {
           "type": "SYMBOL",
@@ -1915,6 +1982,35 @@
                   "name": "_expression"
                 }
               ]
+            }
+          }
+        ]
+      }
+    },
+    "orelse_expression": {
+      "type": "PREC_LEFT",
+      "value": 0,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "FIELD",
+            "name": "value",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_expression"
+            }
+          },
+          {
+            "type": "STRING",
+            "value": "orelse"
+          },
+          {
+            "type": "FIELD",
+            "name": "handler",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_expression"
             }
           }
         ]

@@ -1,0 +1,13 @@
+// error: `maybe` may still be Live at exit, so it leaks
+extern fn find() -> ?own<Bar>;
+
+fn f() -> void {
+    ?own<Bar> maybe = find();
+    if (maybe) |p| {
+        i64 n = p.x;
+    }
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

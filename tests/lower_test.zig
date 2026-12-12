@@ -475,3 +475,51 @@ test "a field is passed and returned as itself, also when read through a referen
         .{ .ret_value = "r.len" },
     });
 }
+
+test "`?` can go inside brackets" {
+    try expect_lowered("extern fn close(b: [?own<Bar>, frees]) -> void;", .{
+        .name = "close",
+        .params = &.{.{ .name = "b", .effects = &.{
+            .{ .name = "nullable" },
+            .{ .name = "own", .args = &.{"Bar"} },
+            .{ .name = "frees" },
+        } }},
+        .returns = &.{.{ .name = "void" }},
+        .body = null,
+    });
+}
+
+test "an if with a capture unwraps on one path, and is null on the other" {
+    try expect_body(
+        \\fn f(maybe: [?own<Bar>, frees]) -> void {
+        \\    if (maybe) |p| {
+        \\        free(p);
+        \\    }
+        \\}
+    , &.{
+        .{ .if_else = .{
+            .then_body = &.{
+                .{ .unwrap = .{ .name = "p", .source = "maybe", .kind = .value } },
+                .{ .call = .{ .func = "free", .args = &.{.{ .value = "p" }} } },
+            },
+            .else_body = &.{.{ .none = "maybe" }},
+        } },
+    });
+}
+
+test "orelse gives what may be null, or else the replacement" {
+    try expect_body(
+        \\fn f() -> !void {
+        \\    own<Bar> b = find() orelse try make();
+        \\}
+    , &.{
+        .{ .let_call = .{ .name = "find()", .call = .{ .func = "find" } } },
+        .{ .if_else = .{
+            .then_body = &.{.{ .unwrap = .{ .name = "b", .source = "find()", .kind = .value } }},
+            .else_body = &.{
+                .{ .none = "find()" },
+                .{ .let_call = .{ .name = "b", .call = .{ .func = "make", .on_error = .propagate } } },
+            },
+        } },
+    });
+}

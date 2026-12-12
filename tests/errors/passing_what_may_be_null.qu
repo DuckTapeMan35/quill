@@ -1,0 +1,12 @@
+// error: `free` takes `x`, which can't be null, but it's given `?own<Bar>`
+extern fn find() -> ?own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f() -> void {
+    ?own<Bar> maybe = find();
+    free(maybe);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

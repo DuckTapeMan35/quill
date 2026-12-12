@@ -109,6 +109,7 @@ const Kind = enum {
     call_expression,
     try_expression,
     catch_expression,
+    orelse_expression,
     range,
     effect,
     nullable_marker,
@@ -318,6 +319,7 @@ const Lowerer = struct {
                 try out.append(l.arena, if (whole) .{ .reassign = x } else .{ .write = x });
             },
             .if_statement => {
+                if (node.childByFieldName("capture")) |capture| return l.if_unwrap(out, node, capture);
                 try l.uses.append(l.arena, .{ .condition = try l.expr(node.childByFieldName("condition").?) });
                 try l.reads(out, node.childByFieldName("condition").?);
                 var else_body: std.ArrayList(Stmt) = .empty;
@@ -351,6 +353,68 @@ const Lowerer = struct {
             .block => try out.appendSlice(l.arena, try l.block(node)),
             else => {},
         }
+    }
+
+    fn if_unwrap(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, capture: ts.Node) Allocator.Error!void {
+        const condition = node.childByFieldName("condition").?;
+        try l.uses.append(l.arena, .{ .unwrap = try l.expr(condition) });
+        const source = try l.unwrapped(out, condition) orelse return;
+        const name = l.text(capture.childByFieldName("name").?);
+        const role = kind_of_capture(capture);
+        try l.captures.append(l.arena, .{
+            .name = name,
+            .kind = role,
+            .of = try l.expr(condition),
+            .unwraps = true,
+        });
+        if (l.var_of(condition)) |v| try l.vars.put(l.arena, name, .{ .type = v.type, .is_ref = v.is_ref or role != .value });
+        var then_body: std.ArrayList(Stmt) = .empty;
+        try then_body.append(l.arena, .{ .unwrap = .{
+            .name = name,
+            .source = source,
+            .kind = role,
+        } });
+        const outer = l.in_scope.count();
+        try l.introduce(capture.childByFieldName("name").?);
+        try then_body.appendSlice(l.arena, try l.block(node.childByFieldName("consequence").?));
+        l.in_scope.shrinkRetainingCapacity(outer);
+        var else_body: std.ArrayList(Stmt) = .empty;
+        try else_body.append(l.arena, .{ .none = source });
+        if (node.childByFieldName("alternative")) |alternative| try l.statement(&else_body, alternative);
+        try out.append(l.arena, .{ .if_else = .{ .then_body = then_body.items, .else_body = else_body.items } });
+    }
+
+    fn unwrapped(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!?[]const u8 {
+        if (try l.path_of(node)) |x| {
+            try l.index_reads(out, node);
+            return x;
+        }
+        if (!is_call_form(node)) {
+            try l.report(node, "only names, fields and calls can be unwrapped for now");
+            return null;
+        }
+        if (!try l.temporary(out, node)) return null;
+        return l.text(node);
+    }
+
+    fn fallback(l: *Lowerer, out: *std.ArrayList(Stmt), x: []const u8, node: ts.Node, replace: ?Stmt) Allocator.Error!void {
+        const source = try l.unwrapped(out, node.childByFieldName("value").?) orelse return;
+        if (replace) |r| try out.append(l.arena, r);
+        var else_body: std.ArrayList(Stmt) = .empty;
+        try else_body.append(l.arena, .{ .none = source });
+        const other = node.childByFieldName("handler").?;
+        if (!try l.given(&else_body, x, other, null)) try l.reads(&else_body, other);
+        try out.append(l.arena, .{ .if_else = .{
+            .then_body = try l.arena.dupe(
+                Stmt,
+                &.{.{ .unwrap = .{
+                    .name = x,
+                    .source = source,
+                    .kind = .value,
+                } }},
+            ),
+            .else_body = else_body.items,
+        } });
     }
 
     fn for_statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
@@ -388,9 +452,7 @@ const Lowerer = struct {
         for (iterables.items, captures.items) |iterable, capture| {
             try l.introduce(capture.childByFieldName("name").?);
             const name = l.text(capture.childByFieldName("name").?);
-            const capture_kind: Arg.Kind = if (capture.childByFieldName("borrow") == null)
-                .value
-            else if (kind(capture.namedChild(0).?) == .mutable) .ref_mut else .ref;
+            const capture_kind = kind_of_capture(capture);
             if (kind(iterable) == .range) {
                 try l.captures.append(l.arena, .{ .name = name });
                 continue;
@@ -458,6 +520,15 @@ const Lowerer = struct {
                 .target = target,
                 .exclusive = kind(value.namedChild(0).?) == .mutable,
             } });
+            return true;
+        }
+        if (kind(value) == .null) {
+            if (replace) |r| try out.append(l.arena, r);
+            try out.append(l.arena, .{ .none = x });
+            return true;
+        }
+        if (kind(value) == .orelse_expression) {
+            try l.fallback(out, x, value, replace);
             return true;
         }
         if (kind(value) == .struct_literal) {
@@ -539,6 +610,10 @@ const Lowerer = struct {
             // `return .{ .data = p };` builds the value under its own text, then gives it away
             .struct_literal => {
                 try l.literal_fields(out, l.text(value), value);
+                return out.append(l.arena, .{ .ret_value = l.text(value) });
+            },
+            .orelse_expression => {
+                try l.fallback(out, l.text(value), value, null);
                 return out.append(l.arena, .{ .ret_value = l.text(value) });
             },
             // `return Bar.init();` returns the call's result by its temporary's name
@@ -778,7 +853,7 @@ const Lowerer = struct {
                 return .{ .value = x };
             },
             // A literal argument is built under its own text, like any other temporary
-            .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal, .array_literal => {
+            .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal, .array_literal, .orelse_expression => {
                 _ = try l.given(out, l.text(node), node, null);
                 return .{ .value = l.text(node) };
             },
@@ -828,6 +903,7 @@ const Lowerer = struct {
                 }
             },
             .call_expression, .try_expression, .catch_expression => _ = try l.temporary(out, node),
+            .orelse_expression => try l.fallback(out, l.text(node), node, null),
             else => try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` isn't lowered yet", .{node.kind()})),
         }
     }
@@ -870,13 +946,27 @@ const Lowerer = struct {
                     if (kind(a) != .comment) try args.append(l.arena, try l.expr(a));
                 }
                 const callee = node.childByFieldName("function").?;
+                var receiver: ?*const Expr = null;
+                if (kind(callee) == .field_expression and !l.types.contains(l.text(callee.childByFieldName("value").?))) {
+                    const object = try l.arena.create(Expr);
+                    object.* = try l.expr(callee.childByFieldName("value").?);
+                    receiver = object;
+                }
                 return .{ .call = .{
                     .func = try l.callee_name(callee),
                     .args = args.items,
-                    .on_value = kind(callee) == .field_expression and !l.types.contains(l.text(callee.childByFieldName("value").?)),
+                    .receiver = receiver,
                 } };
             },
             .try_expression, .catch_expression => return l.expr(node.childByFieldName("value").?),
+            .orelse_expression => {
+                const either = try l.arena.create(Expr.Fallback);
+                either.* = .{
+                    .value = try l.expr(node.childByFieldName("value").?),
+                    .other = try l.expr(node.childByFieldName("handler").?),
+                };
+                return .{ .fallback = either };
+            },
             .binary_expression => {
                 const binary = try l.arena.create(Expr.Binary);
                 binary.* = .{
@@ -973,7 +1063,7 @@ const Lowerer = struct {
         if (kind(node) == .effect) return out.append(l.arena, try l.effect(node));
         var i: u32 = 0;
         while (node.namedChild(i)) |e| : (i += 1) {
-            try out.append(l.arena, try l.effect(e));
+            try out.append(l.arena, if (kind(e) == .nullable_marker) .{ .name = "nullable" } else try l.effect(e));
         }
     }
 
@@ -1003,6 +1093,11 @@ const Lowerer = struct {
         return .{ .name = l.text(node.childByFieldName("name").?), .args = args.items };
     }
 };
+
+fn kind_of_capture(capture: ts.Node) Arg.Kind {
+    if (capture.childByFieldName("borrow") == null) return .value;
+    return if (kind(capture.namedChild(0).?) == .mutable) .ref_mut else .ref;
+}
 
 fn ref_kind_of(effects: []const Effect) Arg.Kind {
     for (effects) |e| {

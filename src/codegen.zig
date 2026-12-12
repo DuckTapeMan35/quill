@@ -499,6 +499,7 @@ const Gen = struct {
     }
 
     fn if_statement(g: *Gen, node: ts.Node) Allocator.Error!void {
+        if (node.childByFieldName("capture") != null) return g.unsupported(node, "unwrapping a value that may be null");
         const c = try g.expr(node.childByFieldName("condition").?, .boolean) orelse return;
         const then = try g.fresh("then");
         const otherwise = try g.fresh("else");

@@ -1,0 +1,10 @@
+// error: `?own<Bar>` may be null, so its methods can't be called until it's unwrapped
+fn f(maybe: [?own<Bar>, frees]) -> void {
+    maybe.deinit();
+}
+
+const Bar = struct {
+    x: i64 = 0,
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {}
+};

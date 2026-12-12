@@ -1,0 +1,8 @@
+// error: `?own<Bar>` may be null, so it has no fields until it's unwrapped
+fn f(maybe: [?own<Bar>, keeps]) -> i64 {
+    return maybe.x;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

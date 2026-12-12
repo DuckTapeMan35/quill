@@ -1,0 +1,60 @@
+// `if (maybe) |p|` gets what `maybe` holds where it isn't null, and `orelse` replaces it where it is
+extern fn find() -> ?own<Bar>;
+extern fn make() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn close(maybe: [?own<Bar>, frees]) -> void {
+    if (maybe) |p| {
+        free(p);
+    }
+}
+
+fn first() -> !void {
+    own<Bar> b = find() orelse try make();
+    free(b);
+}
+
+fn later(k: bool) -> !void {
+    ?own<Bar> maybe = null;
+    if (k) {
+        maybe = try make();
+    }
+    if (maybe) |p| {
+        free(p);
+    } else {
+        maybe = null;
+    }
+}
+
+fn hand_over(k: bool) -> !void {
+    ?own<Bar> maybe = null;
+    if (k) {
+        maybe = try make();
+    }
+    close(maybe);
+}
+
+fn peek(maybe: [?own<Bar>, keeps]) -> i64 {
+    if (maybe) |&p| {
+        return p.x;
+    }
+    return 0;
+}
+
+fn pass_on(maybe: [?own<Bar>, moves]) -> ?own<Bar> {
+    return maybe;
+}
+
+fn nothing() -> ?own<Bar> {
+    return null;
+}
+
+fn is_empty(maybe: [?own<Bar>, keeps]) -> bool {
+    return maybe == null;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {}
+};

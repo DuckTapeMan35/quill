@@ -1,0 +1,8 @@
+// error: `b` is declared as `own<Bar>`, but it's given `null`
+fn f() -> void {
+    own<Bar> b = null;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

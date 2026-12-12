@@ -353,3 +353,61 @@ fn f(x: &mut i64) -> void {
           left: (dereference_expression
             value: (identifier))
           right: (integer))))))
+
+================================================================================
+Unwrapping
+================================================================================
+
+fn f(maybe: [?own<Bar>, frees]) -> void {
+    if (maybe) |p| {
+        free(p);
+    }
+    own<Bar> b = find() orelse try make();
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        effects: (effect_list
+          (nullable_marker)
+          (effect
+            name: (identifier)
+            (effect_arguments
+              (effect
+                name: (identifier))))
+          (effect
+            name: (identifier)))))
+    return: (return_spec
+      value: (effect
+        name: (identifier)))
+    body: (block
+      (if_statement
+        condition: (identifier)
+        capture: (capture
+          name: (identifier))
+        consequence: (block
+          (expression_statement
+            (call_expression
+              function: (identifier)
+              arguments: (arguments
+                (identifier))))))
+      (declaration
+        effects: (effect
+          name: (identifier)
+          (effect_arguments
+            (effect
+              name: (identifier))))
+        name: (identifier)
+        value: (orelse_expression
+          value: (call_expression
+            function: (identifier)
+            arguments: (arguments))
+          handler: (try_expression
+            value: (call_expression
+              function: (identifier)
+              arguments: (arguments))))))))

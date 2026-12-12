@@ -1,0 +1,11 @@
+// error: `b` is declared as `own<Bar>`, but it's given `?own<Bar>`
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f(maybe: [?own<Bar>, frees]) -> void {
+    own<Bar> b = maybe;
+    free(b);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

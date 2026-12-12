@@ -59,6 +59,8 @@ pub const Stmt = union(enum) {
     reassign: []const u8,
     borrow: Borrow, // &Bar r = &x;   &mut Bar r = &mut x;
     capture: Capture, // |item|  |&item|  |&mut item|   at the start of each pass of an item loop
+    unwrap: Capture, // if (maybe) |p|   on the path where `maybe` isn't null
+    none: []const u8, // on the path where `maybe` is null, and after `maybe = null;`
     call: Call,
     let_call: LetCall, // Bar x = f(args);
     if_else: IfElse,
@@ -90,6 +92,7 @@ pub const Expr = union(enum) {
     array_literal: []const Expr, // .{ a, b }: how long an array depends on where it's used
     index: *const Index, // items[i]
     deref: *const Expr, // value.*
+    fallback: *const Fallback, // maybe orelse other
     other: []const Expr,
 
     pub const Literal = enum { integer, float, string, boolean, null };
@@ -99,16 +102,18 @@ pub const Expr = union(enum) {
     pub const Unary = struct { op: []const u8, value: Expr };
     pub const FieldValue = struct { name: []const u8, value: Expr };
     pub const Index = struct { value: Expr, index: Expr };
+    pub const Fallback = struct { value: Expr, other: Expr };
     pub const Called = struct {
         func: ?[]const u8, // null when it can't be named
         args: []const Expr,
-        on_value: bool = false, // `bar.deinit()`: `bar` goes to the first parameter, so `args` start at the second
+        receiver: ?*const Expr = null, // `bar.deinit()`: `bar` goes to the first parameter, so `args` start at the second
     };
 };
 
 pub const Use = union(enum) {
     statement: Expr,
     condition: Expr,
+    unwrap: Expr,
     assign: Assign,
     ret: Expr,
 
@@ -157,10 +162,11 @@ pub const FnDecl = struct {
     body: ?[]const Stmt = &.{},
     locals: []const Local = &.{},
     uses: []const Use = &.{},
-    captures: []const Captured = &.{},
+    captures: []const Captured = &.{}, // every capture: `i` of a range, an item, or what `if (maybe) |p|` holds
     builtin: ?Builtin = null,
 
-    pub const Captured = struct { name: []const u8, kind: Arg.Kind = .value, of: ?Expr = null }; // `of`: null for a range
+    // `of`: null for a range
+    pub const Captured = struct { name: []const u8, kind: Arg.Kind = .value, of: ?Expr = null, unwraps: bool = false };
 
     pub fn has_call_effect(f: FnDecl, name: []const u8) bool {
         for (f.effects) |e| {

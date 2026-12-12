@@ -14,24 +14,32 @@ const primitives = [_][]const u8{ "i64", "f64", "bool", "void" };
 const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from" };
 const call_effects = [_][]const u8{ "fails", "io", "irrevocable" };
 
-const ArrayParts = struct { length: []const u8, element: []const u8 };
-
+// `name` is "Bar", "*Bar", "i64", or "[4]Bar" and "[]Bar" for arrays and slices; `null` is the type of the
+// `null` literal
 const Type = struct {
     wrapper: Wrapper = .none,
     name: []const u8,
+    nullable: bool = false,
 
     const Wrapper = enum { none, own, ref, refmut };
 
+    // The type whose fields and methods it has: `own<*Bar>` and `&Bar` are both `Bar` underneath
     fn base(t: Type) []const u8 {
         return std.mem.trimStart(u8, t.name, "*");
     }
 
     fn eql(a: Type, b: Type) bool {
-        return a.wrapper == b.wrapper and std.mem.eql(u8, a.name, b.name);
+        return a.wrapper == b.wrapper and a.nullable == b.nullable and std.mem.eql(u8, a.name, b.name);
+    }
+
+    fn unwrapped(t: Type) Type {
+        var out = t;
+        out.nullable = false;
+        return out;
     }
 
     fn is(t: Type, name: []const u8) bool {
-        return t.wrapper == .none and std.mem.eql(u8, t.name, name);
+        return t.wrapper == .none and !t.nullable and std.mem.eql(u8, t.name, name);
     }
 
     fn is_null(t: Type) bool {
@@ -42,12 +50,19 @@ const Type = struct {
         return t.is("i64") or t.is("f64");
     }
 
+    // `&[3]Point` passes as `&[]Point`: a borrowed array is a slice of all of it. Only a value that may be
+    // null takes `null`, or another that may be null.
     fn accepts(want: Type, got: Type) bool {
-        if (got.eql(want)) return true;
-        return want.wrapper == got.wrapper and want.wrapper != .none and fits(want.name, got.name);
+        if (got.is_null()) return want.nullable;
+        if (got.nullable and !want.nullable) return false;
+        const w = want.unwrapped();
+        const g = got.unwrapped();
+        if (g.eql(w)) return true;
+        return w.wrapper == g.wrapper and w.wrapper != .none and fits(w.name, g.name);
     }
 
     pub fn format(t: Type, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (t.nullable) try w.writeAll("?");
         switch (t.wrapper) {
             .none => try w.writeAll(t.name),
             .own => try w.print("own<{s}>", .{t.name}),
@@ -58,7 +73,12 @@ const Type = struct {
 };
 
 pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
-    var s: System = .{ .arena = arena, .structs = structs, .fns = fns, .diagnostics = diagnostics };
+    var s: System = .{
+        .arena = arena,
+        .structs = structs,
+        .fns = fns,
+        .diagnostics = diagnostics,
+    };
     for (structs, 0..) |st, i| {
         s.where = try s.print("struct {s}", .{st.name});
         for (structs[0..i]) |earlier| {
@@ -87,16 +107,20 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
             const d = declared orelse continue;
             const g = given orelse continue;
             if (d.accepts(g)) continue;
-            // `?own<Item> maybe = null;`
-            if (g.is_null() and has(local.effects, "nullable")) continue;
             try s.report(
                 try s.print("`{s}` is declared as `{f}`, but it's given `{f}`", .{ local.name, d, g }),
-                try s.print("declare it as `{f} {s}`", .{ g, local.name }),
+                if (g.nullable)
+                    unwrap_help
+                else if (g.is_null())
+                    try s.print("declare it as `?{f} {s}`", .{ d, local.name })
+                else
+                    try s.print("declare it as `{f} {s}`", .{ g, local.name }),
             );
         }
         const returns = s.declared_type(f.returns);
         for (f.uses) |use| try s.check_use(use, returns);
         for (f.captures) |c| {
+            if (c.unwraps) continue;
             const t = try s.type_of(c.of orelse continue, null) orelse continue;
             if (s.items_of(t.base()) == null) {
                 try s.report(try s.print("`{f}` isn't an array or a slice, so it can't be looped over", .{t}), null);
@@ -104,6 +128,8 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         }
     }
 }
+
+const unwrap_help = "it may be null: unwrap it with `if (x) |v| { ... }` or `x orelse ...`";
 
 fn contains(names: []const []const u8, name: []const u8) bool {
     for (names) |n| {
@@ -123,6 +149,7 @@ fn find_field(st: StructDecl, name: []const u8) ?syntax.StructField {
     return null;
 }
 
+// `[3]Point` fits where `[]Point` is wanted
 fn fits(want: []const u8, got: []const u8) bool {
     if (std.mem.eql(u8, want, got)) return true;
     const w = array_parts(want) orelse return false;
@@ -130,10 +157,19 @@ fn fits(want: []const u8, got: []const u8) bool {
     return w.length.len == 0 and std.mem.eql(u8, w.element, g.element);
 }
 
+const ArrayParts = struct { length: []const u8, element: []const u8 };
+
+// "[4]Point" is 4 of "Point"; "[]Point" is a slice of them
 fn array_parts(name: []const u8) ?ArrayParts {
     if (!std.mem.startsWith(u8, name, "[")) return null;
     const end = std.mem.indexOfScalar(u8, name, ']') orelse return null;
     return .{ .length = name[1..end], .element = name[end + 1 ..] };
+}
+
+fn with_null(t: Type, effects: []const Effect) Type {
+    var out = t;
+    out.nullable = has(effects, "nullable");
+    return out;
 }
 
 fn has(effects: []const Effect, name: []const u8) bool {
@@ -156,11 +192,7 @@ const System = struct {
     }
 
     fn report(s: *System, message: []const u8, help: ?[]const u8) Allocator.Error!void {
-        try s.diagnostics.append(s.arena, .{
-            .where = s.where,
-            .message = message,
-            .help = help,
-        });
+        try s.diagnostics.append(s.arena, .{ .where = s.where, .message = message, .help = help });
     }
 
     fn find_struct(s: *System, name: []const u8) ?StructDecl {
@@ -205,7 +237,7 @@ const System = struct {
 
     fn declared_type(s: *System, effects: []const Effect) ?Type {
         for (effects) |e| {
-            if (s.type_from(e)) |t| return t;
+            if (s.type_from(e)) |t| return with_null(t, effects);
         }
         return null;
     }
@@ -232,6 +264,7 @@ const System = struct {
             );
         };
         if (found) |t| try s.check_array(what, t);
+        if (found) |t| return with_null(t, effects);
         // An unknown type already explains why there is none
         if (found == null and effects.len > 0 and s.diagnostics.items.len == reported) {
             try s.report(try s.print("{s} has no type", .{what}), "give it one, e.g. `[own<Bar>, keeps]`");
@@ -250,7 +283,10 @@ const System = struct {
         }
         if (parts.length.len == 0 and t.wrapper == .own) {
             try s.report(
-                try s.print("{s} is an owned slice, which needs allocators that make arrays, and those aren't built yet", .{what}),
+                try s.print(
+                    "{s} is an owned slice, which needs allocators that make arrays, and those aren't built yet",
+                    .{what},
+                ),
                 null,
             );
         }
@@ -285,24 +321,43 @@ const System = struct {
             .statement => |e| _ = try s.type_of(e, null),
             .condition => |e| {
                 const t = try s.type_of(e, null) orelse return;
-                if (!t.is("bool")) try s.report(try s.print("a condition must be a `bool`, but this one is `{f}`", .{t}), null);
+                if (!t.is("bool")) try s.report(
+                    try s.print("a condition must be a `bool`, but this one is `{f}`", .{t}),
+                    if (t.nullable) "to use what it holds, unwrap it with `if (x) |v| { ... }`" else null,
+                );
+            },
+            .unwrap => |e| {
+                const t = try s.type_of(e, null) orelse return;
+                if (!t.nullable) try s.report(
+                    try s.print("`if (x) |v|` unwraps a value that may be null, but this one is `{f}`", .{t}),
+                    "only a value declared with `?` can be null",
+                );
             },
             .assign => |a| {
                 const target = try s.type_of(a.target, null);
                 const given = try s.type_of(a.value, target) orelse return;
                 const t = target orelse return;
-                if (!t.accepts(given) and !given.is_null()) {
-                    try s.report(try s.print("a `{f}` can't be assigned a `{f}`", .{ t, given }), null);
+                if (!t.accepts(given)) {
+                    try s.report(try s.print("a `{f}` can't be assigned a `{f}`", .{ t, given }), if (given.nullable) unwrap_help else null);
                 }
             },
             .ret => |e| {
                 const given = try s.type_of(e, returns) orelse return;
                 const want = returns orelse return;
-                if (!want.accepts(given) and !given.is_null()) {
-                    try s.report(try s.print("this returns `{f}`, but the function returns `{f}`", .{ given, want }), null);
+                if (!want.accepts(given)) {
+                    try s.report(
+                        try s.print("this returns `{f}`, but the function returns `{f}`", .{ given, want }),
+                        if (given.nullable) unwrap_help else null,
+                    );
                 }
             },
         }
+    }
+
+    fn present(s: *System, t: Type, what: []const u8) Allocator.Error!?Type {
+        if (!t.nullable) return t;
+        try s.report(try s.print("`{f}` may be null, so {s} until it's unwrapped", .{ t, what }), unwrap_help);
+        return null;
     }
 
     fn type_of(s: *System, e: Expr, want: ?Type) Allocator.Error!?Type {
@@ -316,7 +371,7 @@ const System = struct {
                 .string => null,
             },
             .field => |f| {
-                const t = try s.type_of(f.value, null) orelse return null;
+                const t = try s.present(try s.type_of(f.value, null) orelse return null, "it has no fields") orelse return null;
                 if (array_parts(t.base()) != null and std.mem.eql(u8, f.name, "len")) return .{ .name = "i64" };
                 const st = s.find_struct(t.base()) orelse {
                     try s.report(try s.print("`{s}` has no fields, so it has no `{s}`", .{ t.base(), f.name }), null);
@@ -328,7 +383,7 @@ const System = struct {
             },
             // Borrowing an owned pointer borrows what it points to
             .borrow => |b| {
-                const t = try s.type_of(b.value, null) orelse return null;
+                const t = try s.present(try s.type_of(b.value, null) orelse return null, "it can't be borrowed") orelse return null;
                 return .{ .wrapper = if (b.exclusive) .refmut else .ref, .name = t.base() };
             },
             .call => |c| return s.type_of_call(c),
@@ -346,7 +401,7 @@ const System = struct {
             .struct_literal => |fields| return s.type_of_struct_literal(fields, want),
             .array_literal => |items| return s.type_of_array_literal(items, want),
             .deref => |pointer| {
-                const t = try s.type_of(pointer.*, null) orelse return null;
+                const t = try s.present(try s.type_of(pointer.*, null) orelse return null, "it has no `.*`") orelse return null;
                 if (t.wrapper == .none and !std.mem.startsWith(u8, t.name, "*")) {
                     try s.report(try s.print("`{f}` isn't a reference or a pointer, so it has no `.*`", .{t}), null);
                     return null;
@@ -358,11 +413,33 @@ const System = struct {
                 if (try s.type_of(ix.index, null)) |i| if (!i.is("i64")) {
                     try s.report(try s.print("an index must be an `i64`, but this one is `{f}`", .{i}), null);
                 };
-                const of = t orelse return null;
+                const of = try s.present(t orelse return null, "it can't be indexed") orelse return null;
                 return s.items_of(of.base()) orelse {
                     try s.report(try s.print("`{f}` isn't an array or a slice, so it can't be indexed", .{of}), null);
                     return null;
                 };
+            },
+            .fallback => |f| {
+                const t = try s.type_of(f.value, null) orelse {
+                    _ = try s.type_of(f.other, null);
+                    return null;
+                };
+                if (!t.nullable) {
+                    try s.report(
+                        try s.print(
+                            "`orelse` gives a replacement for a value that may be null, but this one is `{f}`",
+                            .{t},
+                        ),
+                        null,
+                    );
+                }
+                const inner = t.unwrapped();
+                const other = try s.type_of(f.other, inner) orelse return inner;
+                if (inner.accepts(other)) return inner;
+                // `a orelse b` with `b` also maybe null may still be null
+                if (t.accepts(other)) return t;
+                try s.report(try s.print("`orelse` gives `{f}` or `{f}`, which aren't the same type", .{ inner, other }), null);
+                return null;
             },
             .other => |parts| {
                 for (parts) |p| _ = try s.type_of(p, null);
@@ -376,7 +453,10 @@ const System = struct {
             for (c.args) |a| _ = try s.type_of(a, null);
             return null;
         };
-        const offset: usize = if (c.on_value) 1 else 0;
+        if (c.receiver) |r| if (try s.type_of(r.*, null)) |t| {
+            _ = try s.present(t, "its methods can't be called");
+        };
+        const offset: usize = if (c.receiver != null) 1 else 0;
         for (c.args, 0..) |a, i| {
             const param = if (i + offset < f.params.len) f.params[i + offset] else {
                 _ = try s.type_of(a, null);
@@ -385,7 +465,14 @@ const System = struct {
             const want = s.declared_type(param.effects);
             const got = try s.type_of(a, want) orelse continue;
             const w = want orelse continue;
-            if (!got.is_null() and !fits(w.base(), got.base())) {
+            if (got.is_null() or got.nullable) {
+                if (!w.nullable) try s.report(
+                    try s.print("`{s}` takes `{s}`, which can't be null, but it's given `{f}`", .{ f.name, param.name, got }),
+                    if (got.nullable) unwrap_help else null,
+                );
+                if (got.is_null()) continue;
+            }
+            if (!fits(w.base(), got.base())) {
                 try s.report(
                     try s.print(
                         "`{s}` takes `{s}` as `{s}`, but it's given `{s}`",
@@ -414,6 +501,8 @@ const System = struct {
             return result;
         }
         if (is_equality) {
+            // `maybe == null`
+            if ((l.is_null() and r.nullable) or (r.is_null() and l.nullable)) return result;
             if (!l.eql(r)) try s.report(try s.print("`{s}` compares values of the same type, but got `{f}` and `{f}`", .{ b.op, l, r }), null);
             return result;
         }
@@ -450,7 +539,7 @@ const System = struct {
         }
         for (items) |item| {
             const got = try s.type_of(item, element) orelse continue;
-            if (!element.accepts(got) and !got.is_null()) {
+            if (!element.accepts(got)) {
                 try s.report(try s.print("the items of `{s}` are `{f}`, but one is `{f}`", .{ w.base(), element, got }), null);
             }
         }
@@ -482,7 +571,7 @@ const System = struct {
             const field_type = s.declared_type(field.effects);
             const got = try s.type_of(f.value, field_type) orelse continue;
             const ft = field_type orelse continue;
-            if (!got.eql(ft) and !got.is_null()) {
+            if (!got.eql(ft) and !(got.is_null() and ft.nullable)) {
                 try s.report(try s.print("`.{s}` of `{s}` is `{f}`, but it's given `{f}`", .{ f.name, st.name, ft, got }), null);
             }
         }
@@ -523,11 +612,11 @@ const System = struct {
     fn type_of_capture(s: *System, c: FnDecl.Captured) ?Type {
         const of = c.of orelse return .{ .name = "i64" };
         const t = (s.type_of(of, null) catch return null) orelse return null;
-        const item = s.items_of(t.base()) orelse return null;
+        const item = if (c.unwraps) t.unwrapped() else s.items_of(t.base()) orelse return null;
         return switch (c.kind) {
             .value => item,
-            .ref => .{ .wrapper = .ref, .name = item.name },
-            .ref_mut => .{ .wrapper = .refmut, .name = item.name },
+            .ref => .{ .wrapper = .ref, .name = item.base() },
+            .ref_mut => .{ .wrapper = .refmut, .name = item.base() },
         };
     }
 };

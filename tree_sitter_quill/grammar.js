@@ -109,7 +109,8 @@ module.exports = grammar({
       choice($.effect_list, repeat1($.effect)),
     ),
 
-    effect_list: ($) => seq('[', commaSep1($.effect), ']'),
+    // [?own<Bar>, frees] is [own<Bar>, nullable, frees]
+    effect_list: ($) => seq('[', commaSep1(seq(optional($.nullable_marker), $.effect)), ']'),
 
     effect: ($) => choice(
       seq(field('name', $.identifier), optional($.effect_arguments)),
@@ -157,11 +158,13 @@ module.exports = grammar({
 
     expression_statement: ($) => seq($._expression, ';'),
 
+    // if (ok) { ... }    if (maybe) |p| { ... }
     if_statement: ($) => prec.right(seq(
       'if',
       '(',
       field('condition', $._expression),
       ')',
+      optional(seq('|', field('capture', $.capture), '|')),
       field('consequence', $.block),
       optional(seq('else', field('alternative', choice($.block, $.if_statement)))),
     )),
@@ -214,6 +217,7 @@ module.exports = grammar({
       $.binary_expression,
       $.try_expression,
       $.catch_expression,
+      $.orelse_expression,
       $.struct_literal,
       $.array_literal,
       $.index_expression,
@@ -276,6 +280,13 @@ module.exports = grammar({
       field('value', $._expression),
       'catch',
       field('handler', choice($.block, $._expression)),
+    )),
+
+    // maybe orelse fallback
+    orelse_expression: ($) => prec.left(seq(
+      field('value', $._expression),
+      'orelse',
+      field('handler', $._expression),
     )),
 
     // return error.TooBig;

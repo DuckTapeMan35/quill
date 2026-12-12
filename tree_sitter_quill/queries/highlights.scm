@@ -39,6 +39,7 @@
 ["while" "for" "break" "continue"] @keyword.repeat
 "return" @keyword.return
 ["try" "catch" "error"] @keyword.exception
+"orelse" @keyword.operator
 
 (integer) @number
 (float) @number.float
