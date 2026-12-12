@@ -99,9 +99,41 @@ export fn quill_create(allocator: *const Allocator, size: usize, alignment: usiz
 
 export fn quill_destroy(allocator: *const Allocator, memory: [*]u8, size: usize, alignment: usize) void {
     const block = block_of(allocator, memory, size, alignment);
+    if (marks.items.len == 0) return release(block);
+    if (created_since(block.memory, marks.items[marks.items.len - 1], entries.items.len)) |made| return cancel(made, block);
     // An undo might still need it
-    if (marks.items.len > 0) log(.{ .destroyed = block }) else release(block);
+    log(.{ .destroyed = block });
 }
+
+fn created_since(memory: [*]u8, start: usize, end: usize) ?usize {
+    var i = end;
+    while (i > start) {
+        i -= 1;
+        if (entries.items[i] == .created and entries.items[i].created.memory == memory) return i;
+    }
+    return null;
+}
+
+// `block` was made and freed within one open call, so no undo can need it. It goes now, and so do its
+// entries and any write saved inside it.
+fn cancel(made: usize, block: Block) void {
+    compact(made, Cancel{ .made = made, .start = @intFromPtr(block.memory), .end = @intFromPtr(block.memory) + block.size });
+    release(block);
+}
+
+const Cancel = struct {
+    made: usize,
+    start: usize,
+    end: usize,
+
+    fn drops(c: Cancel, i: usize, e: Entry) bool {
+        return switch (e) {
+            .created => i == c.made,
+            .destroyed => |b| @intFromPtr(b.memory) == c.start,
+            .write => |w| @intFromPtr(w.addr) >= c.start and @intFromPtr(w.addr) < c.end,
+        };
+    }
+};
 
 fn release(block: Block) void {
     if (checks) {
@@ -127,31 +159,58 @@ fn close_call() void {
 
 // The entries from `child` on now belong to the call whose entries start at `parent`. Where that call
 // saved the same bytes, its older copy is the one an undo needs, so the newer one goes, and so does any
-// write that was forgotten. The bytes left are moved down to stay in order.
+// write that was forgotten. A block that call made and this one freed can go now too.
 fn hand_over(child: usize, parent: usize) void {
-    var kept = child;
+    compact(child, HandOver{ .parent = parent, .child = child });
+    var i = child;
+    while (i < entries.items.len) {
+        const e = entries.items[i];
+        if (e == .destroyed) if (created_since(e.destroyed.memory, parent, i)) |made| {
+            cancel(made, e.destroyed);
+            i = made;
+            continue;
+        };
+        i += 1;
+    }
+}
+
+const HandOver = struct {
+    parent: usize,
+    child: usize,
+
+    fn drops(h: HandOver, _: usize, e: Entry) bool {
+        if (e != .write) return false;
+        const w = e.write;
+        return w.size == 0 or saved_at(w.before, w.addr, w.size, h.parent, h.child);
+    }
+};
+
+// Removes the entries from `start` on that `rule` drops, moves the rest and their saved bytes down,
+// and keeps `latest` pointing at the same saves. A `before` can be left pointing at an entry that
+// moved; that only loses a chance to skip a save, since every lookup checks the entry it finds.
+fn compact(start: usize, rule: anytype) void {
+    var kept = start;
     var bytes = saved.items.len;
-    for (entries.items[child..]) |e| {
+    for (entries.items[start..]) |e| {
         if (e == .write) {
             bytes = e.write.at;
             break;
         }
     }
-    for (child..entries.items.len) |i| {
+    for (start..entries.items.len) |i| {
         var e = entries.items[i];
+        const drop = rule.drops(i, e);
         if (e == .write) {
             const w = &e.write;
-            if (w.size == 0 or saved_at(w.before, w.addr, w.size, parent, child)) {
-                unlink(i, w.addr, w.before);
+            if (drop) {
+                relink(i, w.addr, w.before);
                 continue;
             }
             std.mem.copyForwards(u8, saved.items[bytes..][0..w.size], saved.items[w.at..][0..w.size]);
             w.at = bytes;
             bytes += w.size;
-            if (latest.getPtr(@intFromPtr(w.addr))) |p| if (p.* == i) {
-                p.* = kept;
-            };
-        }
+            relink(i, w.addr, kept);
+        } else if (drop) continue;
         entries.items[kept] = e;
         kept += 1;
     }
@@ -159,12 +218,12 @@ fn hand_over(child: usize, parent: usize) void {
     saved.shrinkRetainingCapacity(bytes);
 }
 
-// Entry `i` is going, so the latest save of `addr` is the one before it again
-fn unlink(i: usize, addr: [*]u8, before: ?usize) void {
+// The latest save of `addr` was entry `i`, which is now `to`, or gone
+fn relink(i: usize, addr: [*]u8, to: ?usize) void {
     const key = @intFromPtr(addr);
     const p = latest.getPtr(key) orelse return;
     if (p.* != i) return;
-    if (before) |b| p.* = b else _ = latest.remove(key);
+    if (to) |t| p.* = t else _ = latest.remove(key);
 }
 
 // A call that succeeded leaves its changes to the transaction around it
@@ -181,7 +240,7 @@ export fn quill_undo(mark: usize) void {
                     @memcpy(w.addr[0..w.size], saved.items[w.at..][0..w.size]);
                 }
                 saved.shrinkRetainingCapacity(w.at);
-                unlink(entries.items.len, w.addr, w.before);
+                relink(entries.items.len, w.addr, w.before);
             },
             .created => |block| release(block),
             // It was never freed, so dropping the entry is the whole undo
@@ -310,5 +369,69 @@ test "what a call hands over keeps its saved bytes" {
     try testing.expectEqual(1, a);
     try testing.expectEqual(10, b);
     try testing.expectEqual(100, c);
+    try expect_closed();
+}
+
+test "a block made and freed in one call is freed then and there" {
+    const blocks = live_blocks;
+    const mark = quill_begin();
+    for (0..1000) |_| {
+        const p: *i64 = @ptrCast(@alignCast(quill_create(&heap, @sizeOf(i64), @alignOf(i64)).?));
+        save(p);
+        p.* = 1;
+        quill_destroy(&heap, @ptrCast(p), @sizeOf(i64), @alignOf(i64));
+    }
+    try testing.expectEqual(0, entries.items.len);
+    try testing.expectEqual(0, saved.items.len);
+    try testing.expectEqual(blocks, live_blocks);
+    quill_undo(mark);
+    try expect_closed();
+}
+
+test "a block a caller made, freed by a call that succeeds, goes when that call ends" {
+    const blocks = live_blocks;
+    var x: i64 = 1;
+    const outer = quill_begin();
+    save(&x);
+    x = 2;
+    const p = quill_create(&heap, @sizeOf(i64), @alignOf(i64)).?;
+    _ = quill_begin();
+    quill_save(p, @sizeOf(i64));
+    quill_destroy(&heap, p, @sizeOf(i64), @alignOf(i64));
+    try testing.expectEqual(blocks + 1, live_blocks);
+    quill_end();
+    try testing.expectEqual(blocks, live_blocks);
+    try testing.expectEqual(1, entries.items.len);
+    quill_undo(outer);
+    try testing.expectEqual(1, x);
+    try expect_closed();
+}
+
+test "a block made before a call is only freed once that call can't be undone" {
+    const blocks = live_blocks;
+    const p = quill_create(&heap, @sizeOf(i64), @alignOf(i64)).?;
+    const mark = quill_begin();
+    quill_destroy(&heap, p, @sizeOf(i64), @alignOf(i64));
+    try testing.expectEqual(1, entries.items.len);
+    quill_undo(mark);
+    try testing.expectEqual(blocks + 1, live_blocks);
+    quill_destroy(&heap, p, @sizeOf(i64), @alignOf(i64));
+    try testing.expectEqual(blocks, live_blocks);
+    try expect_closed();
+}
+
+test "a save that moves down is still found where it went" {
+    var a: i64 = 1;
+    var b: i64 = 10;
+    const outer = quill_begin();
+    save(&a);
+    _ = quill_begin();
+    save(&a);
+    save(&b);
+    quill_end();
+    // `b` moved down into the place of the copy of `a` that went
+    save(&b);
+    try testing.expectEqual(2, entries.items.len);
+    quill_undo(outer);
     try expect_closed();
 }

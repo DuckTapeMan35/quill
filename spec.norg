@@ -410,7 +410,9 @@
 ** Derived rollback
    - *Allocations* made during the call are undone by destroying them.
    - *Destroys* are postponed: `allocator.destroy(x)` doesn't run until changes are final. Until then the
-     memory stays allocated, so there is nothing to undo.
+     memory stays allocated, so there is nothing to undo. A block made and freed within the same
+     transaction is the exception: no undo can need it, so it's freed at once, along with what was
+     saved inside it.
    - *Writes* to memory from outside the transaction, through `&mut`, a slice or an owned value passed
      in, are undone by putting the old value back, so the old value is kept until changes are final.
    - Sharing and borrows have no run-time effect, so there's nothing to undo.
@@ -530,9 +532,8 @@
    - The types `f64`, `?own<T>` (with unwrapping and `orelse`) and strings.
    - The backend writes a temporary object file beside the output for `zig cc` to link. It moves into a
      build directory once there are incremental builds, and goes away when quill links by itself.
-   - Allocations and destroys made during a long transaction are still logged once per pass. Dropping
-     them takes dropping the writes logged into the memory they free, which belongs with skipping
-     records the compiler can prove are never needed.
+   - Running out of memory for the undo log panics. Making it an error would take reserving the space
+     before the writes it protects, since a save that fails can't stop the write after it.
 
 * Traits and comptime (designed, not built)
   - A trait is an effect that takes a type effect as its argument and checks that one or more functions

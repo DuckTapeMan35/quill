@@ -1,0 +1,23 @@
+// exit: 3
+// Each pass makes a `Node` and frees it within `run`'s own call, so it's freed then and there rather
+// than held for an undo. `run` fails at the end, so `total` is put back. The debug build checks that
+// every allocation is freed exactly once.
+const Node = struct {
+    value: i64 = 0,
+};
+
+fn run(alloc: Allocator, total: &mut i64) -> !void {
+    for (0..100000) |i| {
+        own<*Node> n = try alloc.create(Node);
+        n.value = i;
+        total.* += n.value;
+        alloc.destroy(n);
+    }
+    return error.Done;
+}
+
+fn main(alloc: Allocator) -> i64 {
+    i64 total = 3;
+    run(alloc, &mut total) catch {};
+    return total;
+}
