@@ -1,0 +1,9 @@
+// error: `size` is already declared, and names can't be shadowed
+fn size() -> i64 {
+    return 3;
+}
+
+fn f() -> i64 {
+    i64 size = size();
+    return size;
+}

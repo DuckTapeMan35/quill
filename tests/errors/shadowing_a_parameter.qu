@@ -1,0 +1,12 @@
+// error: `points` is already declared, and names can't be shadowed
+fn sum(points: &[]Point) -> i64 {
+    i64 total = 0;
+    for (points) |points| {
+        total += points.x;
+    }
+    return total;
+}
+
+const Point = struct {
+    x: i64 = 0,
+};

@@ -63,7 +63,7 @@ fn overlaps(a: []const u8, b: []const u8) bool {
 fn root(x: []const u8) []const u8 {
     if (x.len == 0 or x[0] == '.') return x;
     for (x) |ch| {
-        if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "_.[]", ch) == null) return x;
+        if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "_.[]*", ch) == null) return x;
     }
     return x[0 .. std.mem.indexOfAny(u8, x, ".[") orelse x.len];
 }

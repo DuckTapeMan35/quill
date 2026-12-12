@@ -33,6 +33,7 @@ pub const Program = struct {
 // Names and effects are slices of `src`, so the tree can be destroyed afterwards
 pub fn lower(arena: Allocator, src: []const u8, root: ts.Node) Allocator.Error!Program {
     var l: Lowerer = .{ .arena = arena, .src = src };
+    try l.collect_globals(root);
     try l.collect_structs(root);
     var fns: std.ArrayList(FnDecl) = .empty;
     var structs: std.ArrayList(StructDecl) = .empty;
@@ -103,6 +104,7 @@ const Kind = enum {
     struct_literal,
     array_literal,
     index_expression,
+    dereference_expression,
     borrow_expression,
     call_expression,
     try_expression,
@@ -137,6 +139,8 @@ const Lowerer = struct {
     builtins: std.array_hash_map.String(FnDecl) = .empty,
     defaulted: std.array_hash_map.String(void) = .empty,
     fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
+    globals: std.array_hash_map.String(void) = .empty,
+    in_scope: std.array_hash_map.String(void) = .empty,
 
     fn text(l: *Lowerer, node: ts.Node) []const u8 {
         return l.src[node.startByte()..node.endByte()];
@@ -145,6 +149,25 @@ const Lowerer = struct {
     fn report(l: *Lowerer, node: ts.Node, message: []const u8) Allocator.Error!void {
         const p = node.startPoint();
         try l.diagnostics.append(l.arena, .{ .line = p.row + 1, .column = p.column + 1, .message = message });
+    }
+
+    fn collect_globals(l: *Lowerer, root: ts.Node) Allocator.Error!void {
+        var i: u32 = 0;
+        while (root.namedChild(i)) |item| : (i += 1) {
+            switch (kind(item)) {
+                .function_declaration, .extern_function, .struct_declaration => try l.globals.put(l.arena, l.text(item.childByFieldName("name").?), {}),
+                else => {},
+            }
+        }
+    }
+
+    // no shadowing
+    fn introduce(l: *Lowerer, node: ts.Node) Allocator.Error!void {
+        const name = l.text(node);
+        if (l.in_scope.contains(name) or l.globals.contains(name)) {
+            return l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` is already declared, and names can't be shadowed", .{name}));
+        }
+        try l.in_scope.put(l.arena, name, {});
     }
 
     // Before any body, so a method can be called above where its struct is declared
@@ -200,6 +223,12 @@ const Lowerer = struct {
         l.locals = .empty;
         l.uses = .empty;
         l.captures = .empty;
+        l.in_scope.clearRetainingCapacity();
+        const declared = node.childByFieldName("parameters").?;
+        var i: u32 = 0;
+        while (declared.namedChild(i)) |p| : (i += 1) {
+            if (p.childByFieldName("name")) |name| try l.introduce(name);
+        }
         for (f.params) |p| try l.declare(p.name, p.effects);
         f.body = try l.block(node.childByFieldName("body").?);
         f.locals = l.locals.items;
@@ -249,6 +278,8 @@ const Lowerer = struct {
     }
 
     fn block(l: *Lowerer, node: ts.Node) Allocator.Error![]const Stmt {
+        const outer = l.in_scope.count();
+        defer l.in_scope.shrinkRetainingCapacity(outer);
         var out: std.ArrayList(Stmt) = .empty;
         var i: u32 = 0;
         while (node.namedChild(i)) |s| : (i += 1) {
@@ -352,7 +383,10 @@ const Lowerer = struct {
         }
         var start: std.ArrayList(Stmt) = .empty;
         var takes: std.ArrayList([]const u8) = .empty;
+        const outer = l.in_scope.count();
+        defer l.in_scope.shrinkRetainingCapacity(outer);
         for (iterables.items, captures.items) |iterable, capture| {
+            try l.introduce(capture.childByFieldName("name").?);
             const name = l.text(capture.childByFieldName("name").?);
             const capture_kind: Arg.Kind = if (capture.childByFieldName("borrow") == null)
                 .value
@@ -390,6 +424,7 @@ const Lowerer = struct {
     }
 
     fn declaration(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        try l.introduce(node.childByFieldName("name").?);
         const name = l.text(node.childByFieldName("name").?);
         const effects = try l.field_effects(node, "effects");
         const value = node.childByFieldName("value").?;
@@ -471,13 +506,17 @@ const Lowerer = struct {
                 try std.fmt.allocPrint(l.arena, "{s}[]", .{base})
             else
                 null,
+            .dereference_expression => if (try l.path_of(node.childByFieldName("value").?)) |base|
+                try std.fmt.allocPrint(l.arena, "{s}.*", .{base})
+            else
+                null,
             else => null,
         };
     }
 
     fn index_reads(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         switch (kind(node)) {
-            .field_expression => try l.index_reads(out, node.childByFieldName("value").?),
+            .field_expression, .dereference_expression => try l.index_reads(out, node.childByFieldName("value").?),
             .index_expression => {
                 try l.index_reads(out, node.childByFieldName("value").?);
                 try l.reads(out, node.childByFieldName("index").?);
@@ -497,7 +536,7 @@ const Lowerer = struct {
             .error_value => return out.append(l.arena, .{ .ret_error = l.text(value.childByFieldName("name").?) }),
             .identifier, .self => return out.append(l.arena, .{ .ret_value = l.text(value) }),
             // `return buf.data;` gives the field away, unless it's only read through a reference
-            .field_expression, .index_expression => if (try l.path_of(value)) |x| if (!l.through_ref(x)) {
+            .field_expression, .index_expression, .dereference_expression => if (try l.path_of(value)) |x| if (!l.through_ref(x)) {
                 try l.index_reads(out, value);
                 return out.append(l.arena, .{ .ret_value = x });
             },
@@ -730,7 +769,7 @@ const Lowerer = struct {
         switch (kind(node)) {
             .identifier, .self => return .{ .value = l.text(node) },
             // `free(buf.data)` passes the field itself
-            .field_expression, .index_expression => if (try l.path_of(node)) |x| {
+            .field_expression, .index_expression, .dereference_expression => if (try l.path_of(node)) |x| {
                 try l.index_reads(out, node);
                 return .{ .value = x };
             },
@@ -770,7 +809,7 @@ const Lowerer = struct {
         switch (kind(node)) {
             .identifier, .self => try out.append(l.arena, .{ .read = l.text(node) }),
             .integer, .float, .string, .boolean, .null, .error_value, .comment => {},
-            .field_expression, .index_expression => if (try l.path_of(node)) |x| {
+            .field_expression, .index_expression, .dereference_expression => if (try l.path_of(node)) |x| {
                 try l.index_reads(out, node);
                 try out.append(l.arena, .{ .read = x });
             } else {
@@ -805,6 +844,11 @@ const Lowerer = struct {
                     .name = l.text(node.childByFieldName("field").?),
                 };
                 return .{ .field = field };
+            },
+            .dereference_expression => {
+                const value = try l.arena.create(Expr);
+                value.* = try l.expr(node.childByFieldName("value").?);
+                return .{ .deref = value };
             },
             .borrow_expression => {
                 const borrowed = try l.arena.create(Expr.Borrowed);
@@ -971,7 +1015,7 @@ fn root_of(path: []const u8) []const u8 {
 fn root_name(l: *Lowerer, node: ts.Node) ?[]const u8 {
     return switch (kind(node)) {
         .identifier, .self => l.text(node),
-        .field_expression, .index_expression => root_name(l, node.childByFieldName("value").?),
+        .field_expression, .index_expression, .dereference_expression => root_name(l, node.childByFieldName("value").?),
         else => null,
     };
 }

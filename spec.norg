@@ -2,8 +2,8 @@
   A compiled language with an explicit, compile-time effect system. Every function is a failure-atomic
   transaction: if it returns an error, the caller sees its state exactly as it was before the call.
 
-  Status: proof of concept. The checker reads `.qu` files through the tree-sitter grammar.
-  Code generation targets LLVM and comes later.
+  Status: proof of concept. The checker reads `.qu` files through the tree-sitter grammar, and
+  `quill build` compiles a growing subset of the language to native code through LLVM.
 
 * Core ideas
   - *Everything is an effect.* Types are effects too: `own<Foo>` says "this `Foo` must be consumed
@@ -21,9 +21,9 @@
   - *An effect nobody claims is an error.* This catches typos and is where user-defined systems will plug in.
   - *Failure atomicity.* A function that fails has no effect on its caller's state. Effects in signatures
     describe the success path only.
-  - The known types are `i64`, `f64`, `bool`, `void` and declared structs. Every value (parameter,
-    return value, field, declaration) has exactly one type, possibly wrapped: `own<Bar>`, `&Bar`,
-    `&mut Bar`.
+  - The known types are `i64`, `f64`, `bool`, `void`, `Allocator`, declared structs, and arrays and
+    slices of them. Every value (parameter, return value, field, declaration) has exactly one type,
+    possibly wrapped: `own<Bar>`, `&Bar`, `&mut Bar`.
   - A name that is neither a type nor an effect some system claims is an error.
 
   How the systems depend on each other (user systems can read built-in facts but never change them):
@@ -34,19 +34,19 @@
   syntax: Syntax tree
   types: Type system
   borrows: Borrows
-  heap: Heap states
-  tx: Transaction planner
+  ownership: Ownership states
+  tx: Transactions
   user: User systems {style.stroke-dash: 3}
 
   syntax -> types
   types -> borrows
-  types -> heap
-  borrows -> heap: "live loans block destroy"
-  heap -> tx
+  types -> ownership
+  borrows -> ownership: "live loans block destroy"
+  ownership -> tx
   borrows -> tx
   types -> user
   borrows -> user: read-only
-  heap -> user: read-only
+  ownership -> user: read-only
   @end
 
 * Signature syntax
@@ -70,6 +70,7 @@
   - Effects can imply others, wherever they're written: `irrevocable` implies `fails` and `io`. So
     `-> $void`, `-> irrevocable: void` and `-> [fails, io, irrevocable]: void` all mean the same.
   - `&T` and `&mut T`: shorthand for `ref<T>` and `refmut<T>`
+  - `~T`: shorthand for `own<T>`
   - A single call effect needs no brackets: `-> io: !void` is `-> [io, fails]: void`.
 
   `!` describes the call and `?` describes the returned value, so they combine like Zig's: `-> !?own<Item>`.
@@ -80,8 +81,12 @@
   - Source files use the `.qu` extension.
   - Local declarations are effects, then a name: `own<Bar> bar = try Bar.init();`,
     `[own<Bar>, fresh] b = ...;`, `&Bar r = &bar;`, `?own<Item> maybe = null;`.
+  - No shadowing, as in Zig: declaring a name that is already in scope, including a parameter or a
+    top-level function or struct, is an error. A name ends with its block, so separate blocks can each
+    declare it.
   - Structs follow Zig: `const Bar = struct { x: i64 = 0, y: f64, pub fn deinit(...) -> void { ... } };`
     with default field values and methods inside the struct. Values are built with `.{ .x = 1, .y = 2.5 }`.
+  - Struct effects go after `struct`: `const File = struct: own { fd: i64 };`.
   - Construction and cleanup are ordinary methods: `Bar.init()` and `bar.deinit()`.
   - `if` and `while` take a parenthesised condition. `try f(x);` and `f(x) catch { ... };` are expressions.
   - *One grammar.* The tree-sitter grammar in `tree_sitter_quill/` is the only definition of the syntax.
@@ -91,12 +96,13 @@
     `bar` goes to the method's first parameter, whatever it's called (`self` by convention), and is
     passed the way that parameter asks for: owned, `&` or `&mut`. The first parameter must be the
     struct's type. This is the one place where a borrow is not written at the call site.
+  - A method can be called on a field: `w.inner.deinit(alloc)` is `Buffer.deinit(w.inner, alloc)`.
+    (Not built yet: write the second form until then.)
   - Allocation goes through an `Allocator`, as in Zig. It's built in, and `main` is given one:
     `fn main(alloc: Allocator)`. `try alloc.create(Bar)` gives an `own<*Bar>` whose fields start at their
     defaults, so `create` needs every field of `Bar` to have one. `alloc.destroy(p)` frees it, and so does
     `alloc.destroy(buf.data)` for a field. Running out of memory is an error, so `create` takes `try` or
-    a `catch`.
-  - An `own<*T>` says nothing about where its memory is: that's up to the allocator that made it.
+    a `catch`. An `Allocator` can't be built with `.{ ... }`.
   - Until there are generics, each `create(Bar)` and each `destroy` of a `Bar` is lowered to a signature
     for `Bar`, which the checker reads like any extern's.
   - `return x;` with an owned `x` passes ownership to the caller: `x` must be Live, and it ends Moved
@@ -133,7 +139,8 @@
     - Replacing a holder (`b = ...;`) leaves the old value with the others. If none of them may still be
       Live, the old value leaks.
     - A value leaks only if no holder consumes it, and it's reported once however many hold it.
-  - Gap: replacing a holder in one branch separates it from the shared value on every path.
+    - Which holders share is tracked per path, so a holder replaced in one branch still shares on the
+      other. (Not built yet: today it is separated on every path.)
 
   @code quill
   own<Bar> c = try alloc();
@@ -166,9 +173,10 @@
   changed -> error: any use
   @end
 
-* Values, pointers and ownership (partly built)
+* Values, pointers and ownership
   - A value's type says where it lives: `Bar` is in place, in the variable itself, and `*Bar` is a
-    pointer to a `Bar` somewhere else, usually made by an allocator.
+    pointer to a `Bar` somewhere else, made by an allocator. An `own<*T>` says nothing about which
+    allocator: that's up to whatever made it.
   - `own` says the value must be consumed exactly once on every path: closed, destroyed, freed or given
     away. It applies wherever the value lives: `own<File> file` is a `File` in place that must be
     closed, `own<*Path> path` is a pointer whose `Path` must be destroyed.
@@ -178,46 +186,54 @@
     `Point b = a;` or passing `a` by value, both are usable, and changing one doesn't change the other.
     An `Allocator` is a small handle, so it is copied too.
   - A value with `own` or `&mut` inside is shared instead (see Ownership), since a copy would duplicate
-    its obligation. No struct opts in or out: its fields decide.
+    its obligation.
+  - A struct with an `own` field isn't `own` itself. The field carries the obligation, just as a return
+    type does: in `Buffer buf`, `buf.data` must be consumed, either on its own or by passing `buf` to a
+    `frees` or `moves` parameter. Plain fields like `buf.len` are separate copies and never involve
+    ownership.
+  - `struct: own` declares a struct that always needs cleanup, even when none of its fields shows why,
+    like a `File` around a plain `fd`. Every value of it is `~File`.
+  - A struct's own methods define what freeing it means: inside a method of `T`, `self: [~T, frees]` is
+    Freed when the method returns, once every owned field it holds has been consumed. Anywhere else, a
+    `~T` is freed only by calling such a method or an extern. (Not built yet: today only an extern can.)
+  - `own` propagates to the fields: an owned field inside an owned value is part of what the owner must
+    consume, and `own<own<T>>` is `own<T>`. (Not built yet: owned fields inside a `struct: own` are an
+    error today.)
+  - `?own<T>` locals can be declared, set to `null` and replaced, and leak like any owned value. Using one
+    takes unwrapping, as in Zig: `if (maybe) |p| { ... }` gives the Live value inside the block, and
+    `maybe orelse ...` gives a replacement when it's null. (Not built yet: unwrapping.)
   - Every pointer is either borrowed (`&T`, `&mut T`) or owned (`own<*T>`). There are no pointers that
     nobody owns.
   - Borrowing an owned pointer borrows what it points to: `&mut path` is a `&mut Path`.
   - A declaration's type, with its wrapper, must match the value it's given:
     `own<*Path> p = try alloc.create(Path);`, but not `Path p = try alloc.create(Path);`.
-  - Built: declarations, assignments, returns and arguments must have the expected type (an argument's
-    type is compared underneath its wrapper; owned or borrowed is the ownership checker's to report),
+  - Declarations, assignments, returns and arguments must have the expected type (an argument's type is
+    compared underneath its wrapper; owned or borrowed is the ownership checker's to report),
     conditions must be `bool`, fields must exist, and `*T` must be owned or borrowed.
   - Operators: `+ - * / %` and `< > <= >=` take two numbers of the same type, `== !=` two values of the
     same type, `&& || !` take `bool`, unary `-` a number.
   - A struct literal takes its struct from where it's used (a declaration, argument, assignment or
     return). Each field must exist and have the right type, and every field without a default must be
-    given. A literal is a plain value in place, never `own`.
+    given. A literal is a plain value in place, never `own`, and gives each field its value:
+    `.{ .data = p }` shares `p` with the new value's `data`.
   - A field read through a reference is the field's value, not a reference to it: returning it from a
     function that returns `&Item` takes `return &list.head;`.
-    - A struct with an `own` field isn't `own` itself. The field carries the obligation, just as a return
-    type does: in `Buffer buf`, `buf.data` must be consumed, either on its own or by passing `buf` to a
-    `frees` or `moves` parameter. Plain fields like `buf.len` are separate copies and never involve
-    ownership.
   - There are no implicit number conversions: `i64 n = 1.5;` and `f64 x = 1;` are errors.
-  - A struct literal gives each field its value: `.{ .data = p }` shares `p` with `buf.data`.
-  - Built: copies, sharing, owned fields, and `moves`.
-  - Not built yet: owned fields inside an `own` value (it is opaque, and storing an owned
-    value in one is an error), method calls on a field (`w.inner.deinit()`; write `Buffer.deinit(w.inner)`),
-    and `?own<T>` locals.
-@code quill
+
+  @code quill
   const Buffer = struct {
       data: own<*Bytes>,
       len: i64 = 0,
 
-      pub fn deinit(self: [Buffer, frees]) -> void {
-          destroy(self.data);
+      pub fn deinit(self: [Buffer, frees], alloc: Allocator) -> void {
+          alloc.destroy(self.data);
       }
   };
 
   fn wrap(b: [Buffer, moves]) -> Wrapper {
       return .{ .inner = b };
   }
-@end
+  @end
 
   @code quill
   own<File> file = try File.open(name);         // a File, in place; must be closed
@@ -225,6 +241,17 @@
   Point a = .{ .x = 1, .y = 2 };                // in place; nothing to clean up, so it's copied
   i64 n = a.x;                                  // copied
   @end
+
+* Arrays and slices
+  - `[N]T` is an array of `N` items in place. `[]T` is a slice: items somewhere else, with a length. A
+    slice is always borrowed, `&[]T` or `&mut []T`, so a plain `[]T` is an error.
+  - `.{ a, b, c }` is an array literal, typed by where it's used, like a struct literal.
+  - `items[i]` is one item and `items.len` the length. To the checker every item is the path `items[]`,
+    so what's true of one item is true of all of them.
+  - Indexing out of bounds panics, as in Zig. It isn't an effect.
+  - A borrowed array passes as a slice of all of it: `&[3]Point` fits where `&[]Point` is wanted.
+  - Items of a `struct: own` must be written owned: `[2]~File`, not `[2]File`.
+  - Not built yet: arrays of references, and owned slices, which need allocators that make arrays.
 
 * Errors and rollback
   - A function returns an error like Zig: `return error.TooBig;`. `error` is a keyword, so an error return is
@@ -258,19 +285,22 @@
   @end
 
 * Borrows
-** Built: borrows that last for one call
+** Borrows that last for one call
    - `&x` lends `x` for reading, `&mut x` for reading and writing. Borrows are written explicitly at the
      call site.
    - A borrowed value must be Live. Only its owner can destroy it.
    - Within one call, an owned value or a `&mut` borrow can't appear in any other argument. Any number
      of `&` borrows or copies of the same value are fine.
    - Field reads and writes are separate: `x.a` reads, `x.a = 1` writes. Writing through a `&` is an error.
+   - `x.*` is what a reference or an owned pointer points to, as in Zig: `x.* += 1;` writes a whole `i64`
+     through `x: &mut i64`, and `p.* = .{ .x = 1 };` a whole struct. It's a write through `x`, like
+     setting a field, and `.*` of anything else is an error.
    - A reference parameter passed on as it is (`show(r)`) keeps its kind, so a `&mut` passed where `&`
      is expected is an error, as with `&mut x`. Borrowing it again (`show(&r)`) works from either kind,
      but a `&mut` can't be taken from a `&`.
    - Passing `&mut x` where `&` is expected is an error, not a silent conversion.
 
-** Built: references that outlive the call
+** References that outlive the call
    - `&Bar r = &x;` and `&mut Bar r = &mut x;` create local references, which follow the same rules as
      reference parameters.
    - A returned reference must say what it borrows from: `-> &Item from<list>`, where `list` is a
@@ -293,10 +323,10 @@
    - Lifetimes are expressed as these relations, not as a separate kind of annotation.
    - A reference returned by name must have the declared kind and borrow from the parameter its
      `from<...>` names, directly or through local references.
-   - Gap: a computed reference like `return list.head;` isn't checked against `from<...>` yet.
-   - Gap: names are assumed unique within a function, so shadowing isn't handled.
+   - A reference read from a field, as in `return list.head;`, carries the loan of the reference it was
+     read through, and is checked against `from<...>` like a named one. (Not built yet.)
 
-** Built: reference fields
+** Reference fields
    - A struct field can be a reference: `const Cursor = struct { list: &mut List, at: i64 = 0 };`.
      Each value carries the loan: `Cursor c = .{ .list = &mut list };` borrows `list` as
      `&mut List r = &mut list;` would, until the last use of `c` or `c.list`.
@@ -307,55 +337,26 @@
      exclusively.
    - Borrowing a struct borrows what its fields borrow: through `&mut Cursor r = &mut c;`, `list`
      can change for as long as `r` is used.
-   - Gap: passing a struct that holds a `&mut` by value doesn't count as taking the `&mut`.
-@code quill
+   - Passing a struct that holds a `&mut` by value uses that `&mut` exclusively, as passing `&mut list`
+     would. (Not built yet.)
+
+   @code quill
    fn start(list: &mut List) -> Cursor from<list> {
        return .{ .list = list };
    }
-@end
+   @end
 
-* Code generation
-** Built: transactions
-   - `quill build prog.qu` checks the program and generates its LLVM IR. Through LLVM's C API, quill puts
-     the runtime into the same module, optimizes the two together, writes an object file, and links it
-     with `zig cc`, giving the executable `prog`.
-   - The runtime is written in Zig and compiled to bitcode when quill is built, once for debug builds and
-     once for release. Everything in the module except `main` is made internal, so LLVM inlines the
-     runtime into the program and drops whatever isn't used.
-   - Every fallible call is a transaction. The caller opens it in the runtime's undo log, and on failure
-     undoes it before the `catch` runs or `try` passes the error on.
-   - A write through a reference saves the old bytes first. A write to a function's own locals is never
-     saved: if the function fails, its locals are gone anyway.
-   - A call that succeeded inside a transaction that later fails is undone with it, because its saved
-     writes stay in the log until the outermost transaction closes.
-   - A function that lent its own locals out forgets them in the log when it returns, so no later undo
-     writes into a frame that no longer exists.
-   - Allocation is part of a transaction too. The runtime records each allocation with the allocator that
-     made it, and undo frees it there. A destroy is postponed, and undo just drops it; postponed destroys
-     happen once the outermost transaction succeeds.
-   - A `keeps` parameter is passed as a pointer to the caller's value, so what the callee puts in it, such
-     as a replaced field, is the caller's afterwards.
-   - Arrays are stored in place, and a slice is a pointer and a length. A borrowed array passed where a
-     slice is wanted is a slice of all of it.
-   - Indexing out of bounds panics, as in Zig. So does a `for` whose iterables have different lengths.
-   - `for` walks its arrays, slices and ranges together. `|x|` copies an item, or takes it if it's owned;
-     `|&x|` and `|&mut x|` point to it. Writes through a slice or a `&mut` item are logged like any write
-     to memory outside the function.
-   - Errors are numbered across the whole program, as in Zig's global error set, with 0 for success.
-     A fallible function returns its value with the error code beside it.
-   - `main` returns `void` or `i64`, and that is the exit code. A `main` that fails exits with 1.
-   - Debug builds are unoptimized, and the runtime is built in Zig's debug mode, so it gets Zig's safety
-     checks and checks itself: an undo never writes below its own frame, and when `main` returns
-     nothing is still open or logged. It also checks that every allocation is freed exactly once,
-     and fills freed memory with 0xaa so reading it shows.
-
-** Not built yet
-   - Every type except `i64`, `bool`, structs of those, and references to them. Item loops.
-   - Telling errors apart in a `catch`.
-   - The log keeps one entry per write, so a long fallible loop that writes through a reference keeps
-     growing it until the transaction closes.
-   - The backend writes a temporary object file beside the output for `zig cc` to link. It moves into a
-     build directory once there are incremental builds, and goes away when quill links by itself.
+* For loops
+  - Zig-style: `for (items, 0..) |&item, i| { ... }` walks every iterable together, one capture each.
+    An iterable is an array, a slice or a range; at least one must have a length (an array, a slice, or
+    a range with an end), and all that have one must agree, or the loop panics.
+  - The iterables are read once, before the first pass.
+  - `|item|` copies each item, or takes it if it's owned. `|&item|` lends it and `|&mut item|` lends it
+    mutably; lending leaves the items in place.
+  - Owned items are taken only by a by-value loop over the whole array with no `break`, and each pass
+    must consume its item. Giving away one item on its own, like `close(files[0])`, is an error, since
+    which items are left couldn't be known.
+  - A `for` is checked like a `while`: passes, `break`, `continue` and loans all work the same way.
 
 * Irrevocable effects
   - `io`: the function may change the outside world. Calling an `io` function makes the caller `io` too,
@@ -368,7 +369,7 @@
   - Reads that consume input (stdin, sockets) count as `io` (not built: no such functions exist yet).
   - The checks are a system of their own (`src/io.zig`), next to the ownership checker.
 
-* Rollback (designed, not built)
+* Rollback
   Every call to a function that can fail is a transaction: if it fails, memory is exactly as it was
   before the call. Changes to the outside world are the exception, covered by `irrevocable`.
   There are three ways a function's changes get undone:
@@ -384,23 +385,24 @@
   @end
 
 ** Derived rollback
-  - *Allocations* made during the call are undone by destroying them.
-  - *Destroys* are postponed: `allocator.destroy(x)` doesn't run until changes are final. Until then the
-    memory stays allocated, so there is nothing to undo.
-  - *Writes* to memory from outside the transaction, through `&mut` or to an owned value passed in, are
-    undone by putting the old value back, so the old value is kept until changes are final. Writes to
-    memory created during the transaction need nothing, since undoing the allocation removes it.
-  - Sharing and borrows have no run-time effect, so there's nothing to undo.
-  - A single operation that can't fail needs nothing if nothing can fail after it: if `x += 1` is the
-    last thing that happens, there is no later failure to undo it for.
+   - *Allocations* made during the call are undone by destroying them.
+   - *Destroys* are postponed: `allocator.destroy(x)` doesn't run until changes are final. Until then the
+     memory stays allocated, so there is nothing to undo.
+   - *Writes* to memory from outside the transaction, through `&mut`, a slice or an owned value passed
+     in, are undone by putting the old value back, so the old value is kept until changes are final.
+   - Sharing and borrows have no run-time effect, so there's nothing to undo.
+   - Not built yet: skipping records the compiler can prove are never needed. Writes to memory created
+     during the transaction need nothing, since undoing the allocation removes it, and a write after
+     the last point where anything can fail needs nothing either. Today every write through a
+     reference is recorded while a transaction is open.
 
 ** When changes become final
-  - A call that succeeds hands its changes to its caller's transaction. If the caller fails later,
-    they're undone too.
-  - Changes become final once no function on the call stack can still fail before it returns. Then
-    postponed destroys run and kept values are dropped.
-  - The compiler skips recording what can never need undoing, for example after a function's last
-    fallible point when its callers can't fail either.
+   - A call that succeeds hands its changes to its caller's transaction. If the caller fails later,
+     they're undone too.
+   - Changes become final once no function on the call stack can still fail before it returns. Then
+     postponed destroys run and kept values are dropped.
+   - Today that is when the outermost fallible call returns. Not built yet: finishing earlier, after the
+     last fallible point when the callers can't fail either.
 
   @code d2
   open: "transaction open\nundo steps recorded,\ndestroys postponed"
@@ -412,58 +414,94 @@
   failed -> open: "caller handles it\n(its own transaction stays open)"
   @end
 
-** Snapshots
-  - `snapshot` is a call effect: `-> [fails, snapshot]: void`. Calling such a function first copies the
-    caller's state, and if the call fails, including by an error passed up from anything it called,
-    the copy is restored instead of undoing each operation.
-  - It changes how the transaction is applied, not the contract: callers see an atomic function either
-    way, and the signature shows that a call costs a copy.
-  - The call can only change what it can reach, so in practice the copy covers what it can reach
-    through its arguments.
+** Snapshots (designed, not built)
+   - `snapshot` is a call effect: `-> [fails, snapshot]: void`. Calling such a function first copies the
+     caller's state, and if the call fails, including by an error passed up from anything it called,
+     the copy is restored instead of undoing each operation.
+   - It changes how the transaction is applied, not the contract: callers see an atomic function either
+     way, and the signature shows that a call costs a copy.
+   - The call can only change what it can reach, so in practice the copy covers what it can reach
+     through its arguments.
 
-  @code quill
-  extern fn sort(list: &mut List) -> [snapshot]: void;   // reversible: the caller's state is copied first
+   @code quill
+   extern fn sort(list: &mut List) -> [snapshot]: void;   // reversible: the caller's state is copied first
 
-  fn reorder(list: &mut List) -> !void {
-      sort(&mut list);
-      try validate(&list);   // if this fails, the call to `sort` is undone from the copy
-  }
-  @end
+   fn reorder(list: &mut List) -> !void {
+       sort(&mut list);
+       try validate(&list);   // if this fails, the call to `sort` is undone from the copy
+   }
+   @end
 
-** Rollback functions
-  - Where the compiler can't derive how to undo a function, the programmer can write a rollback
-    function for it. It is checked like any other Quill code.
-  - Only Quill functions can have one. An extern can't, since nothing could check that it really undoes
-    the extern.
-  - The syntax is not settled; it will likely look like trait syntax.
+** Rollback functions (designed, not built)
+   - Where the compiler can't derive how to undo a function, the programmer can write a rollback
+     function for it. It is checked like any other Quill code.
+   - Only Quill functions can have one. An extern can't, since nothing could check that it really undoes
+     the extern.
+   - The syntax is not settled; it will likely look like trait syntax.
 
-** Extern functions
-  - Quill can't check what an extern does, so it never trusts one to be atomic. An extern that fails may
-    leave changes behind, and one that succeeds can't be undone if something fails later.
-  - So an extern is either irrevocable or snapshotted. A function that can fail after an irrevocable
-    extern call must itself be `irrevocable` (`$`), exactly as after `io`. A fallible extern is declared
-    with `$` or with `snapshot`, never with `!` alone.
-  - The one case needing neither: an extern that only changes memory created during the transaction,
-    since undoing the allocation removes it.
-  - The extern's signature is still trusted to describe what it touches, since it's the only contract
-    there is.
+** Extern functions (designed, not built)
+   - Quill can't check what an extern does, so it never trusts one to be atomic. An extern that fails may
+     leave changes behind, and one that succeeds can't be undone if something fails later.
+   - So an extern is either irrevocable or snapshotted. A function that can fail after an irrevocable
+     extern call must itself be `irrevocable` (`$`), exactly as after `io`. A fallible extern is declared
+     with `$` or with `snapshot`, never with `!` alone.
+   - The one case needing neither: an extern that only changes memory created during the transaction,
+     since undoing the allocation removes it.
+   - The extern's signature is still trusted to describe what it touches, since it's the only contract
+     there is.
+   - Until this is built, the checker's tests use externs like `extern fn alloc() -> !own<Bar>;` as
+     stand-ins for anything that makes an owned value.
 
 ** Allocators
-  - Allocation is done Zig-style, through an allocator passed in: `allocator.create(Bar)`,
-    `allocator.destroy(bar)`.
-  - Rollback works at that level: an allocation made during a transaction is destroyed by its allocator,
-    and `destroy` is postponed until changes are final.
-  - An allocator's own bookkeeping runs outside transactions, so its changes are never undone a second
-    time.
-  - Until types and comptime exist, the tests use `extern fn alloc` and `extern fn free` as stand-ins.
+   - Allocation is done Zig-style, through an allocator passed in: `alloc.create(Bar)`,
+     `alloc.destroy(bar)`.
+   - Rollback works at that level: an allocation made during a transaction is destroyed by its allocator,
+     and `destroy` is postponed until changes are final.
+   - An allocator's own bookkeeping runs outside transactions, so its changes are never undone a second
+     time.
 
-* For loops
-  - Zig-style captures: `for (0..n) |i|`, `for (0..n, 0..) |i, j|`. Built for ranges.
-  - The bounds are read once before the first pass, and there is one capture per range. At least one
-    range needs an end.
-  - A `for` is checked like a `while`: passes, `break`, `continue` and loans all work the same way.
-  - Designed, not built: loops over items, `for (items) |item|`. They need collection types, and will
-    decide then how each item is lent (`&` or `&mut`).
+* Code generation
+** Built
+   - `quill build prog.qu` checks the program and generates its LLVM IR. Through LLVM's C API, quill puts
+     the runtime into the same module, optimizes the two together, writes an object file, and links it
+     with `zig cc`, giving the executable `prog`.
+   - The runtime is written in Zig and compiled to bitcode when quill is built, once for debug builds and
+     once for release. Everything in the module except `main` is made internal, so LLVM inlines the
+     runtime into the program and drops whatever isn't used.
+   - Every fallible call is a transaction. The caller opens it in the runtime's undo log, and on failure
+     undoes it before the `catch` runs or `try` passes the error on.
+   - A write through a reference saves the old bytes first. A write to a function's own locals is never
+     saved: if the function fails, its locals are gone anyway.
+   - A call that succeeded inside a transaction that later fails is undone with it, because its saved
+     writes stay in the log until the outermost transaction closes.
+   - A function that lent its own locals out forgets them in the log when it returns, so no later undo
+     writes into a frame that no longer exists.
+   - The runtime records each allocation with the allocator that made it, and undo frees it there. A
+     destroy is postponed, and undo just drops it; postponed destroys happen once the outermost
+     transaction succeeds.
+   - A `keeps` parameter is passed as a pointer to the caller's value, so what the callee puts in it, such
+     as a replaced field, is the caller's afterwards.
+   - Arrays are stored in place, and a slice is a pointer and a length. A borrowed array passed where a
+     slice is wanted is a slice of all of it.
+   - `for` walks its arrays, slices and ranges together. `|x|` copies an item, or takes it if it's owned;
+     `|&x|` and `|&mut x|` point to it. Writes through a slice or a `&mut` item are logged like any write
+     to memory outside the function.
+   - Errors are numbered across the whole program, as in Zig's global error set, with 0 for success.
+     A fallible function returns its value with the error code beside it.
+   - `main` takes an `Allocator` or nothing, and returns `void` or `i64`, which is the exit code. A
+     `main` that fails exits with 1.
+   - Debug builds are unoptimized, and the runtime is built in Zig's debug mode, so it gets Zig's safety
+     checks and checks itself: an undo never writes below its own frame, and when `main` returns
+     nothing is still open or logged. It also checks that every allocation is freed exactly once,
+     and fills freed memory with 0xaa so reading it shows.
+
+** Not built yet
+   - The types `f64`, `?own<T>` and strings.
+   - Telling errors apart in a `catch`.
+   - The log keeps one entry per write, so a long fallible loop that writes through a reference keeps
+     growing it until the transaction closes.
+   - The backend writes a temporary object file beside the output for `zig cc` to link. It moves into a
+     build directory once there are incremental builds, and goes away when quill links by itself.
 
 * Traits and comptime (designed, not built)
   - A trait is an effect that takes a type effect as its argument and checks that one or more functions
@@ -481,12 +519,13 @@
     is `effect`, and effects can take other effects as arguments.
   - A trait attached to a parameter applies to that parameter, like `frees` does: `T: [comptime, effect, Key]`
     means `Key<T>`.
+  - With comptime, `Allocator.create` becomes an ordinary function, and the per-type signatures go away.
 
   @code quill
-  extern fn alloc(T: [comptime, effect]) -> !own<T>;
+  fn create(self: Allocator, T: [comptime, effect]) -> !own<*T>;
   fn insert(T: [comptime, effect, Key], map: &mut Map, key: own<T>) -> !void { ... }
 
-  Bar bar = try alloc(Bar);   // own<Bar>
+  own<*Bar> bar = try alloc.create(Bar);
   @end
 
 * User-defined systems (designed, not built)
@@ -496,22 +535,18 @@
     system can reject correct code but can't make unsafe code compile.
   - Systems see a small, stable set of events (call, assign, create, destroy, scope end, merge), not
     compiler internals.
-  - The heap checker should eventually be written as one of these systems, to test that the interface is
-    expressive enough.
+  - The ownership checker should eventually be written as one of these systems, to test that the
+    interface is expressive enough.
 
 * Error messages
-  Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Locations
-  come once there is a parser.
+  Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering
+  and codegen errors give a line and column; the checker's name the function, and will give a line and
+  column too.
 
 * Open questions
   - ( ) Rollback functions: syntax (likely close to traits), what they receive (the same arguments, or
         values the function kept for them), and their limits. They must not fail and must not do `io`,
         or rollback itself could fail.
-  - ( ) Which types need cleanup, so that they can only be declared `own`: a type with a function that
-        takes it with `frees`, or something the struct declares, likely written like trait syntax.
   - ( ) Strings: a `Str` type, and how a literal like `"path.txt"` is borrowed as `&Str`.
   - ( ) `create(T)` is the only place a type is passed as an argument, handled specially until there
         are generics.
-  - ( ) A `struct: own` can only be freed by an extern: freeing its fields in a Quill `deinit` doesn't
-        discharge the struct's own obligation. Should a function that frees every owned field count?
-  - ( ) There's no way to write a whole primitive through a reference, like `x += 1` for `x: &mut i64`.

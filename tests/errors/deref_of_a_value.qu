@@ -1,0 +1,4 @@
+// error: `i64` isn't a reference or a pointer, so it has no `.*`
+fn f(n: i64) -> i64 {
+    return n.*;
+}

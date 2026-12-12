@@ -1,0 +1,28 @@
+// exit: 22
+// `x.*` reads and writes what a reference or an owned pointer points to; writes through it are undone
+const Point = struct {
+    x: i64 = 0,
+};
+
+fn bump(n: &mut i64, fail: bool) -> !void {
+    n.* += 1;
+    if (fail) {
+        return error.Nope;
+    }
+}
+
+fn reset(p: &mut Point) -> void {
+    p.* = .{ .x = 10 };
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    i64 n = 5;
+    try bump(&mut n, false);
+    bump(&mut n, true) catch {};
+    own<*Point> p = try alloc.create(Point);
+    reset(&mut p);
+    p.* = .{ .x = p.*.x + n };
+    i64 total = p.x + n;
+    alloc.destroy(p);
+    return total;
+}

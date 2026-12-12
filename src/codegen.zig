@@ -11,8 +11,6 @@ const Diagnostic = lower.Diagnostic;
 
 pub const Output = struct { ir: []const u8, diagnostics: []const Diagnostic };
 
-// Signatures and layouts come from the lowered program, bodies from the syntax tree: the lowered
-// statements only keep what ownership needs
 pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower.Program) Allocator.Error!Output {
     var g: Gen = .{ .arena = arena, .src = src, .program = program };
     try g.collect_struct_nodes(root);
@@ -81,6 +79,7 @@ const Kind = enum {
     comment,
     field_expression,
     index_expression,
+    dereference_expression,
     binary_expression,
     unary_expression,
     parenthesized_expression,
@@ -682,7 +681,7 @@ const Gen = struct {
     fn lend(g: *Gen, node: ts.Node) Allocator.Error!void {
         var root = node;
         while (true) switch (kind(root)) {
-            .field_expression, .index_expression => root = root.childByFieldName("value").?,
+            .field_expression, .index_expression, .dereference_expression => root = root.childByFieldName("value").?,
             .parenthesized_expression => root = root.namedChild(0).?,
             else => break,
         };
@@ -707,6 +706,14 @@ const Gen = struct {
                 };
                 try g.check_bounds(index.text, len);
                 return try g.item_at(base, index.text);
+            },
+            .dereference_expression => {
+                const p = try g.place(node.childByFieldName("value").?) orelse return null;
+                if (p.ty != .ref) {
+                    try g.unsupported(node, "`.*` of something that isn't a pointer");
+                    return null;
+                }
+                return try g.deref(p);
             },
             .parenthesized_expression => return g.place(node.namedChild(0).?),
             else => {
@@ -808,7 +815,7 @@ const Gen = struct {
                 return .{ .text = digits, .ty = .int };
             },
             .boolean => return .{ .text = g.text(node), .ty = .boolean },
-            .identifier, .self, .index_expression => return g.read(try g.place(node) orelse return null, want),
+            .identifier, .self, .index_expression, .dereference_expression => return g.read(try g.place(node) orelse return null, want),
             .field_expression => {
                 const base = try g.base_of(node) orelse return null;
                 if (eql(g.text(node.childByFieldName("field").?), "len")) {

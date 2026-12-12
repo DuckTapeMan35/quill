@@ -2,12 +2,12 @@
 extern fn open() -> !~File;
 extern fn close(f: [~File, frees]) -> void;
 
-// `copy` shares the items, which may have changed through `f` if the loop ran
+// `copy` shares the items, which may have changed through `item` if the loop ran
 fn f() -> !void {
     [2]~File files = .{ try open(), try open() };
     [2]~File copy = files;
-    for (files) |&mut f| {
-        f.fd = 1;
+    for (files) |&mut item| {
+        item.fd = 1;
     }
     for (copy) |file| {
         close(file);

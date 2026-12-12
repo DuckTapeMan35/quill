@@ -345,6 +345,14 @@ const System = struct {
             },
             .struct_literal => |fields| return s.type_of_struct_literal(fields, want),
             .array_literal => |items| return s.type_of_array_literal(items, want),
+            .deref => |pointer| {
+                const t = try s.type_of(pointer.*, null) orelse return null;
+                if (t.wrapper == .none and !std.mem.startsWith(u8, t.name, "*")) {
+                    try s.report(try s.print("`{f}` isn't a reference or a pointer, so it has no `.*`", .{t}), null);
+                    return null;
+                }
+                return .{ .name = t.base() };
+            },
             .index => |ix| {
                 const t = try s.type_of(ix.value, null);
                 if (try s.type_of(ix.index, null)) |i| if (!i.is("i64")) {

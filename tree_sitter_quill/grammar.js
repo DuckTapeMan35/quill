@@ -217,6 +217,7 @@ module.exports = grammar({
       $.struct_literal,
       $.array_literal,
       $.index_expression,
+      $.dereference_expression,
       $.parenthesized_expression,
     ),
 
@@ -225,6 +226,9 @@ module.exports = grammar({
       '.',
       field('field', $.identifier),
     )),
+
+    // x.*
+    dereference_expression: ($) => prec(PREC.call, seq(field('value', $._expression), '.', '*')),
 
     call_expression: ($) => prec(PREC.call, seq(
       field('function', $._expression),

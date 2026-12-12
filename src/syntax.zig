@@ -89,6 +89,7 @@ pub const Expr = union(enum) {
     struct_literal: []const FieldValue, // .{ .x = 1 }: which struct depends on where it's used
     array_literal: []const Expr, // .{ a, b }: how long an array depends on where it's used
     index: *const Index, // items[i]
+    deref: *const Expr, // value.*
     other: []const Expr,
 
     pub const Literal = enum { integer, float, string, boolean, null };

@@ -1,0 +1,4 @@
+// error: `n` is a `&` reference, so it can't be written through
+fn bump(n: &i64) -> void {
+    n.* += 1;
+}

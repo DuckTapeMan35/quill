@@ -1,0 +1,13 @@
+// error: can't write `p` while `r` borrows it
+const Point = struct {
+    x: i64 = 0,
+};
+
+fn f(alloc: Allocator) -> !i64 {
+    own<*Point> p = try alloc.create(Point);
+    &Point r = &p;
+    p.* = .{ .x = 1 };
+    i64 x = r.x;
+    alloc.destroy(p);
+    return x;
+}

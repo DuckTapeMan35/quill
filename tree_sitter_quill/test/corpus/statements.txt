@@ -321,3 +321,35 @@ fn f(points: &mut []Point) -> void {
                 (identifier)
                 (identifier))
               (identifier))))))))
+
+================================================================================
+Dereference
+================================================================================
+
+fn f(x: &mut i64) -> void {
+    x.* += x.* * 2;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        effects: (effect
+          (mutable)
+          target: (effect
+            name: (identifier)))))
+    return: (return_spec
+      value: (effect
+        name: (identifier)))
+    body: (block
+      (assignment
+        target: (dereference_expression
+          value: (identifier))
+        value: (binary_expression
+          left: (dereference_expression
+            value: (identifier))
+          right: (integer))))))
