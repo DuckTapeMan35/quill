@@ -390,7 +390,7 @@
   - A function that only does `io` after its last possible failure is still atomic, and needs only `io`.
   - Inside a loop, every pass but the first runs after the `io` of the pass before.
   - Reads that consume input (stdin, sockets) count as `io` (not built: no such functions exist yet).
-  - The checks are a system of their own (`src/io.zig`), next to the ownership checker.
+  - The checks are a system of their own, next to the ownership checker.
 
 * Rollback
   Every call to a function that can fail is a transaction: if it fails, memory is exactly as it was
@@ -529,9 +529,13 @@
    - `f64` is LLVM's `double`. Literals are written as their bits, since LLVM only takes a decimal that's
      exact. Comparisons follow Zig: `<`, `>`, `<=`, `>=` and `==` are false when either side is NaN,
      and `!=` is true.
+   - A pointer that may be null (`?own<*T>`, `?&T`) is a plain pointer, with null as the null pointer,
+     as in Zig. Any other `?T` is the `T` and whether it's there. A value given where a `?T` is wanted
+     is wrapped. `if (maybe) |p|` and `orelse` branch on whether it's there. `|&p|` points at what
+     `maybe` holds, in place.
 
 ** Not built yet
-   - The types `?own<T>` (with unwrapping and `orelse`) and strings.
+   - Strings.
    - The backend writes a temporary object file beside the output for `zig cc` to link. It moves into a
      build directory once there are incremental builds, and goes away when quill links by itself.
    - Running out of memory for the undo log panics. Making it an error would take reserving the space

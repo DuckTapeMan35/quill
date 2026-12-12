@@ -76,6 +76,7 @@ const Kind = enum {
     integer,
     float,
     boolean,
+    null,
     error_value,
     comment,
     field_expression,
@@ -91,6 +92,7 @@ const Kind = enum {
     call_expression,
     try_expression,
     catch_expression,
+    orelse_expression,
     switch_expression,
     switch_arm,
     arm_return,
@@ -116,6 +118,7 @@ const Ty = union(enum) {
     array: Array,
     slice: *const Ty, // the item type; a slice is a pointer and a length
     allocator,
+    optional: *const Ty, // ?T: a pointer that may be null, or a T and whether it's there
 
     const Array = struct { len: u64, item: *const Ty };
 };
@@ -210,10 +213,19 @@ const Gen = struct {
             .ref, .allocator => "ptr",
             .array => |a| g.print("[{d} x {s}]", .{ a.len, try g.llvm(a.item.*) }),
             .slice => "{ ptr, i64 }",
+            .optional => |held| if (held.* == .ref) "ptr" else g.print("{{ {s}, i1 }}", .{try g.llvm(held.*)}),
         };
     }
 
     fn ty_of_effects(g: *Gen, effects: []const Effect) Allocator.Error!?Ty {
+        const t = try g.plain_ty(effects) orelse return null;
+        for (effects) |e| {
+            if (eql(e.name, "nullable")) return .{ .optional = try g.boxed(t) };
+        }
+        return t;
+    }
+
+    fn plain_ty(g: *Gen, effects: []const Effect) Allocator.Error!?Ty {
         for (effects) |e| {
             if (eql(e.name, "ref") or eql(e.name, "refmut")) return g.pointer_to(e.args[0]);
             if (eql(e.name, "own") and e.args.len == 1) {
@@ -513,19 +525,48 @@ const Gen = struct {
     }
 
     fn if_statement(g: *Gen, node: ts.Node) Allocator.Error!void {
-        if (node.childByFieldName("capture") != null) return g.unsupported(node, "unwrapping a value that may be null");
-        const c = try g.expr(node.childByFieldName("condition").?, .boolean) orelse return;
         const then = try g.fresh("then");
         const otherwise = try g.fresh("else");
         const end = try g.fresh("endif");
-        try g.terminate("br i1 {s}, label {s}, label {s}", .{ c.text, then, otherwise });
-        try g.label(then);
+        if (node.childByFieldName("capture")) |capture| {
+            try g.unwrap_into(node.childByFieldName("condition").?, capture, then, otherwise);
+        } else {
+            const c = try g.expr(node.childByFieldName("condition").?, .boolean) orelse return;
+            try g.terminate("br i1 {s}, label {s}, label {s}", .{ c.text, then, otherwise });
+            try g.label(then);
+        }
         try g.block_stmts(node.childByFieldName("consequence").?);
         if (!g.ended) try g.terminate("br label {s}", .{end});
         try g.label(otherwise);
         if (node.childByFieldName("alternative")) |alt| try g.statement(alt);
         if (!g.ended) try g.terminate("br label {s}", .{end});
         try g.label(end);
+    }
+
+    fn unwrap_into(g: *Gen, condition: ts.Node, capture: ts.Node, then: []const u8, otherwise: []const u8) Allocator.Error!void {
+        const name = g.text(capture.childByFieldName("name").?);
+        if (capture.childByFieldName("borrow") == null) {
+            const v = try g.expr(condition, null) orelse return;
+            try g.terminate("br i1 {s}, label {s}, label {s}", .{ try g.present(v), then, otherwise });
+            try g.label(then);
+            const held = try g.unwrap(v);
+            try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(held.ty), held.text, try g.new_local(name, held.ty) });
+            return;
+        }
+        const p = try g.through_refs(try g.place(condition) orelse return);
+        const v = try g.load(p);
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ try g.present(v), then, otherwise });
+        try g.label(then);
+        const inner = p.ty.optional.*;
+        // Borrowing an owned pointer borrows what it points to
+        if (inner == .ref) {
+            try g.emit("store ptr {s}, ptr {s}", .{ v.text, try g.new_local(name, inner) });
+            return;
+        }
+        if (!p.shared) try g.lend(condition);
+        const at = try g.fresh("t");
+        try g.emit("{s} = getelementptr inbounds {s}, ptr {s}, i32 0, i32 0", .{ at, try g.llvm(p.ty), p.ptr });
+        try g.emit("store ptr {s}, ptr {s}", .{ at, try g.new_local(name, .{ .ref = try g.boxed(inner) }) });
     }
 
     const Source = union(enum) {
@@ -833,8 +874,15 @@ const Gen = struct {
         return .{ .ptr = ptr, .ty = pointee, .shared = true };
     }
 
-    // `want` is the type the context expects, which literals need
+    // `want` is the type the context expects, which literals need. A value given where one that may be
+    // null is wanted is wrapped.
     fn expr(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
+        const v = try g.value_of(node, want) orelse return null;
+        if (want) |w| if (w == .optional and v.ty != .optional) return try g.wrap(v, w);
+        return v;
+    }
+
+    fn value_of(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
         switch (kind(node)) {
             .integer => {
                 const digits = try std.mem.replaceOwned(u8, g.arena, g.text(node), "_", "");
@@ -847,6 +895,14 @@ const Gen = struct {
                 return .{ .text = try g.print("0x{X:0>16}", .{@as(u64, @bitCast(x))}), .ty = .float };
             },
             .boolean => return .{ .text = g.text(node), .ty = .boolean },
+            .null => {
+                const w = want orelse {
+                    try g.unsupported(node, "a `null` whose type isn't known from where it's used");
+                    return null;
+                };
+                return .{ .text = if (w.optional.* == .ref) "null" else "zeroinitializer", .ty = w };
+            },
+            .orelse_expression => return g.fallback(node, want),
             .identifier, .self, .index_expression, .dereference_expression => return g.read(try g.place(node) orelse return null, want),
             .field_expression => {
                 const base = try g.base_of(node) orelse return null;
@@ -890,7 +946,10 @@ const Gen = struct {
     // A reference passed on stays a reference, and a borrowed array passed as a slice is all of it;
     // anywhere else the value is meant
     fn read(g: *Gen, p: Place, want: ?Ty) Allocator.Error!?Value {
-        if (want) |w| {
+        if (p.ty == .optional) return try g.load(p);
+        // A value given where a `?T` is wanted is wanted as a `T`
+        if (want) |wanted| {
+            const w = if (wanted == .optional) wanted.optional.* else wanted;
             if (p.ty == .ref and w == .ref) return try g.load(p);
             if (w == .slice) {
                 const base = try g.through_refs(p);
@@ -917,6 +976,17 @@ const Gen = struct {
     fn binary(g: *Gen, node: ts.Node) Allocator.Error!?Value {
         const op = g.text(node.childByFieldName("operator").?);
         if (eql(op, "&&") or eql(op, "||")) return g.short_circuit(node, eql(op, "&&"));
+        // `maybe == null`
+        const left = node.childByFieldName("left").?;
+        const right = node.childByFieldName("right").?;
+        if (kind(left) == .null or kind(right) == .null) {
+            const v = try g.expr(if (kind(left) == .null) right else left, null) orelse return null;
+            const there = try g.present(v);
+            if (eql(op, "!=")) return .{ .text = there, .ty = .boolean };
+            const out = try g.fresh("t");
+            try g.emit("{s} = xor i1 {s}, true", .{ out, there });
+            return .{ .text = out, .ty = .boolean };
+        }
         const l = try g.expr(node.childByFieldName("left").?, null) orelse return null;
         const r = try g.expr(node.childByFieldName("right").?, null) orelse return null;
         const out = try g.fresh("t");
@@ -927,6 +997,53 @@ const Gen = struct {
         }
         try g.emit("{s} = {s} {s} {s} {s}, {s}", .{ out, if (float) "fcmp" else "icmp", comparison(op, float), try g.llvm(l.ty), l.text, r.text });
         return .{ .text = out, .ty = .boolean };
+    }
+
+    fn present(g: *Gen, v: Value) Allocator.Error![]const u8 {
+        const out = try g.fresh("t");
+        if (v.ty.optional.* == .ref) {
+            try g.emit("{s} = icmp ne ptr {s}, null", .{ out, v.text });
+        } else try g.emit("{s} = extractvalue {s} {s}, 1", .{ out, try g.llvm(v.ty), v.text });
+        return out;
+    }
+
+    fn unwrap(g: *Gen, v: Value) Allocator.Error!Value {
+        const inner = v.ty.optional.*;
+        if (inner == .ref) return .{ .text = v.text, .ty = inner };
+        const out = try g.fresh("t");
+        try g.emit("{s} = extractvalue {s} {s}, 0", .{ out, try g.llvm(v.ty), v.text });
+        return .{ .text = out, .ty = inner };
+    }
+
+    fn wrap(g: *Gen, v: Value, t: Ty) Allocator.Error!Value {
+        if (t.optional.* == .ref) return .{ .text = v.text, .ty = t };
+        const with_value = try g.fresh("t");
+        try g.emit("{s} = insertvalue {s} poison, {s} {s}, 0", .{ with_value, try g.llvm(t), try g.llvm(v.ty), v.text });
+        const out = try g.fresh("t");
+        try g.emit("{s} = insertvalue {s} {s}, i1 true, 1", .{ out, try g.llvm(t), with_value });
+        return .{ .text = out, .ty = t };
+    }
+
+    fn fallback(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
+        const v = try g.expr(node.childByFieldName("value").?, null) orelse return null;
+        const t = want orelse v.ty.optional.*;
+        const some = try g.fresh("some");
+        const none = try g.fresh("none");
+        const end = try g.fresh("either");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ try g.present(v), some, none });
+        try g.label(some);
+        var held = try g.unwrap(v);
+        if (t == .optional) held = try g.wrap(held, t);
+        const from_some = g.block;
+        try g.terminate("br label {s}", .{end});
+        try g.label(none);
+        const other = try g.expr(node.childByFieldName("handler").?, t) orelse return null;
+        const from_none = g.block;
+        try g.terminate("br label {s}", .{end});
+        try g.label(end);
+        const out = try g.fresh("t");
+        try g.emit("{s} = phi {s} [ {s}, {s} ], [ {s}, {s} ]", .{ out, try g.llvm(t), held.text, from_some, other.text, from_none });
+        return .{ .text = out, .ty = t };
     }
 
     fn short_circuit(g: *Gen, node: ts.Node, is_and: bool) Allocator.Error!?Value {
@@ -1199,6 +1316,7 @@ fn same(a: Ty, b: Ty) bool {
         .ref => |t| b == .ref and same(t.*, b.ref.*),
         .slice => |t| b == .slice and same(t.*, b.slice.*),
         .array => |x| b == .array and x.len == b.array.len and same(x.item.*, b.array.item.*),
+        .optional => |t| b == .optional and same(t.*, b.optional.*),
         else => std.meta.activeTag(a) == std.meta.activeTag(b),
     };
 }

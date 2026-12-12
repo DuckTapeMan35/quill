@@ -1,0 +1,68 @@
+// exit: 30
+// A `?own<*Bar>` is a pointer that may be null; a `?i64` holds an `i64` and whether it's there. The
+// debug build checks that every allocation is freed exactly once.
+const Bar = struct {
+    x: i64 = 0,
+};
+
+const Holder = struct {
+    data: ?own<*Bar> = null,
+};
+
+fn find(alloc: Allocator, n: i64) -> !?own<*Bar> {
+    if (n < 0) {
+        return null;
+    }
+    own<*Bar> b = try alloc.create(Bar);
+    b.x = n;
+    return b;
+}
+
+fn close(alloc: Allocator, maybe: [?own<*Bar>, frees]) -> i64 {
+    if (maybe) |b| {
+        i64 x = b.x;
+        alloc.destroy(b);
+        return x;
+    }
+    return 0;
+}
+
+fn first_positive(items: &[]i64) -> ?i64 {
+    for (items) |x| {
+        if (x > 0) {
+            return x;
+        }
+    }
+    return null;
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    i64 total = 0;
+    total += close(alloc, try find(alloc, 2));
+    total += close(alloc, try find(alloc, -1));
+    ?own<*Bar> later = null;
+    if (later == null) {
+        total += 1;
+    }
+    later = try find(alloc, 3);
+    own<*Bar> b = later orelse try alloc.create(Bar);
+    total += b.x;
+    alloc.destroy(b);
+    [3]i64 xs = .{ -1, 4, 5 };
+    [2]i64 ys = .{ -1, -2 };
+    ?i64 found = first_positive(&xs);
+    total += found orelse 0;
+    total += first_positive(&ys) orelse 1;
+    // `|&mut n|` points into `found`, so the write changes what it holds
+    if (found) |&mut n| {
+        n.* += 10;
+    }
+    total += found orelse 0;
+    Holder h = .{};
+    if (h.data == null) {
+        total += 1;
+    }
+    h.data = try find(alloc, 4);
+    total += close(alloc, h.data);
+    return total;
+}
