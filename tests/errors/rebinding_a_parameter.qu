@@ -1,0 +1,9 @@
+// error: `r` is a parameter, so it can't be pointed somewhere else
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn f(r: &Bar, other: &Bar) -> i64 {
+    r = other;
+    return r.x;
+}

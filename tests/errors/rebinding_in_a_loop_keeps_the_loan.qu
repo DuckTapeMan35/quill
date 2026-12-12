@@ -1,0 +1,14 @@
+// error: can't write `a` while `r` borrows it
+// Before the first pass `r` points at `a`, and the loop may run no passes at all
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn f(n: i64, a: &mut Bar, b: &mut Bar) -> i64 {
+    &Bar r = &a;
+    for (0..n) |i| {
+        r = &b;
+    }
+    a.x = 1;
+    return r.x;
+}

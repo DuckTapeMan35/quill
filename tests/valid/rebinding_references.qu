@@ -1,0 +1,29 @@
+// `r = &y;` points `r` somewhere else; what it pointed at before is left as it was
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn pick(k: bool, a: &mut Bar, b: &mut Bar) -> i64 {
+    &Bar r = &a;
+    if (k) {
+        r = &b;
+    }
+    return r.x;
+}
+
+// At the top of the body every path goes through the rebinding, so `r` no longer borrows `a`
+fn moves_on(a: &mut Bar, b: &mut Bar) -> i64 {
+    &Bar r = &a;
+    i64 n = r.x;
+    r = &b;
+    a.x = n;
+    return r.x;
+}
+
+fn names(k: bool) -> static<&[]u8> {
+    static<&[]u8> s = "one";
+    if (k) {
+        s = "two";
+    }
+    return s;
+}

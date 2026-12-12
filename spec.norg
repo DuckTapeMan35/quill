@@ -349,6 +349,11 @@
    - Loans pass through chains: if `r` borrows `list` and `item = first(r)`, then `item` borrows `list`.
    - A reference into a borrowed parameter needs no loan: the caller already guarantees it for the call.
    - A loan lasts until the reference's last use, not until the end of the scope.
+   - A local reference can be pointed somewhere else: `r = &y;`, `s = "other";`. This isn't a write
+     through it, so it leaves what `r` pointed at as it was.
+   - Inside a branch or a loop, only some paths may point it elsewhere, so afterwards it may point at
+     either target, and its loans stay on both. At the top of the body, the new target replaces the old one.
+   - A reference parameter can't be pointed elsewhere; declare a local reference and point that instead.
    - Reading never conflicts with a loan: statements run one at a time, so a value read or copied
      now is read before anything writes. Taking a `&` or passing `&x` to a call is a read.
    - Changing a value (writing, freeing, taking `&mut`, giving it away) conflicts with every other
@@ -608,5 +613,3 @@
         are generics.
   - ( ) Converting between `i64` and `f64`: there are no implicit conversions, so it needs an explicit
         form, like Zig's `@floatFromInt` and `@intFromFloat`.
-  - ( ) Rebinding a reference (`s = "other";` with `s: static<&[]u8>`, or `r = &y;`) counts as writing
-        through it today. The two should be told apart.

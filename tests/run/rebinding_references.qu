@@ -1,0 +1,19 @@
+// exit: 21
+// A reference pointed somewhere else reads from there
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn pick(k: bool, a: &Bar, b: &Bar) -> i64 {
+    &Bar r = &a;
+    if (k) {
+        r = &b;
+    }
+    return r.x;
+}
+
+fn main() -> i64 {
+    Bar a = .{ .x = 1 };
+    Bar b = .{ .x = 20 };
+    return pick(false, &a, &b) + pick(true, &a, &b);
+}

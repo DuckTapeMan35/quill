@@ -30,6 +30,7 @@ const Env = struct {
     states: States = .empty,
     // `own<Bar> c = b;` links `c` to `b`: they hold one value, so one consume pays for both
     shares: []const Link = &.{},
+    rebinding: ?Rebinding = null,
 
     const States = std.array_hash_map.String(StateSet);
     const empty: Env = .{};
@@ -59,7 +60,7 @@ const Env = struct {
     }
 
     fn clone(e: Env, arena: Allocator) Allocator.Error!Env {
-        return .{ .states = try e.states.clone(arena), .shares = e.shares };
+        return .{ .states = try e.states.clone(arena), .shares = e.shares, .rebinding = e.rebinding };
     }
 
     fn share(e: *Env, arena: Allocator, link: Link) Allocator.Error!void {
@@ -90,7 +91,10 @@ const Env = struct {
 
 const Paths = []const Env;
 
-const LocalRef = struct { kind: Arg.Kind, target: []const u8 };
+// A reference pointed elsewhere on only some paths may point at any of its targets
+const LocalRef = struct { kind: Arg.Kind, targets: []const []const u8 };
+
+const Rebinding = struct { name: []const u8, keeps: bool };
 
 const LoopExits = struct { breaks: Paths = &.{}, continues: Paths = &.{}, takes: []const []const u8 = &.{} };
 
@@ -412,6 +416,16 @@ const Checker = struct {
             // Replacing a plain field of an owned value writes to it. Otherwise the old owned values under
             // `x` are let go, and the value given next takes their place.
             .reassign => |x| {
+                // Inside a branch or a loop, the paths that skip this still hold what they did
+                const keeps = c.remaining.items.len > 1;
+                if (c.ref_name(x)) |r| if (std.mem.eql(u8, r, x)) {
+                    if (is_param(c.self, x)) try c.report(
+                        try c.print("`{s}` is a parameter, so it can't be pointed somewhere else", .{x}),
+                        "declare a local reference, and point that elsewhere",
+                    );
+                    env.rebinding = .{ .name = x, .keeps = keeps };
+                    return c.one(env);
+                };
                 const plain = (try c.keys(env, x, false)).len == 0;
                 if (c.ref_kind(x) != null or (plain and owned_around(env, x) != null)) return c.check_write_then(env, x);
                 try c.check_loans(x, true, try c.print("replace `{s}`", .{root(x)}));
@@ -425,6 +439,7 @@ const Checker = struct {
                     }
                     try env.unshare(c.arena, k);
                 }
+                env.rebinding = .{ .name = x, .keeps = keeps };
             },
             .call => |call| return c.check_call(env, call, null),
             .let_call => |let| return c.check_call(env, let.call, let.name),
@@ -496,14 +511,15 @@ const Checker = struct {
     // a value with none, like a `Point`, is just copied.
     fn check_share(c: *Checker, env: *Env, sh: Stmt.Share, action: []const u8) Allocator.Error!void {
         // References given whole are reborrowed: `Cursor d = c;` makes `d.list` borrow `c.list`
-        c.forget_refs(sh.name);
+        c.forget_refs(env.*, sh.name);
         const refs = try c.refs_under(sh.source);
         const exclusive = try c.holds_mut(sh.source);
         try c.check_loans(sh.source, exclusive, try c.print("{s} `{s}`", .{ if (exclusive) "reborrow" else "read", root(sh.source) }));
         for (refs) |k| {
             const to = try c.print("{s}{s}", .{ sh.name, k[sh.source.len..] });
-            try c.local_refs.put(c.arena, to, .{ .kind = c.ref_kind(k).?, .target = k });
+            try c.bind(env.*, to, c.ref_kind(k).?, k);
         }
+        defer env.rebinding = null;
         if (c.ref_kind(sh.source) != null) return;
         try c.require_live(env.*, sh.source, action);
         for (try c.keys(env.*, sh.source, false)) |k| {
@@ -517,7 +533,7 @@ const Checker = struct {
     // Each pass, `|file|` takes the next item, and `|&item|` or `|&mut item|` lends it. Which item is
     // never known, so lending one lends all of them, and the items not taken yet wait for later passes.
     fn check_capture(c: *Checker, env: *Env, cp: Stmt.Capture) Allocator.Error!void {
-        c.forget_refs(cp.name);
+        c.forget_refs(env.*, cp.name);
         const items = try c.print("{s}[]", .{cp.source});
         if (cp.kind == .value) {
             try c.require_live(env.*, items, try c.print("taking an item of `{s}`", .{cp.source}));
@@ -542,15 +558,29 @@ const Checker = struct {
         if (c.ref_kind(cp.source) == null) try c.require_live(env.*, cp.source, "lending its items");
         try c.check_loans(cp.source, exclusive, try c.print("lend the items of `{s}` with `&mut`", .{cp.source}));
         if (exclusive) try c.change(env, cp.source);
-        try c.local_refs.put(c.arena, cp.name, .{ .kind = cp.kind, .target = cp.source });
+        try c.bind(env.*, cp.name, cp.kind, cp.source);
     }
 
-    // Declaring `x` again, as each pass of a loop does, ends what its old references borrowed
-    fn forget_refs(c: *Checker, x: []const u8) void {
+    // Declaring `x` again, as each pass of a loop does, ends what its old references borrowed. Pointing
+    // it elsewhere on only some paths doesn't: on the others it still points there.
+    fn forget_refs(c: *Checker, env: Env, x: []const u8) void {
+        if (rebinds(env, x)) |r| if (r.keeps) return;
         var i: usize = 0;
         while (i < c.local_refs.count()) {
             if (is_under(c.local_refs.keys()[i], x)) c.local_refs.swapRemoveAt(i) else i += 1;
         }
+    }
+
+    fn bind(c: *Checker, env: Env, name: []const u8, kind: Arg.Kind, target: []const u8) Allocator.Error!void {
+        if (rebinds(env, name)) |r| if (r.keeps) if (c.local_refs.getPtr(name)) |old| {
+            if (!contains(old.targets, target)) old.targets = try std.mem.concat(c.arena, []const u8, &.{ old.targets, &.{target} });
+            if (kind == .ref_mut) old.kind = .ref_mut;
+            return;
+        };
+        try c.local_refs.put(c.arena, name, .{
+            .kind = kind,
+            .targets = try c.arena.dupe([]const u8, &.{target}),
+        });
     }
 
     // Giving away `files[i]` would leave the checker unable to tell which items are left
@@ -656,7 +686,7 @@ const Checker = struct {
 
     // A failed call is rolled back, so `catch` starts from the state before it
     fn check_call(c: *Checker, before: Env, call: Call, declares: ?[]const u8) Allocator.Error!Paths {
-        if (declares) |x| c.forget_refs(x);
+        if (declares) |x| c.forget_refs(before, x);
         var env = try before.clone(c.arena);
         const callee = try c.apply_call(&env, call);
         const owned = try c.gives(callee);
@@ -669,15 +699,10 @@ const Checker = struct {
         if (declares) |x| {
             if (callee) |f| for (try c.leaves(f.returns, x)) |k| try env.put(c.arena, k, .just(.live));
             if (callee) |f| if (from_index(f)) |i| if (i < call.args.len) {
-                for (try c.ref_fields(f.returns, x)) |r| {
-                    try c.local_refs.put(
-                        c.arena,
-                        r.path,
-                        .{ .kind = r.kind, .target = call.args[i].name() },
-                    );
-                }
+                for (try c.ref_fields(f.returns, x)) |r| try c.bind(env, r.path, r.kind, call.args[i].name());
             };
         }
+        env.rebinding = null;
         switch (call.on_error) {
             // On error this function exits and is rolled back too so nothing to check
             .cannot_fail, .propagate => return c.one(env),
@@ -835,7 +860,8 @@ const Checker = struct {
     }
 
     fn check_borrow(c: *Checker, env: *Env, b: Stmt.Borrow) Allocator.Error!void {
-        c.forget_refs(b.ref);
+        c.forget_refs(env.*, b.ref);
+        defer env.rebinding = null;
         const kind: Arg.Kind = if (b.exclusive) .ref_mut else .ref;
         if (c.ref_kind(b.target)) |held| {
             if (held == .ref and kind == .ref_mut) {
@@ -849,7 +875,7 @@ const Checker = struct {
             if (b.exclusive) try c.change(env, b.target);
         }
         try c.check_loans(b.target, b.exclusive, try c.print("take `{f}`", .{Arg.of(kind, b.target)}));
-        try c.local_refs.put(c.arena, b.ref, .{ .kind = kind, .target = b.target });
+        try c.bind(env.*, b.ref, kind, b.target);
     }
 
     fn check_loans(c: *Checker, path: []const u8, exclusive: bool, op: []const u8) Allocator.Error!void {
@@ -879,8 +905,10 @@ const Checker = struct {
             while (it.next()) |e| {
                 const k = e.key_ptr.*;
                 if (e.value_ptr.kind != .ref_mut or !overlaps(k, nodes.items[i]) or contains(via.items, k)) continue;
-                try via.append(c.arena, k);
-                try nodes.append(c.arena, e.value_ptr.target);
+                for (e.value_ptr.targets) |target| {
+                    try via.append(c.arena, k);
+                    try nodes.append(c.arena, target);
+                }
             }
         }
         const x = root(path);
@@ -900,7 +928,10 @@ const Checker = struct {
     }
 
     fn borrows_from(c: *Checker, r: []const u8, x: []const u8) bool {
-        return c.reaches(c.local_refs.get(r).?.target, x, c.local_refs.count());
+        for (c.local_refs.get(r).?.targets) |target| {
+            if (c.reaches(target, x, c.local_refs.count())) return true;
+        }
+        return false;
     }
 
     fn reaches(c: *Checker, target: []const u8, x: []const u8, depth: usize) bool {
@@ -908,7 +939,10 @@ const Checker = struct {
         if (depth == 0) return false;
         var it = c.local_refs.iterator();
         while (it.next()) |e| {
-            if (overlaps(e.key_ptr.*, target) and c.reaches(e.value_ptr.target, x, depth - 1)) return true;
+            if (!overlaps(e.key_ptr.*, target)) continue;
+            for (e.value_ptr.targets) |t| {
+                if (c.reaches(t, x, depth - 1)) return true;
+            }
         }
         return false;
     }
@@ -1140,12 +1174,17 @@ const Checker = struct {
 
     // Static data outlives every loan, so a reference to it can stand in for any
     fn lasts(c: *Checker, r: []const u8) bool {
-        var at = r;
-        for (0..c.local_refs.count() + 1) |_| {
-            if (is_string(at) or c.is_static(at)) return true;
-            at = (c.local_refs.get(at) orelse return false).target;
+        return c.lasts_within(r, c.local_refs.count() + 1);
+    }
+
+    fn lasts_within(c: *Checker, at: []const u8, depth: usize) bool {
+        if (is_string(at) or c.is_static(at)) return true;
+        if (depth == 0) return false;
+        const l = c.local_refs.get(at) orelse return false;
+        for (l.targets) |t| {
+            if (!c.lasts_within(t, depth - 1)) return false;
         }
-        return false;
+        return true;
     }
 
     fn refs_under(c: *Checker, x: []const u8) Allocator.Error![]const []const u8 {
@@ -1373,6 +1412,11 @@ fn block_declares(stmts: []const Stmt, x: []const u8) bool {
         }
     }
     return false;
+}
+
+fn rebinds(env: Env, x: []const u8) ?Rebinding {
+    const r = env.rebinding orelse return null;
+    return if (is_under(x, r.name)) r else null;
 }
 
 fn live_or_null(s: StateSet) bool {

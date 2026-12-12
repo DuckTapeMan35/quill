@@ -1,0 +1,14 @@
+// error: can't write `a` while `r` borrows it
+// When `k` is false, `r` still points at `a`
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn f(k: bool, a: &mut Bar, b: &mut Bar) -> i64 {
+    &Bar r = &a;
+    if (k) {
+        r = &b;
+    }
+    a.x = 1;
+    return r.x;
+}
