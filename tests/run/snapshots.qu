@@ -1,0 +1,53 @@
+// exit: 46
+// A `snapshot` call is undone from a copy of what it reaches, made before it runs: here through a
+// `&mut`, the owned pointer inside it, and a slice
+const Inner = struct {
+    x: i64 = 0,
+};
+
+const Outer = struct {
+    a: i64 = 0,
+    inner: own<*Inner>,
+    maybe: ?own<*Inner> = null,
+    items: [3]i64 = .{ 0, 0, 0 },
+};
+
+fn scramble(o: &mut Outer, fail: bool) -> [snapshot]: !void {
+    o.a = 100;
+    o.inner.x = 200;
+    o.items[1] = 300;
+    if (fail) {
+        return error.Nope;
+    }
+}
+
+fn bump(xs: &mut []i64) -> [snapshot]: void {
+    for (xs) |&mut x| {
+        x.* += 1;
+    }
+}
+
+// Both calls succeed, and the later failure undoes them from their copies
+fn twice(o: &mut Outer, xs: &mut []i64) -> !void {
+    try scramble(&mut o, false);
+    bump(&mut xs);
+    return error.Later;
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    Outer o = .{ .a = 1, .inner = try alloc.create(Inner) };
+    o.inner.x = 2;
+    [2]i64 ys = .{ 5, 6 };
+    scramble(&mut o, true) catch |e| switch (e) {
+        error.Nope => {
+            o.a += 10;
+        },
+    };
+    twice(&mut o, &mut ys) catch |e| {
+        o.a += 20;
+    };
+    bump(&mut ys);
+    i64 total = o.a + o.inner.x + o.items[1] + ys[0] + ys[1];
+    alloc.destroy(o.inner);
+    return total;
+}

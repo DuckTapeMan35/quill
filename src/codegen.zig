@@ -16,6 +16,7 @@ pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower
     try g.collect_struct_nodes(root);
     for (program.structs) |st| try g.struct_type(st);
     try g.out.appendSlice(arena, runtime_decls);
+    for (program.structs) |st| if (try g.reaches_struct(st.name)) try g.reach_fn(st);
     for (program.fns) |*f| {
         if (f.builtin != null) try g.builtin_fn(f) else if (f.body == null) try g.extern_decl(f);
     }
@@ -43,6 +44,7 @@ pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower
 }
 
 const runtime_decls =
+    \\declare i1 @quill_logging()
     \\declare i64 @quill_begin()
     \\declare void @quill_save(ptr, i64)
     \\declare void @quill_end()
@@ -352,7 +354,7 @@ const Gen = struct {
         }));
     }
 
-    fn begin_function(g: *Gen, f: *const FnDecl) void {
+    fn begin_function(g: *Gen, f: ?*const FnDecl) void {
         g.self = f;
         g.allocas = .empty;
         g.body = .empty;
@@ -729,12 +731,142 @@ const Gen = struct {
             try g.emit("{s} = {s} {s} {s}, {s}", .{ r, arithmetic(op[0..1], p.ty).?, t, old, rhs.text });
             break :blk Value{ .text = r, .ty = p.ty };
         };
-        if (p.shared) try g.save(p);
+        if (p.shared and !g.in_snapshot()) try g.save(p);
         try g.emit("store {s} {s}, ptr {s}", .{ t, v.text, p.ptr });
     }
 
     fn save(g: *Gen, p: Place) Allocator.Error!void {
         try g.emit("call void @quill_save(ptr {s}, i64 {s})", .{ p.ptr, try g.size_of(p.ty) });
+    }
+
+    // Every call to a `snapshot` function copies what it could change, so its own writes need no saving
+    fn in_snapshot(g: *Gen) bool {
+        const f = g.self orelse return false;
+        return f.snapshots();
+    }
+
+    // What a call can change is what it reaches through its arguments
+    fn copy_args(g: *Gen, f: *const FnDecl, args: []const Value) Allocator.Error!void {
+        for (f.params, args) |p, v| {
+            if (keeps(p)) {
+                const held = v.ty.ref.*;
+                try g.copy_at(v.text, held);
+                if (writable_through(p.effects)) try g.copy_through(try g.load(.{ .ptr = v.text, .ty = held, .shared = true }));
+            } else if (writable_through(p.effects)) {
+                try g.copy_through(v);
+            } else if (try g.reaches(v.ty)) {
+                const tmp = try g.slot("copied", v.ty);
+                try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(v.ty), v.text, tmp });
+                try g.reach(tmp, v.ty);
+            }
+        }
+    }
+
+    fn copy_at(g: *Gen, ptr: []const u8, t: Ty) Allocator.Error!void {
+        try g.save(.{ .ptr = ptr, .ty = t, .shared = true });
+        try g.reach(ptr, t);
+    }
+
+    fn copy_through(g: *Gen, v: Value) Allocator.Error!void {
+        switch (v.ty) {
+            .ref => |t| try g.copy_at(v.text, t.*),
+            .optional => |held| if (held.* == .ref) {
+                const missing = try g.fresh("t");
+                try g.emit("{s} = icmp eq ptr {s}, null", .{ missing, v.text });
+                const there = try g.fresh("there");
+                const done = try g.fresh("copied");
+                try g.terminate("br i1 {s}, label {s}, label {s}", .{ missing, done, there });
+                try g.label(there);
+                try g.copy_at(v.text, held.ref.*);
+                try g.label(done);
+            },
+            .slice => |item| {
+                const s: Place = .{ .ptr = try g.slot("slice", v.ty), .ty = v.ty, .shared = false };
+                try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(v.ty), v.text, s.ptr });
+                const items = try g.slice_part(s, 0);
+                const len = try g.slice_part(s, 1);
+                const size = try g.fresh("t");
+                try g.emit("{s} = mul i64 {s}, {s}", .{ size, len, try g.size_of(item.*) });
+                try g.emit("call void @quill_save(ptr {s}, i64 {s})", .{ items, size });
+                if (try g.reaches(item.*)) try g.reach_items(.{ .ptr = items, .ty = v.ty, .shared = true }, item.*, len);
+            },
+            else => {},
+        }
+    }
+
+    fn reach(g: *Gen, ptr: []const u8, t: Ty) Allocator.Error!void {
+        switch (t) {
+            .structure => |name| if (try g.reaches_struct(name)) try g.emit("call void @\"reach.{s}\"(ptr {s})", .{ name, ptr }),
+            .array => |a| if (try g.reaches(a.item.*)) try g.reach_items(
+                .{ .ptr = ptr, .ty = t, .shared = true },
+                a.item.*,
+                try g.print("{d}", .{a.len}),
+            ),
+            else => {},
+        }
+    }
+
+    fn reach_items(g: *Gen, base: Place, item: Ty, len: []const u8) Allocator.Error!void {
+        const counter = try g.slot("i", .int);
+        try g.emit("store i64 0, ptr {s}", .{counter});
+        const head = try g.fresh("items");
+        const next = try g.fresh("item");
+        const done = try g.fresh("reached");
+        try g.label(head);
+        const i = try g.fresh("t");
+        try g.emit("{s} = load i64, ptr {s}", .{ i, counter });
+        const more = try g.fresh("t");
+        try g.emit("{s} = icmp ult i64 {s}, {s}", .{ more, i, len });
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ more, next, done });
+        try g.label(next);
+        const at = switch (base.ty) {
+            .slice => blk: {
+                const p = try g.fresh("t");
+                try g.emit("{s} = getelementptr inbounds {s}, ptr {s}, i64 {s}", .{ p, try g.llvm(item), base.ptr, i });
+                break :blk p;
+            },
+            else => (try g.item_at(base, i)).ptr,
+        };
+        try g.reach(at, item);
+        const after = try g.fresh("t");
+        try g.emit("{s} = add i64 {s}, 1", .{ after, i });
+        try g.emit("store i64 {s}, ptr {s}", .{ after, counter });
+        try g.terminate("br label {s}", .{head});
+        try g.label(done);
+    }
+
+    // Whether memory outside a value of this type can be changed through it
+    fn reaches(g: *Gen, t: Ty) Allocator.Error!bool {
+        return switch (t) {
+            .structure => |name| g.reaches_struct(name),
+            .array => |a| g.reaches(a.item.*),
+            else => false,
+        };
+    }
+
+    fn reaches_struct(g: *Gen, name: []const u8) Allocator.Error!bool {
+        const st = g.find_struct(name);
+        for (st.fields, 0..) |f, i| {
+            if (writable_through(f.effects) or try g.reaches(try g.field_ty(st, i))) return true;
+        }
+        return false;
+    }
+
+    fn reach_fn(g: *Gen, st: StructDecl) Allocator.Error!void {
+        g.begin_function(null);
+        const t: Ty = .{ .structure = st.name };
+        for (st.fields, 0..) |f, i| {
+            const ft = try g.field_ty(st, i);
+            const at = try g.fresh("t");
+            try g.emit("{s} = getelementptr inbounds {s}, ptr %p, i32 0, i32 {d}", .{ at, try g.llvm(t), i });
+            if (writable_through(f.effects)) {
+                try g.copy_through(try g.load(.{ .ptr = at, .ty = ft, .shared = true }));
+            } else try g.reach(at, ft);
+        }
+        try g.terminate("ret void", .{});
+        try g.out.appendSlice(g.arena, try g.print("define void @\"reach.{s}\"(ptr %p) {{\nentry:\n{s}{s}}}\n\n", .{
+            st.name, g.allocas.items, g.body.items,
+        }));
     }
 
     fn align_of(g: *Gen, t: Ty) Allocator.Error![]const u8 {
@@ -1199,6 +1331,7 @@ const Gen = struct {
             return null;
         };
         const arg_nodes = node.childByFieldName("arguments").?;
+        var values: std.ArrayList(Value) = .empty;
         var n: u32 = 0;
         for (f.params, 0..) |p, i| {
             const pt = try g.param_ty(p) orelse return null;
@@ -1211,12 +1344,14 @@ const Gen = struct {
                 break :blk if (keeps(p)) try g.address_of(a, pt) else try g.expr(a, pt);
             };
             const v = given orelse return null;
+            try values.append(g.arena, v);
             if (i > 0) try args.appendSlice(g.arena, ", ");
             try args.appendSlice(g.arena, try g.print("{s} {s}", .{ try g.llvm(pt), v.text }));
         }
         const ret_ty = try g.ty_of_effects(f.returns) orelse Ty.void;
         const ret = try g.return_llvm(f);
         if (!f.can_fail()) {
+            if (f.snapshots() and !g.in_snapshot()) try g.copy_if_logging(f, values.items);
             if (ret_ty == .void) {
                 try g.emit("call void {s}({s})", .{ try g.symbol(f), args.items });
                 return .{ .text = "", .ty = .void };
@@ -1225,7 +1360,20 @@ const Gen = struct {
             try g.emit("{s} = call {s} {s}({s})", .{ r, ret, try g.symbol(f), args.items });
             return .{ .text = r, .ty = ret_ty };
         }
-        return g.fallible_call(f, args.items, ret_ty, on_error, want);
+        return g.fallible_call(f, args.items, values.items, ret_ty, on_error, want);
+    }
+
+    // Outside any transaction nothing can be undone. Inside a `snapshot` function the copy made for it
+    // already covers an infallible call, so that isn't copied at all.
+    fn copy_if_logging(g: *Gen, f: *const FnDecl, given: []const Value) Allocator.Error!void {
+        const on = try g.fresh("t");
+        try g.emit("{s} = call i1 @quill_logging()", .{on});
+        const copy = try g.fresh("copy");
+        const done = try g.fresh("copied");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ on, copy, done });
+        try g.label(copy);
+        try g.copy_args(f, given);
+        try g.label(done);
     }
 
     // Lowering made a signature for each type allocated
@@ -1255,10 +1403,11 @@ const Gen = struct {
         return try g.load(try g.deref(p));
     }
 
-    fn fallible_call(g: *Gen, f: *const FnDecl, args: []const u8, ret_ty: Ty, on_error: OnError, want: ?Ty) Allocator.Error!?Value {
+    fn fallible_call(g: *Gen, f: *const FnDecl, args: []const u8, given: []const Value, ret_ty: Ty, on_error: OnError, want: ?Ty) Allocator.Error!?Value {
         const ret = try g.return_llvm(f);
         const mark = try g.fresh("mark");
         try g.emit("{s} = call i64 @quill_begin()", .{mark});
+        if (f.snapshots()) try g.copy_args(f, given);
         const r = try g.fresh("t");
         try g.emit("{s} = call {s} {s}({s})", .{ r, ret, try g.symbol(f), args });
         const code = if (ret_ty == .void) r else blk: {
@@ -1351,6 +1500,15 @@ const Gen = struct {
         if (!g.ended) try g.terminate("br label {s}", .{join});
     }
 };
+
+// What an own pointer or a `&mut` points at can be changed through it
+fn writable_through(effects: []const Effect) bool {
+    for (effects) |e| {
+        if (eql(e.name, "refmut")) return true;
+        if (eql(e.name, "own") and e.args.len == 1 and std.mem.startsWith(u8, e.args[0], "*")) return true;
+    }
+    return false;
+}
 
 fn keeps(p: syntax.Param) bool {
     for (p.effects) |e| {

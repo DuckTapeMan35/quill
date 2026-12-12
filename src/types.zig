@@ -12,7 +12,7 @@ const primitives = [_][]const u8{ "i64", "f64", "u8", "bool", "void" };
 
 // Effects the other systems claim. Anything that is neither one of these nor a type is unknown.
 const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from" };
-const call_effects = [_][]const u8{ "fails", "io", "irrevocable" };
+const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot" };
 
 // `name` is "Bar", "*Bar", "i64", or "[4]Bar" and "[]Bar" for arrays and slices; `null` is the type of the
 // `null` literal
@@ -104,7 +104,10 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         _ = try s.value("the return value", f.returns);
         for (f.effects) |e| {
             if (!contains(&call_effects, e.name)) {
-                try s.report(try s.print("unknown call effect `{s}`", .{e.name}), "call effects are `fails`, `io` and `irrevocable`");
+                try s.report(
+                    try s.print("unknown call effect `{s}`", .{e.name}),
+                    "call effects are `fails`, `io`, `irrevocable` and `snapshot`",
+                );
             }
         }
         for (f.locals) |local| {

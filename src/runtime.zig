@@ -48,6 +48,10 @@ export fn quill_heap() *const Allocator {
     return &heap;
 }
 
+export fn quill_logging() bool {
+    return marks.items.len > 0;
+}
+
 export fn quill_begin() usize {
     const mark = entries.items.len;
     marks.append(gpa, mark) catch out_of_memory();

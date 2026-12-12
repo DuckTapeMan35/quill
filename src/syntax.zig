@@ -223,4 +223,8 @@ pub const FnDecl = struct {
     pub fn is_irrevocable(f: FnDecl) bool {
         return f.has_call_effect("irrevocable");
     }
+
+    pub fn snapshots(f: FnDecl) bool {
+        return f.has_call_effect("snapshot");
+    }
 };

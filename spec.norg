@@ -459,14 +459,20 @@
   failed -> open: "caller handles it\n(its own transaction stays open)"
   @end
 
-** Snapshots (designed, not built)
+** Snapshots
    - `snapshot` is a call effect: `-> [fails, snapshot]: void`. Calling such a function first copies the
      caller's state, and if the call fails, including by an error passed up from anything it called,
      the copy is restored instead of undoing each operation.
    - It changes how the transaction is applied, not the contract: callers see an atomic function either
      way, and the signature shows that a call costs a copy.
-   - The call can only change what it can reach, so in practice the copy covers what it can reach
-     through its arguments.
+   - The copy covers what the call can reach through its arguments: what a `&mut` or an owned pointer
+     points at, the items of a slice, the caller's value for a `keeps` parameter, and from there every
+     owned pointer and `&mut` held in a field. A `&` is not followed, since nothing can be written
+     through it.
+   - The copy goes into the undo log, so it is handed to the caller and undone like any other change.
+   - Inside a `snapshot` function, writes aren't saved one by one, and infallible calls aren't copied
+     again: the copy made for the call covers them.
+   - Nothing is copied when no transaction is open, since nothing could be undone.
 
    @code quill
    extern fn sort(list: &mut List) -> [snapshot]: void;   // reversible: the caller's state is copied first
