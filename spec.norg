@@ -526,10 +526,12 @@
      checks and checks itself: an undo never writes below its own frame, and when `main` returns
      nothing is still open or logged. It also checks that every allocation is freed exactly once,
      and fills freed memory with 0xaa so reading it shows.
+   - `f64` is LLVM's `double`. Literals are written as their bits, since LLVM only takes a decimal that's
+     exact. Comparisons follow Zig: `<`, `>`, `<=`, `>=` and `==` are false when either side is NaN,
+     and `!=` is true.
 
 ** Not built yet
-   - The types `f64`, `?own<T>` and strings.
-   - The types `f64`, `?own<T>` (with unwrapping and `orelse`) and strings.
+   - The types `?own<T>` (with unwrapping and `orelse`) and strings.
    - The backend writes a temporary object file beside the output for `zig cc` to link. It moves into a
      build directory once there are incremental builds, and goes away when quill links by itself.
    - Running out of memory for the undo log panics. Making it an error would take reserving the space
@@ -582,3 +584,5 @@
   - ( ) Strings: a `Str` type, and how a literal like `"path.txt"` is borrowed as `&Str`.
   - ( ) `create(T)` is the only place a type is passed as an argument, handled specially until there
         are generics.
+  - ( ) Converting between `i64` and `f64`: there are no implicit conversions, so it needs an explicit
+        form, like Zig's `@floatFromInt` and `@intFromFloat`.

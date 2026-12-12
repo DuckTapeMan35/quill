@@ -74,6 +74,7 @@ const Kind = enum {
     identifier,
     self,
     integer,
+    float,
     boolean,
     error_value,
     comment,
@@ -107,6 +108,7 @@ fn eql(a: []const u8, b: []const u8) bool {
 
 const Ty = union(enum) {
     int,
+    float,
     boolean,
     void,
     structure: []const u8,
@@ -201,6 +203,7 @@ const Gen = struct {
     fn llvm(g: *Gen, t: Ty) Allocator.Error![]const u8 {
         return switch (t) {
             .int => "i64",
+            .float => "double",
             .boolean => "i1",
             .void => "void",
             .structure => |name| g.print("%\"{s}\"", .{name}),
@@ -250,6 +253,7 @@ const Gen = struct {
             return .{ .array = .{ .len = len, .item = item } };
         }
         if (eql(name, "i64")) return .int;
+        if (eql(name, "f64")) return .float;
         if (eql(name, "bool")) return .boolean;
         if (eql(name, "void")) return .void;
         if (eql(name, syntax.allocator_type)) return .allocator;
@@ -672,7 +676,7 @@ const Gen = struct {
             try g.emit("{s} = load {s}, ptr {s}", .{ old, t, p.ptr });
             const rhs = try g.expr(value_node, p.ty) orelse return;
             const r = try g.fresh("t");
-            try g.emit("{s} = {s} i64 {s}, {s}", .{ r, arithmetic(op[0..1]).?, old, rhs.text });
+            try g.emit("{s} = {s} {s} {s}, {s}", .{ r, arithmetic(op[0..1], p.ty == .float).?, t, old, rhs.text });
             break :blk Value{ .text = r, .ty = p.ty };
         };
         if (p.shared) try g.save(p);
@@ -836,6 +840,12 @@ const Gen = struct {
                 const digits = try std.mem.replaceOwned(u8, g.arena, g.text(node), "_", "");
                 return .{ .text = digits, .ty = .int };
             },
+            // LLVM takes a decimal only when it's exact, so the literal is written as its bits
+            .float => {
+                const digits = try std.mem.replaceOwned(u8, g.arena, g.text(node), "_", "");
+                const x = std.fmt.parseFloat(f64, digits) catch unreachable;
+                return .{ .text = try g.print("0x{X:0>16}", .{@as(u64, @bitCast(x))}), .ty = .float };
+            },
             .boolean => return .{ .text = g.text(node), .ty = .boolean },
             .identifier, .self, .index_expression, .dereference_expression => return g.read(try g.place(node) orelse return null, want),
             .field_expression => {
@@ -850,10 +860,11 @@ const Gen = struct {
                 const op = g.text(node.childByFieldName("operator").?);
                 const v = try g.expr(node.childByFieldName("value").?, null) orelse return null;
                 const r = try g.fresh("t");
-                if (eql(op, "!")) try g.emit("{s} = xor i1 {s}, true", .{ r, v.text }) else try g.emit(
-                    "{s} = sub i64 0, {s}",
-                    .{ r, v.text },
-                );
+                if (eql(op, "!")) {
+                    try g.emit("{s} = xor i1 {s}, true", .{ r, v.text });
+                } else if (v.ty == .float) {
+                    try g.emit("{s} = fneg double {s}", .{ r, v.text });
+                } else try g.emit("{s} = sub i64 0, {s}", .{ r, v.text });
                 return .{ .text = r, .ty = v.ty };
             },
             .binary_expression => return g.binary(node),
@@ -909,12 +920,12 @@ const Gen = struct {
         const l = try g.expr(node.childByFieldName("left").?, null) orelse return null;
         const r = try g.expr(node.childByFieldName("right").?, null) orelse return null;
         const out = try g.fresh("t");
-        if (arithmetic(op)) |instr| {
-            try g.emit("{s} = {s} i64 {s}, {s}", .{ out, instr, l.text, r.text });
-            return .{ .text = out, .ty = .int };
+        const float = l.ty == .float;
+        if (arithmetic(op, float)) |instr| {
+            try g.emit("{s} = {s} {s} {s}, {s}", .{ out, instr, try g.llvm(l.ty), l.text, r.text });
+            return .{ .text = out, .ty = l.ty };
         }
-        const cmp: []const u8 = if (eql(op, "==")) "eq" else if (eql(op, "!=")) "ne" else if (eql(op, "<")) "slt" else if (eql(op, ">")) "sgt" else if (eql(op, "<=")) "sle" else "sge";
-        try g.emit("{s} = icmp {s} {s} {s}, {s}", .{ out, cmp, try g.llvm(l.ty), l.text, r.text });
+        try g.emit("{s} = {s} {s} {s} {s}, {s}", .{ out, if (float) "fcmp" else "icmp", comparison(op, float), try g.llvm(l.ty), l.text, r.text });
         return .{ .text = out, .ty = .boolean };
     }
 
@@ -1192,13 +1203,23 @@ fn same(a: Ty, b: Ty) bool {
     };
 }
 
-fn arithmetic(op: []const u8) ?[]const u8 {
-    if (eql(op, "+")) return "add";
-    if (eql(op, "-")) return "sub";
-    if (eql(op, "*")) return "mul";
-    if (eql(op, "/")) return "sdiv";
-    if (eql(op, "%")) return "srem";
+fn arithmetic(op: []const u8, float: bool) ?[]const u8 {
+    if (eql(op, "+")) return if (float) "fadd" else "add";
+    if (eql(op, "-")) return if (float) "fsub" else "sub";
+    if (eql(op, "*")) return if (float) "fmul" else "mul";
+    if (eql(op, "/")) return if (float) "fdiv" else "sdiv";
+    if (eql(op, "%")) return if (float) "frem" else "srem";
     return null;
+}
+
+// Ordered comparisons are false when either side is NaN, and `!=` is true, as in Zig
+fn comparison(op: []const u8, float: bool) []const u8 {
+    if (eql(op, "==")) return if (float) "oeq" else "eq";
+    if (eql(op, "!=")) return if (float) "une" else "ne";
+    if (eql(op, "<")) return if (float) "olt" else "slt";
+    if (eql(op, ">")) return if (float) "ogt" else "sgt";
+    if (eql(op, "<=")) return if (float) "ole" else "sle";
+    return if (float) "oge" else "sge";
 }
 
 fn first_argument(call: ts.Node) ?ts.Node {
