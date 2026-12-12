@@ -374,7 +374,7 @@ test "structs keep their fields, and functions their declarations" {
     try std.testing.expectEqualDeep(&[_]syntax.Local{.{
         .name = "n",
         .effects = &.{.{ .name = "i64" }},
-        .value = .{ .literal = .integer },
+        .value = .{ .literal = .{ .integer = "1" } },
     }}, program.fns[0].locals);
 }
 
@@ -384,7 +384,11 @@ test "expressions keep their shape for the types system" {
     const program = try lower_src(arena.allocator(), "fn f(b: &Bar) -> void { g(&b.x, (1 + 2.5)); }");
     const field: syntax.Expr.Field = .{ .value = .{ .name = "b" }, .name = "x" };
     const borrowed: syntax.Expr.Borrowed = .{ .value = .{ .field = &field }, .exclusive = false };
-    const sum: syntax.Expr.Binary = .{ .op = "+", .left = .{ .literal = .integer }, .right = .{ .literal = .float } };
+    const sum: syntax.Expr.Binary = .{
+        .op = "+",
+        .left = .{ .literal = .{ .integer = "1" } },
+        .right = .{ .literal = .float },
+    };
     try std.testing.expectEqualDeep(&[_]syntax.Use{.{ .statement = .{ .call = .{ .func = "g", .args = &.{
         .{ .borrow = &borrowed },
         .{ .binary = &sum },

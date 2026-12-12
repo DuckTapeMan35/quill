@@ -1,0 +1,2 @@
+// error: `static<...>` wraps a `&` reference, like `static<&[]u8>`, but this wraps `i64`
+fn f(n: static<i64>) -> void {}

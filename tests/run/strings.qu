@@ -1,0 +1,63 @@
+// exit: 26
+// A string literal is a `&[]u8`, so it's read like any slice; a `u8` is unsigned
+fn count(s: &[]u8, c: u8) -> i64 {
+    i64 n = 0;
+    for (s) |b| {
+        if (b == c) {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+fn same(a: &[]u8, b: &[]u8) -> bool {
+    if (a.len != b.len) {
+        return false;
+    }
+    for (a, b) |x, y| {
+        if (x != y) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn capitals(s: &[]u8) -> i64 {
+    i64 n = 0;
+    for (s) |b| {
+        if (b >= 'A' && b <= 'Z') {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+fn main() -> i64 {
+    i64 total = count("banana", 'a');
+    &[]u8 word = "Hello, World";
+    total += capitals(word);
+    total += word.len;
+    if (same(word, "Hello, World")) {
+        total += 1;
+    }
+    if (!same(word, "Hello")) {
+        total += 1;
+    }
+    &[]u8 escaped = "tab\there\n\x41\\\"";
+    total += count(escaped, '\t') + count(escaped, '\x41') + count(escaped, '"');
+    if (word[4] == 'o') {
+        total += 1;
+    }
+    u8 big = 200;
+    if (big > 100) {
+        total += 1;
+    }
+    if (big / 2 == 100) {
+        total += 1;
+    }
+    // The literal takes the type of the other side
+    if (100 < big) {
+        total += 1;
+    }
+    return total;
+}

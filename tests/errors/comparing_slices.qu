@@ -1,0 +1,4 @@
+// error: `==` compares numbers, bytes and `bool`s, but got `&[]u8`
+fn f(a: &[]u8, b: &[]u8) -> bool {
+    return a == b;
+}

@@ -100,7 +100,7 @@ pub const Expr = union(enum) {
     fallback: *const Fallback, // maybe orelse other
     other: []const Expr,
 
-    pub const Literal = enum { integer, float, string, boolean, null };
+    pub const Literal = union(enum) { integer: []const u8, float, string, char, boolean, null }; // integer: its digits
     pub const Field = struct { value: Expr, name: []const u8 };
     pub const Borrowed = struct { value: Expr, exclusive: bool };
     pub const Binary = struct { op: []const u8, left: Expr, right: Expr };
@@ -149,6 +149,37 @@ pub const StructDecl = struct {
         return false;
     }
 };
+
+// The bytes between the quotes of a string or char literal, with escapes turned into what they stand
+// for. Null for an escape that isn't one of \n \t \r \0 \\ \' \" \xNN.
+pub fn unescape(arena: std.mem.Allocator, quoted: []const u8) std.mem.Allocator.Error!?[]const u8 {
+    const raw = quoted[1 .. quoted.len - 1];
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < raw.len) : (i += 1) {
+        if (raw[i] != '\\') {
+            try out.append(arena, raw[i]);
+            continue;
+        }
+        i += 1;
+        if (i >= raw.len) return null;
+        try out.append(arena, switch (raw[i]) {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            '0' => 0,
+            '\\', '\'', '"' => raw[i],
+            'x' => blk: {
+                if (i + 2 >= raw.len) return null;
+                const byte = std.fmt.parseInt(u8, raw[i + 1 .. i + 3], 16) catch return null;
+                i += 2;
+                break :blk byte;
+            },
+            else => return null,
+        });
+    }
+    return out.items;
+}
 
 // Like Zig's `std.mem.Allocator`; `main` is given one
 pub const allocator_type = "Allocator";

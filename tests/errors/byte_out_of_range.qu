@@ -1,0 +1,4 @@
+// error: `300` doesn't fit in a `u8`, which holds 0 to 255
+fn f() -> void {
+    u8 b = 300;
+}

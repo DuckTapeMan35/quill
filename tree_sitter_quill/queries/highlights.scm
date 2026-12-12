@@ -44,6 +44,7 @@
 (integer) @number
 (float) @number.float
 (string) @string
+(char) @character
 (boolean) @boolean
 (null) @constant.builtin
 (comment) @comment @spell

@@ -93,6 +93,7 @@ const Kind = enum {
     integer,
     float,
     string,
+    char,
     boolean,
     null,
     error_value,
@@ -156,7 +157,12 @@ const Lowerer = struct {
 
     fn report(l: *Lowerer, node: ts.Node, message: []const u8) Allocator.Error!void {
         const p = node.startPoint();
-        try l.diagnostics.append(l.arena, .{ .line = p.row + 1, .column = p.column + 1, .message = message });
+        const d: Diagnostic = .{ .line = p.row + 1, .column = p.column + 1, .message = message };
+        // The types system's view of an expression is made more than once
+        for (l.diagnostics.items) |old| {
+            if (old.line == d.line and old.column == d.column and eql(old.message, d.message)) return;
+        }
+        try l.diagnostics.append(l.arena, d);
     }
 
     fn collect_globals(l: *Lowerer, root: ts.Node) Allocator.Error!void {
@@ -258,6 +264,11 @@ const Lowerer = struct {
 
     fn type_of(l: *Lowerer, effects: []const Effect) ?Var {
         for (effects) |e| {
+            // `static<&Bar>` is a `&Bar` to data that's there for the whole run
+            if (eql(e.name, "static") and e.args.len == 1) return .{
+                .type = std.mem.trimStart(u8, e.args[0], "&*"),
+                .is_ref = true,
+            };
             const is_ref = eql(e.name, "ref") or eql(e.name, "refmut");
             // A pointer's methods are those of what it points to
             if ((is_ref or eql(e.name, "own")) and e.args.len == 1) return .{
@@ -534,6 +545,12 @@ const Lowerer = struct {
             try out.append(l.arena, .{ .none = x });
             return true;
         }
+        // A string literal is lent for as long as the program runs, so its loan never ends
+        if (kind(value) == .string) {
+            if (replace) |r| try out.append(l.arena, r);
+            try out.append(l.arena, .{ .borrow = .{ .ref = x, .target = l.text(value) } });
+            return true;
+        }
         if (kind(value) == .orelse_expression) {
             try l.fallback(out, x, value, replace);
             return true;
@@ -677,7 +694,7 @@ const Lowerer = struct {
                         }
                         c.on_error = .{ .replace = replacement };
                     },
-                    .integer, .float, .string, .boolean, .null => c.on_error = .{ .replace = null },
+                    .integer, .float, .string, .char, .boolean, .null => c.on_error = .{ .replace = null },
                     .switch_expression => {
                         try l.report(handler, "a `switch` on the error needs it caught: `catch |e| switch (e) { ... }`");
                         return null;
@@ -958,6 +975,7 @@ const Lowerer = struct {
     fn operand(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!?Arg {
         switch (kind(node)) {
             .identifier, .self => return .{ .value = l.text(node) },
+            .string => return .{ .ref = l.text(node) },
             // `free(buf.data)` passes the field itself
             .field_expression, .index_expression, .dereference_expression => if (try l.path_of(node)) |x| {
                 try l.index_reads(out, node);
@@ -998,7 +1016,7 @@ const Lowerer = struct {
     fn reads(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         switch (kind(node)) {
             .identifier, .self => try out.append(l.arena, .{ .read = l.text(node) }),
-            .integer, .float, .string, .boolean, .null, .error_value, .comment => {},
+            .integer, .float, .string, .char, .boolean, .null, .error_value, .comment => {},
             .field_expression, .index_expression, .dereference_expression => if (try l.path_of(node)) |x| {
                 try l.index_reads(out, node);
                 try out.append(l.arena, .{ .read = x });
@@ -1023,9 +1041,25 @@ const Lowerer = struct {
     fn expr(l: *Lowerer, node: ts.Node) Allocator.Error!Expr {
         switch (kind(node)) {
             .identifier, .self => return .{ .name = l.text(node) },
-            .integer => return .{ .literal = .integer },
+            .integer => return .{ .literal = .{ .integer = l.text(node) } },
             .float => return .{ .literal = .float },
-            .string => return .{ .literal = .string },
+            .string => {
+                _ = try l.bytes_of(node);
+                return .{ .literal = .string };
+            },
+            .char => {
+                if (try l.bytes_of(node)) |bytes| if (bytes.len != 1) {
+                    try l.report(
+                        node,
+                        try std.fmt.allocPrint(
+                            l.arena,
+                            "`{s}` is {d} bytes, but a character literal is one",
+                            .{ l.text(node), bytes.len },
+                        ),
+                    );
+                };
+                return .{ .literal = .char };
+            },
             .boolean => return .{ .literal = .boolean },
             .null => return .{ .literal = .null },
             .parenthesized_expression => return l.expr(node.namedChild(0).?),
@@ -1135,6 +1169,13 @@ const Lowerer = struct {
         }
     }
 
+    fn bytes_of(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
+        return try syntax.unescape(l.arena, l.text(node)) orelse {
+            try l.report(node, "this has an escape that isn't one of \\n \\t \\r \\0 \\\\ \\' \\\" \\xNN");
+            return null;
+        };
+    }
+
     fn callee_name(l: *Lowerer, callee: ts.Node) Allocator.Error!?[]const u8 {
         if (kind(callee) == .identifier) return l.text(callee);
         if (kind(callee) != .field_expression) return null;
@@ -1213,7 +1254,7 @@ fn kind_of_capture(capture: ts.Node) Arg.Kind {
 
 fn ref_kind_of(effects: []const Effect) Arg.Kind {
     for (effects) |e| {
-        if (eql(e.name, "ref")) return .ref;
+        if (eql(e.name, "ref") or eql(e.name, "static")) return .ref;
         if (eql(e.name, "refmut")) return .ref_mut;
     }
     return .value;

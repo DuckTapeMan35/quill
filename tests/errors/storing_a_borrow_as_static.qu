@@ -1,0 +1,8 @@
+// error: `.text` of `Token` is `static<&[]u8>`, but it's given `&[]u8`
+const Token = struct {
+    text: static<&[]u8>,
+};
+
+fn f(w: &[]u8) -> void {
+    Token t = .{ .text = w };
+}

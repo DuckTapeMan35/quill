@@ -8,7 +8,7 @@ const Expr = syntax.Expr;
 const FnDecl = syntax.FnDecl;
 const StructDecl = syntax.StructDecl;
 
-const primitives = [_][]const u8{ "i64", "f64", "bool", "void" };
+const primitives = [_][]const u8{ "i64", "f64", "u8", "bool", "void" };
 
 // Effects the other systems claim. Anything that is neither one of these nor a type is unknown.
 const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from" };
@@ -20,6 +20,7 @@ const Type = struct {
     wrapper: Wrapper = .none,
     name: []const u8,
     nullable: bool = false,
+    static: bool = false, // a `&` to data that's there for the whole run and never changes
 
     const Wrapper = enum { none, own, ref, refmut };
 
@@ -29,7 +30,7 @@ const Type = struct {
     }
 
     fn eql(a: Type, b: Type) bool {
-        return a.wrapper == b.wrapper and a.nullable == b.nullable and std.mem.eql(u8, a.name, b.name);
+        return a.wrapper == b.wrapper and a.nullable == b.nullable and a.static == b.static and std.mem.eql(u8, a.name, b.name);
     }
 
     fn unwrapped(t: Type) Type {
@@ -47,22 +48,27 @@ const Type = struct {
     }
 
     fn is_number(t: Type) bool {
-        return t.is("i64") or t.is("f64");
+        return t.is("i64") or t.is("f64") or t.is("u8");
     }
 
     // `&[3]Point` passes as `&[]Point`: a borrowed array is a slice of all of it. Only a value that may be
-    // null takes `null`, or another that may be null.
+    // null takes `null`, or another that may be null. Static data fits wherever a `&` does, but only
+    // static data fits where it's wanted.
     fn accepts(want: Type, got: Type) bool {
         if (got.is_null()) return want.nullable;
         if (got.nullable and !want.nullable) return false;
-        const w = want.unwrapped();
-        const g = got.unwrapped();
+        if (want.static and !got.static) return false;
+        var w = want.unwrapped();
+        var g = got.unwrapped();
+        w.static = false;
+        g.static = false;
         if (g.eql(w)) return true;
         return w.wrapper == g.wrapper and w.wrapper != .none and fits(w.name, g.name);
     }
 
     pub fn format(t: Type, w: *std.Io.Writer) std.Io.Writer.Error!void {
         if (t.nullable) try w.writeAll("?");
+        if (t.static) return w.print("static<&{s}>", .{t.name});
         switch (t.wrapper) {
             .none => try w.writeAll(t.name),
             .own => try w.print("own<{s}>", .{t.name}),
@@ -226,6 +232,12 @@ const System = struct {
     }
 
     fn type_from(s: *System, e: Effect) ?Type {
+        if (std.mem.eql(u8, e.name, "static") and e.args.len == 1) {
+            var t = s.element_type(e.args[0]) orelse return null;
+            if (t.wrapper != .ref) return null;
+            t.static = true;
+            return t;
+        }
         const wrapper = std.meta.stringToEnum(Type.Wrapper, e.name);
         if (wrapper) |w| if (w != .none and e.args.len == 1) {
             return if (s.is_type(e.args[0])) .{ .wrapper = w, .name = e.args[0] } else null;
@@ -302,6 +314,20 @@ const System = struct {
     }
 
     fn report_unknown(s: *System, e: Effect) Allocator.Error!void {
+        if (std.mem.eql(u8, e.name, "static")) {
+            const inner = if (e.args.len == 1) e.args[0] else "";
+            if (std.mem.startsWith(u8, inner, "&mut")) {
+                return s.report("static data never changes, so it can't be borrowed with `&mut`", "write `static<&...>`");
+            }
+            if (std.mem.startsWith(u8, inner, "&")) return s.report(
+                try s.print("unknown type `{s}`", .{inner[1..]}),
+                null,
+            );
+            return s.report(
+                try s.print("`static<...>` wraps a `&` reference, like `static<&[]u8>`, but this wraps `{s}`", .{inner}),
+                "a plain value is copied, so it has nothing to keep alive",
+            );
+        }
         if (std.meta.stringToEnum(Type.Wrapper, e.name)) |w| if (w != .none and e.args.len == 1) {
             return s.report(try s.print("unknown type `{s}`", .{std.mem.trimStart(u8, e.args[0], "*")}), null);
         };
@@ -364,11 +390,13 @@ const System = struct {
         switch (e) {
             .name => |x| return s.type_of_name(x),
             .literal => |l| return switch (l) {
-                .integer => .{ .name = "i64" },
+                .integer => |digits| try s.type_of_integer(digits, want),
                 .float => .{ .name = "f64" },
+                .char => .{ .name = "u8" },
                 .boolean => .{ .name = "bool" },
                 .null => .{ .name = "null" },
-                .string => null,
+                // Its bytes are there for as long as the program runs, and can't be written
+                .string => .{ .wrapper = .ref, .name = "[]u8", .static = true },
             },
             .field => |f| {
                 const t = try s.present(try s.type_of(f.value, null) orelse return null, "it has no fields") orelse return null;
@@ -390,9 +418,9 @@ const System = struct {
             .binary => |b| return s.type_of_binary(b.*),
             .unary => |u| {
                 const t = try s.type_of(u.value, null) orelse return null;
-                const ok = if (std.mem.eql(u8, u.op, "!")) t.is("bool") else t.is_number();
+                const ok = if (std.mem.eql(u8, u.op, "!")) t.is("bool") else t.is("i64") or t.is("f64");
                 if (!ok) {
-                    const needs = if (std.mem.eql(u8, u.op, "!")) "a `bool`" else "a number";
+                    const needs = if (std.mem.eql(u8, u.op, "!")) "a `bool`" else "an `i64` or an `f64`";
                     try s.report(try s.print("`{s}` needs {s}, but this is `{f}`", .{ u.op, needs, t }), null);
                     return null;
                 }
@@ -448,6 +476,16 @@ const System = struct {
         }
     }
 
+    // An integer literal is an `i64`, or a `u8` where one is wanted, if it fits
+    fn type_of_integer(s: *System, digits: []const u8, want: ?Type) Allocator.Error!Type {
+        const w = (want orelse return .{ .name = "i64" }).unwrapped();
+        if (!w.is("u8")) return .{ .name = "i64" };
+        const plain = try std.mem.replaceOwned(u8, s.arena, digits, "_", "");
+        const n = std.fmt.parseInt(u64, plain, 10) catch std.math.maxInt(u64);
+        if (n > 255) try s.report(try s.print("`{s}` doesn't fit in a `u8`, which holds 0 to 255", .{digits}), null);
+        return w;
+    }
+
     fn type_of_call(s: *System, c: Expr.Called) Allocator.Error!?Type {
         const f = s.find_fn(c.func orelse "") orelse {
             for (c.args) |a| _ = try s.type_of(a, null);
@@ -472,6 +510,13 @@ const System = struct {
                 );
                 if (got.is_null()) continue;
             }
+            if (w.static and !got.static) try s.report(
+                try s.print(
+                    "`{s}` takes `{s}` as static data, which is there for the whole run, but it's given `{f}`",
+                    .{ f.name, param.name, got },
+                ),
+                "pass a string literal, or something that's static already",
+            );
             if (!fits(w.base(), got.base())) {
                 try s.report(
                     try s.print(
@@ -486,8 +531,12 @@ const System = struct {
     }
 
     fn type_of_binary(s: *System, b: Expr.Binary) Allocator.Error!?Type {
-        const left = try s.type_of(b.left, null);
-        const right = try s.type_of(b.right, null);
+        // A literal on either side takes the other side's type: `c == 97` with `c: u8`
+        const left_literal = b.left == .literal and b.left.literal == .integer;
+        var left: ?Type = null;
+        if (!left_literal) left = try s.type_of(b.left, null);
+        const right = try s.type_of(b.right, left);
+        if (left_literal) left = try s.type_of(b.left, right);
         const is_logic = eql_any(b.op, &.{ "&&", "||" });
         const is_order = eql_any(b.op, &.{ "<", ">", "<=", ">=" });
         const is_equality = eql_any(b.op, &.{ "==", "!=" });
@@ -503,7 +552,14 @@ const System = struct {
         if (is_equality) {
             // `maybe == null`
             if ((l.is_null() and r.nullable) or (r.is_null() and l.nullable)) return result;
-            if (!l.eql(r)) try s.report(try s.print("`{s}` compares values of the same type, but got `{f}` and `{f}`", .{ b.op, l, r }), null);
+            if (!l.eql(r)) {
+                try s.report(try s.print("`{s}` compares values of the same type, but got `{f}` and `{f}`", .{ b.op, l, r }), null);
+            } else if (!l.is_number() and !l.is("bool")) {
+                try s.report(
+                    try s.print("`{s}` compares numbers, bytes and `bool`s, but got `{f}`", .{ b.op, l }),
+                    "compare what's inside one by one",
+                );
+            }
             return result;
         }
         // Arithmetic and ordering: two numbers of the same type, with no conversions
@@ -571,7 +627,7 @@ const System = struct {
             const field_type = s.declared_type(field.effects);
             const got = try s.type_of(f.value, field_type) orelse continue;
             const ft = field_type orelse continue;
-            if (!got.eql(ft) and !(got.is_null() and ft.nullable)) {
+            if (!ft.accepts(got)) {
                 try s.report(try s.print("`.{s}` of `{s}` is `{f}`, but it's given `{f}`", .{ f.name, st.name, ft, got }), null);
             }
         }

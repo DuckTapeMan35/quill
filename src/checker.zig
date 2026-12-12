@@ -143,7 +143,7 @@ fn root(x: []const u8) []const u8 {
 }
 
 fn param_kind(p: Param) Arg.Kind {
-    if (has_effect(p.effects, "ref")) return .ref;
+    if (has_effect(p.effects, "ref") or has_effect(p.effects, "static")) return .ref;
     if (has_effect(p.effects, "refmut")) return .ref_mut;
     return .value;
 }
@@ -156,7 +156,7 @@ fn why_passed(p: Param, owned: bool) []const u8 {
 }
 
 fn return_kind(f: *const FnDecl) ?Arg.Kind {
-    if (has_effect(f.returns, "ref")) return .ref;
+    if (has_effect(f.returns, "ref") or has_effect(f.returns, "static")) return .ref;
     if (has_effect(f.returns, "refmut")) return .ref_mut;
     return null;
 }
@@ -296,6 +296,7 @@ const Checker = struct {
     fn check_borrows_from(c: *Checker, x: []const u8, r: []const u8) Allocator.Error!void {
         const f = c.self;
         const from = f.params[from_index(f) orelse return].name;
+        if (c.lasts(r)) return;
         if (std.mem.eql(u8, r, from) or (c.local_refs.contains(r) and c.borrows_from(r, from))) return;
         try c.report(
             try c.print("`{s}` doesn't borrow from `{s}`, but `{s}` returns a reference from `{s}`", .{ x, from, f.name, from }),
@@ -572,6 +573,7 @@ const Checker = struct {
         try c.check_loans(x, true, try c.print("write `{s}`", .{root(x)}));
         if (c.ref_kind(x) == .ref) {
             const r = c.ref_name(x).?;
+            if (c.lasts(r)) return c.report(try c.print("`{s}` points at static data, which never changes", .{r}), null);
             try c.report(
                 try c.print("`{s}` is a `&` reference, so it can't be written through", .{r}),
                 try c.make_mut_help(r),
@@ -760,6 +762,13 @@ const Checker = struct {
                 try c.report(
                     try c.print("can't take `&mut {s}` from a `&` reference", .{x}),
                     try c.make_mut_help(x),
+                );
+                continue;
+            }
+            if (a == .ref and is_string(x) and param_kind(p) == .ref_mut) {
+                try c.report(
+                    try c.print("`{s}` is a string literal, which can't be written, but `{s}` may change it", .{ x, callee.name }),
+                    "give it an array of your own, e.g. `[3]u8 bytes = .{ 'a', 'b', 'c' };`",
                 );
                 continue;
             }
@@ -1105,21 +1114,38 @@ const Checker = struct {
         for (c.self.params) |p| {
             if (std.mem.eql(u8, p.name, r)) return param_kind(p);
         }
-        return null;
+        // Declared `static<&T>`
+        return .ref;
     }
 
-    // The reference a path goes through: `r` for `r.x`, or `c.list` for `c.list.len` when `list` is a reference field
+    // The reference a path goes through: `r` for `r.x`, `c.list` for `c.list.len` when `list` is a reference
+    // field, or `t.text` for `t.text[0]` when `text` is static
     fn ref_name(c: *Checker, path: []const u8) ?[]const u8 {
         const x = root(path);
         for (c.self.params) |p| {
-            if (std.mem.eql(u8, p.name, x)) return if (param_kind(p) == .value) null else x;
+            if (std.mem.eql(u8, p.name, x) and param_kind(p) != .value) return x;
         }
         var end = x.len;
         while (true) {
-            if (c.local_refs.contains(path[0..end])) return path[0..end];
+            if (c.local_refs.contains(path[0..end]) or c.is_static(path[0..end])) return path[0..end];
             if (end == path.len) return null;
             end = std.mem.indexOfScalarPos(u8, path, end + 1, '.') orelse path.len;
         }
+    }
+
+    fn is_static(c: *Checker, x: []const u8) bool {
+        const effects = (c.effects_of(x) catch return false) orelse return false;
+        return has_effect(effects, "static");
+    }
+
+    // Static data outlives every loan, so a reference to it can stand in for any
+    fn lasts(c: *Checker, r: []const u8) bool {
+        var at = r;
+        for (0..c.local_refs.count() + 1) |_| {
+            if (is_string(at) or c.is_static(at)) return true;
+            at = (c.local_refs.get(at) orelse return false).target;
+        }
+        return false;
     }
 
     fn refs_under(c: *Checker, x: []const u8) Allocator.Error![]const []const u8 {
@@ -1404,6 +1430,10 @@ fn contains(names: []const []const u8, x: []const u8) bool {
         if (std.mem.eql(u8, n, x)) return true;
     }
     return false;
+}
+
+fn is_string(x: []const u8) bool {
+    return x.len > 0 and x[0] == '"';
 }
 
 fn is_param(f: *const FnDecl, x: []const u8) bool {

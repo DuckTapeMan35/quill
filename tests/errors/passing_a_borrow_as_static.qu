@@ -1,0 +1,6 @@
+// error: `keep` takes `s` as static data, which is there for the whole run, but it's given `&[]u8`
+fn keep(s: static<&[]u8>) -> void {}
+
+fn f(w: &[]u8) -> void {
+    keep(w);
+}

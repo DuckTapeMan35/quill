@@ -21,7 +21,7 @@
   - *An effect nobody claims is an error.* This catches typos and is where user-defined systems will plug in.
   - *Failure atomicity.* A function that fails has no effect on its caller's state. Effects in signatures
     describe the success path only.
-  - The known types are `i64`, `f64`, `bool`, `void`, `Allocator`, declared structs, and arrays and
+  - The known types are `i64`, `f64`, `u8`, `bool`, `void`, `Allocator`, declared structs, and arrays and
     slices of them. Every value (parameter, return value, field, declaration) has exactly one type,
     possibly wrapped: `own<Bar>`, `&Bar`, `&mut Bar`.
   - A name that is neither a type nor an effect some system claims is an error.
@@ -71,6 +71,8 @@
   - Effects can imply others, wherever they're written: `irrevocable` implies `fails` and `io`. So
     `-> $void`, `-> irrevocable: void` and `-> [fails, io, irrevocable]: void` all mean the same.
   - `&T` and `&mut T`: shorthand for `ref<T>` and `refmut<T>`
+  - `static<&T>`: a `&T` to data that's there for the whole run and never changes, like a string
+    literal's bytes.
   - `~T`: shorthand for `own<T>`
   - A single call effect needs no brackets: `-> io: !void` is `-> [io, fails]: void`.
 
@@ -230,6 +232,9 @@
   - A field read through a reference is the field's value, not a reference to it: returning it from a
     function that returns `&Item` takes `return &list.head;`.
   - There are no implicit number conversions: `i64 n = 1.5;` and `f64 x = 1;` are errors.
+  - An integer literal is an `i64`, or a `u8` where one is wanted, if it fits: `u8 b = 200;`, `c == 97`.
+    That's how a literal is typed, not a conversion, so `u8 b = n;` with `n: i64` is still an error.
+  - `==` and `!=` compare numbers, bytes and `bool`s.
 
   @code quill
   const Buffer = struct {
@@ -263,6 +268,9 @@
   - A borrowed array passes as a slice of all of it: `&[3]Point` fits where `&[]Point` is wanted.
   - Items of a `struct: own` must be written owned: `[2]~File`, not `[2]File`.
   - Not built yet: arrays of references, and owned slices, which need allocators that make arrays.
+  - A string is a slice of bytes, as in Zig. A literal like `"path.txt"` is a `static<&[]u8>`: its bytes
+    are there for the program's whole run and can't be written. `'a'` is a `u8`. Both take the escapes
+    `\n \t \r \0 \\ \' \" \xNN`.
 
 * Errors and rollback
   - A function returns an error like Zig: `return error.TooBig;`. `error` is a keyword, so an error return is
@@ -331,6 +339,13 @@
    - `from<x>` must name a reference parameter, and a `&mut` result needs `x` to be `&mut`. The returned
      reference has the kind of the return, not of the argument: `peek_mut(m)` gives a `&mut` loan,
      `peek(&bar)` a `&` one.
+   - A `static<&T>` borrows nothing, since what it points at outlives everything and never changes. A
+     function can return one without `from<...>`, and the caller's result carries no loan. A struct
+     field that's `static<...>` adds no loan to its struct.
+   - Static data fits wherever a `&` is wanted, including where `from<x>` is declared, since it outlives
+     any loan. A borrow can't stand in for static data: returning, storing or passing one where
+     `static<...>` is wanted is an error.
+   - Only a `&` can be static: `static<&mut T>` and `static<i64>` are errors.
    - Loans pass through chains: if `r` borrows `list` and `item = first(r)`, then `item` borrows `list`.
    - A reference into a borrowed parameter needs no loan: the caller already guarantees it for the call.
    - A loan lasts until the reference's last use, not until the end of the scope.
@@ -533,9 +548,12 @@
      as in Zig. Any other `?T` is the `T` and whether it's there. A value given where a `?T` is wanted
      is wrapped. `if (maybe) |p|` and `orelse` branch on whether it's there. `|&p|` points at what
      `maybe` holds, in place.
+   - A `u8` is unsigned, so it divides and compares unsigned. A string literal's bytes are a constant,
+     given as a slice of all of it.
+   - A run test that's still running after 10 seconds fails, rather than holding up the rest.
 
 ** Not built yet
-   - Strings.
+   - Owned strings, which come with owned slices.
    - The backend writes a temporary object file beside the output for `zig cc` to link. It moves into a
      build directory once there are incremental builds, and goes away when quill links by itself.
    - Running out of memory for the undo log panics. Making it an error would take reserving the space
@@ -590,3 +608,5 @@
         are generics.
   - ( ) Converting between `i64` and `f64`: there are no implicit conversions, so it needs an explicit
         form, like Zig's `@floatFromInt` and `@intFromFloat`.
+  - ( ) Rebinding a reference (`s = "other";` with `s: static<&[]u8>`, or `r = &y;`) counts as writing
+        through it today. The two should be told apart.

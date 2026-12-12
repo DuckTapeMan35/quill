@@ -207,6 +207,7 @@ module.exports = grammar({
       $.integer,
       $.float,
       $.string,
+      $.char,
       $.boolean,
       $.null,
       $.error_value,
@@ -329,7 +330,10 @@ module.exports = grammar({
     null: (_) => 'null',
     integer: (_) => /\d[\d_]*/,
     float: (_) => /\d[\d_]*\.\d[\d_]*/,
-    string: (_) => seq('"', repeat(choice(/[^"\\\n]+/, /\\./)), '"'),
+    // "banana"    "two\nlines"    "\x41"
+    string: (_) => token(seq('"', repeat(choice(/[^"\\\n]/, /\\x[0-9a-fA-F]{2}/, /\\./)), '"')),
+    // 'a'    '\n'    '\x41'
+    char: (_) => token(seq("'", choice(/[^'\\\n]/, /\\x[0-9a-fA-F]{2}/, /\\./), "'")),
     identifier: (_) => /[a-zA-Z_][a-zA-Z0-9_]*/,
   },
 });

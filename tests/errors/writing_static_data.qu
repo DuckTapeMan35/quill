@@ -1,0 +1,4 @@
+// error: `s` points at static data, which never changes
+fn f(s: static<&[]u8>) -> void {
+    s[0] = 1;
+}

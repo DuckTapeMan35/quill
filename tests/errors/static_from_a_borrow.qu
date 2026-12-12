@@ -1,0 +1,4 @@
+// error: this returns `&[]u8`, but the function returns `static<&[]u8>`
+fn f(word: &[]u8) -> static<&[]u8> {
+    return word;
+}

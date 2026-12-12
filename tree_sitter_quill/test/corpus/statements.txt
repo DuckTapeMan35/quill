@@ -463,3 +463,35 @@ fn f() -> !void {
             (switch_arm
               body: (arm_return
                 (identifier)))))))))
+
+================================================================================
+String and character literals
+================================================================================
+
+fn f() -> void {
+    &[]u8 s = "a b\t\"c\"";
+    u8 c = '\x41';
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters)
+    return: (return_spec
+      value: (effect
+        name: (identifier)))
+    body: (block
+      (declaration
+        effects: (effect
+          target: (effect
+            element: (effect
+              name: (identifier))))
+        name: (identifier)
+        value: (string))
+      (declaration
+        effects: (effect
+          name: (identifier))
+        name: (identifier)
+        value: (char)))))

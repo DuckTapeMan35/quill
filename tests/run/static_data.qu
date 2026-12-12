@@ -1,0 +1,29 @@
+// exit: 33
+// Static data can be returned and kept in structs without borrowing from anything
+const Token = struct {
+    text: static<&[]u8>,
+    line: i64 = 0,
+};
+
+fn kind_name(k: i64) -> static<&[]u8> {
+    if (k == 0) {
+        return "circle";
+    }
+    return "square";
+}
+
+fn token(k: i64, line: i64) -> Token {
+    return .{ .text = kind_name(k), .line = line };
+}
+
+fn main() -> i64 {
+    [3]Token tokens = .{ token(0, 1), token(1, 2), token(0, 3) };
+    i64 total = 0;
+    for (tokens) |t| {
+        total += t.text.len + t.line;
+    }
+    if (tokens[1].text[0] == 's') {
+        total += 9;
+    }
+    return total;
+}

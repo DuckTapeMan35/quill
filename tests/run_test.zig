@@ -4,6 +4,9 @@ const config = @import("config");
 
 const io = std.testing.io;
 
+// A program that hangs fails, rather than stopping the whole run
+const seconds_allowed = 10;
+
 // The first line: `// exit: N`, or `// panic: message`
 const Expected = union(enum) {
     exit: u8,
@@ -75,7 +78,19 @@ test "each run program exits as its first line says" {
                     break;
                 },
             }
-            const result = try std.process.run(alloc, io, .{ .argv = &.{exe} });
+            const allowed: std.Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(seconds_allowed), .clock = .awake } };
+            const result = std.process.run(
+                alloc,
+                io,
+                .{ .argv = &.{exe}, .timeout = allowed.toDeadline(io) },
+            ) catch |err| switch (err) {
+                error.Timeout => {
+                    std.debug.print("FAIL run/{s} ({s}): still running after {d} seconds\n", .{ name, mode, seconds_allowed });
+                    failures += 1;
+                    continue;
+                },
+                else => |e| return e,
+            };
             if (!expected.met(result)) {
                 std.debug.print("FAIL run/{s} ({s}): ended with {any}, expected {f}\n{s}", .{ name, mode, result.term, expected, result.stderr });
                 failures += 1;
