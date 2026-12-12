@@ -43,6 +43,9 @@ pub const OnError = union(enum) {
     propagate, // try f(x);
     handle: []const Stmt, // f(x) catch { ... };
     replace: ?*const Call, // f(x) catch g(y)   null: a value that touches no state, f(x) catch 0
+    cases: []const Case, // f(x) catch |e| switch (e) { ... }   f(x) catch |e| { ... }
+
+    pub const Case = struct { errors: []const []const u8 = &.{}, body: []const Stmt, gives: bool = false };
 };
 
 pub const Call = struct {
@@ -71,8 +74,10 @@ pub const Stmt = union(enum) {
     ret_value: []const u8,
     ret_computed,
     ret_error: []const u8, // return error.Name;
+    ret_caught: Caught, // return e;   passes on the error a `catch` caught
 
     pub const Borrow = struct { ref: []const u8, target: []const u8, exclusive: bool = false };
+    pub const Caught = struct { func: []const u8, errors: []const []const u8 = &.{}, rest: bool = false };
     pub const LetCall = struct { name: []const u8, call: Call };
     pub const Share = struct { name: []const u8, source: []const u8 };
     pub const Capture = struct { name: []const u8, source: []const u8, kind: Arg.Kind };

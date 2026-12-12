@@ -218,6 +218,7 @@ module.exports = grammar({
       $.try_expression,
       $.catch_expression,
       $.orelse_expression,
+      $.switch_expression,
       $.struct_literal,
       $.array_literal,
       $.index_expression,
@@ -275,12 +276,33 @@ module.exports = grammar({
 
     try_expression: ($) => prec(PREC.unary, seq('try', field('value', $._expression))),
 
-    // flush(bar) catch { ... }    load() catch empty()
+    // flush(bar) catch { ... }    load() catch empty()    load() catch |e| switch (e) { ... }
     catch_expression: ($) => prec.left(seq(
       field('value', $._expression),
       'catch',
+      optional(seq('|', field('capture', $.identifier), '|')),
       field('handler', choice($.block, $._expression)),
     )),
+
+    // switch (e) { error.NotFound => Bar.empty(), error.Full, error.Busy => { ... }, else => return e, }
+    switch_expression: ($) => seq(
+      'switch',
+      '(',
+      field('value', $._expression),
+      ')',
+      '{',
+      commaSep($.switch_arm),
+      '}',
+    ),
+
+    switch_arm: ($) => seq(
+      choice(field('default', 'else'), commaSep1(field('pattern', $.error_value))),
+      '=>',
+      field('body', choice($.block, $.arm_return, $._expression)),
+    ),
+
+    // An arm can leave the function: `else => return e,`
+    arm_return: ($) => seq('return', optional($._expression)),
 
     // maybe orelse fallback
     orelse_expression: ($) => prec.left(seq(

@@ -72,7 +72,7 @@ const System = struct {
                 _ = try s.block(l.body, inside);
                 return inside;
             },
-            .ret_error => {
+            .ret_error, .ret_caught => {
                 try s.fails_here(path);
                 return null;
             },
@@ -93,6 +93,11 @@ const System = struct {
                 return after;
             },
             .handle => |handler| return merge(after, try s.block(handler, failed)).?,
+            .cases => |cases| {
+                var out: ?Path = after;
+                for (cases) |case| out = merge(out, try s.block(case.body, failed));
+                return out.?;
+            },
             .replace => |replacement| {
                 const replaced = if (replacement) |r| try s.call(r.*, failed) else failed;
                 return merge(after, replaced).?;
@@ -130,6 +135,9 @@ const System = struct {
             .cannot_fail, .propagate => null,
             .handle => |handler| s.first_io(handler),
             .replace => |replacement| if (replacement) |r| s.call_io(r.*) else null,
+            .cases => |cases| for (cases) |case| {
+                if (s.first_io(case.body)) |found| break found;
+            } else null,
         };
     }
 };

@@ -27,6 +27,7 @@ const Entry = union(enum) {
         addr: [*]u8,
         size: usize, // 0 once forgotten
         at: usize, // where the old bytes start in `saved`
+        before: ?usize, // the entry that saved `addr` before this one, if any
     },
     created: Block, // undone by freeing it
     destroyed: Block, // freed once nothing can undo it
@@ -35,7 +36,10 @@ const Entry = union(enum) {
 const gpa = std.heap.smp_allocator;
 var entries: std.ArrayList(Entry) = .empty;
 var saved: std.ArrayList(u8) = .empty;
-var open_calls: usize = 0;
+// Where each open call's entries start, innermost last
+var marks: std.ArrayList(usize) = .empty;
+// The latest entry that saved each address
+var latest: std.AutoHashMapUnmanaged(usize, usize) = .empty;
 var live_blocks: usize = 0; // only counted in debug builds
 
 const heap: Allocator = std.heap.smp_allocator;
@@ -45,19 +49,39 @@ export fn quill_heap() *const Allocator {
 }
 
 export fn quill_begin() usize {
-    open_calls += 1;
-    return entries.items.len;
+    const mark = entries.items.len;
+    marks.append(gpa, mark) catch out_of_memory();
+    return mark;
+}
+
+fn out_of_memory() noreturn {
+    @panic("out of memory for the undo log");
 }
 
 fn log(entry: Entry) void {
-    entries.append(gpa, entry) catch @panic("out of memory for the undo log");
+    entries.append(gpa, entry) catch out_of_memory();
 }
 
+// An undo puts back what was there when the innermost call began, which an earlier save in that call
+// already holds. So within one call, each address is saved once, however often it's written.
 export fn quill_save(addr: [*]u8, size: usize) void {
-    if (open_calls == 0) return;
+    if (marks.items.len == 0) return;
+    const before = latest.get(@intFromPtr(addr));
+    if (saved_at(before, addr, size, marks.items[marks.items.len - 1], entries.items.len)) return;
     const at = saved.items.len;
-    saved.appendSlice(gpa, addr[0..size]) catch @panic("out of memory for the undo log");
-    log(.{ .write = .{ .addr = addr, .size = size, .at = at } });
+    saved.appendSlice(gpa, addr[0..size]) catch out_of_memory();
+    latest.put(gpa, @intFromPtr(addr), entries.items.len) catch out_of_memory();
+    log(.{ .write = .{ .addr = addr, .size = size, .at = at, .before = before } });
+}
+
+// Whether entry `i`, between `start` and `end`, saved these same bytes
+fn saved_at(i: ?usize, addr: [*]u8, size: usize, start: usize, end: usize) bool {
+    const index = i orelse return false;
+    if (index < start or index >= end) return false;
+    return switch (entries.items[index]) {
+        .write => |w| w.addr == addr and w.size == size,
+        else => false,
+    };
 }
 
 fn block_of(allocator: *const Allocator, memory: [*]u8, size: usize, alignment: usize) Block {
@@ -69,14 +93,14 @@ export fn quill_create(allocator: *const Allocator, size: usize, alignment: usiz
     var block = block_of(allocator, undefined, size, alignment);
     block.memory = allocator.rawAlloc(block.size, block.alignment, @returnAddress()) orelse return null;
     if (checks) live_blocks += 1;
-    if (open_calls > 0) log(.{ .created = block });
+    if (marks.items.len > 0) log(.{ .created = block });
     return block.memory;
 }
 
 export fn quill_destroy(allocator: *const Allocator, memory: [*]u8, size: usize, alignment: usize) void {
     const block = block_of(allocator, memory, size, alignment);
     // An undo might still need it
-    if (open_calls > 0) log(.{ .destroyed = block }) else release(block);
+    if (marks.items.len > 0) log(.{ .destroyed = block }) else release(block);
 }
 
 fn release(block: Block) void {
@@ -90,14 +114,57 @@ fn release(block: Block) void {
 }
 
 fn close_call() void {
-    open_calls -= 1;
-    if (open_calls > 0) return;
+    const mark = marks.pop().?;
+    if (marks.items.len > 0) return hand_over(mark, marks.items[marks.items.len - 1]);
     for (entries.items) |e| switch (e) {
         .destroyed => |block| release(block),
         else => {},
     };
     entries.clearRetainingCapacity();
     saved.clearRetainingCapacity();
+    latest.clearRetainingCapacity();
+}
+
+// The entries from `child` on now belong to the call whose entries start at `parent`. Where that call
+// saved the same bytes, its older copy is the one an undo needs, so the newer one goes, and so does any
+// write that was forgotten. The bytes left are moved down to stay in order.
+fn hand_over(child: usize, parent: usize) void {
+    var kept = child;
+    var bytes = saved.items.len;
+    for (entries.items[child..]) |e| {
+        if (e == .write) {
+            bytes = e.write.at;
+            break;
+        }
+    }
+    for (child..entries.items.len) |i| {
+        var e = entries.items[i];
+        if (e == .write) {
+            const w = &e.write;
+            if (w.size == 0 or saved_at(w.before, w.addr, w.size, parent, child)) {
+                unlink(i, w.addr, w.before);
+                continue;
+            }
+            std.mem.copyForwards(u8, saved.items[bytes..][0..w.size], saved.items[w.at..][0..w.size]);
+            w.at = bytes;
+            bytes += w.size;
+            if (latest.getPtr(@intFromPtr(w.addr))) |p| if (p.* == i) {
+                p.* = kept;
+            };
+        }
+        entries.items[kept] = e;
+        kept += 1;
+    }
+    entries.shrinkRetainingCapacity(kept);
+    saved.shrinkRetainingCapacity(bytes);
+}
+
+// Entry `i` is going, so the latest save of `addr` is the one before it again
+fn unlink(i: usize, addr: [*]u8, before: ?usize) void {
+    const key = @intFromPtr(addr);
+    const p = latest.getPtr(key) orelse return;
+    if (p.* != i) return;
+    if (before) |b| p.* = b else _ = latest.remove(key);
 }
 
 // A call that succeeded leaves its changes to the transaction around it
@@ -114,6 +181,7 @@ export fn quill_undo(mark: usize) void {
                     @memcpy(w.addr[0..w.size], saved.items[w.at..][0..w.size]);
                 }
                 saved.shrinkRetainingCapacity(w.at);
+                unlink(entries.items.len, w.addr, w.before);
             },
             .created => |block| release(block),
             // It was never freed, so dropping the entry is the whole undo
@@ -145,8 +213,8 @@ export fn quill_unequal_lengths(a: usize, b: usize) noreturn {
 
 export fn quill_exit() void {
     if (!checks) return;
-    if (open_calls != 0 or entries.items.len != 0) {
-        std.debug.panic("{d} calls still open and {d} entries still logged at exit", .{ open_calls, entries.items.len });
+    if (marks.items.len != 0 or entries.items.len != 0) {
+        std.debug.panic("{d} calls still open and {d} entries still logged at exit", .{ marks.items.len, entries.items.len });
     }
     if (live_blocks != 0) std.debug.panic("{d} allocations never freed", .{live_blocks});
 }
@@ -158,4 +226,89 @@ fn check_live(addr: [*]u8, frame: usize) void {
     if (a < frame + 2 * @sizeOf(usize) and a + (1 << 20) > frame) {
         @panic("undo would write into the frame of a call that has returned");
     }
+}
+
+const testing = std.testing;
+
+fn save(x: *i64) void {
+    quill_save(@ptrCast(x), @sizeOf(i64));
+}
+
+fn expect_closed() !void {
+    try testing.expectEqual(0, marks.items.len);
+    try testing.expectEqual(0, entries.items.len);
+}
+
+test "a call saves each address once, however often it writes it" {
+    var x: i64 = 1;
+    const mark = quill_begin();
+    for (0..1000) |_| {
+        save(&x);
+        x += 1;
+    }
+    try testing.expectEqual(1, entries.items.len);
+    quill_undo(mark);
+    try testing.expectEqual(1, x);
+    try expect_closed();
+}
+
+test "a call that succeeds leaves nothing its caller saved already" {
+    var x: i64 = 1;
+    const outer = quill_begin();
+    save(&x);
+    x = 2;
+    for (0..1000) |_| {
+        _ = quill_begin();
+        save(&x);
+        x += 1;
+        quill_end();
+    }
+    try testing.expectEqual(1, entries.items.len);
+    try testing.expectEqual(@sizeOf(i64), saved.items.len);
+    quill_undo(outer);
+    try testing.expectEqual(1, x);
+    try expect_closed();
+}
+
+test "an inner call's undo puts back what that call found" {
+    var x: i64 = 1;
+    const outer = quill_begin();
+    save(&x);
+    x = 2;
+    const inner = quill_begin();
+    save(&x);
+    x = 3;
+    quill_undo(inner);
+    try testing.expectEqual(2, x);
+    // Back in the outer call, which saved it already
+    save(&x);
+    x = 4;
+    try testing.expectEqual(1, entries.items.len);
+    quill_undo(outer);
+    try testing.expectEqual(1, x);
+    try expect_closed();
+}
+
+test "what a call hands over keeps its saved bytes" {
+    var a: i64 = 1;
+    var b: i64 = 10;
+    var c: i64 = 100;
+    const outer = quill_begin();
+    save(&a);
+    a = 2;
+    _ = quill_begin();
+    save(&b);
+    b = 20;
+    save(&a);
+    a = 3;
+    save(&c);
+    c = 200;
+    quill_end();
+    try testing.expectEqual(3, entries.items.len);
+    try testing.expectEqual(3 * @sizeOf(i64), saved.items.len);
+    quill_undo(outer);
+    try testing.expectEqual(1, a);
+    try testing.expectEqual(10, b);
+    try testing.expectEqual(100, c);
+    try expect_closed();
 }

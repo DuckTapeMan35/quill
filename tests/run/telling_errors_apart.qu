@@ -1,0 +1,49 @@
+// exit: 47
+// Each arm runs after the failed call is undone, so `bump`'s write to `v` is gone when its arm adds 1
+fn load(n: i64) -> !i64 {
+    if (n > 10) {
+        return error.TooBig;
+    }
+    if (n < 0) {
+        return error.Negative;
+    }
+    return n;
+}
+
+fn clamp(n: i64) -> i64 {
+    i64 m = load(n) catch |e| switch (e) {
+        error.TooBig => 10,
+        error.Negative => 0,
+    };
+    return m;
+}
+
+fn only_big(n: i64) -> !i64 {
+    i64 m = load(n) catch |e| switch (e) {
+        error.TooBig => 10,
+        else => return e,
+    };
+    return m;
+}
+
+fn bump(x: &mut i64) -> !void {
+    x.* += 100;
+    return error.Nope;
+}
+
+fn main() -> i64 {
+    i64 total = clamp(5) + clamp(50) + clamp(-3);
+    i64 a = only_big(-1) catch |e| switch (e) {
+        error.Negative => 20,
+    };
+    i64 b = only_big(99) catch |e| {
+        return 1;
+    };
+    i64 v = 1;
+    bump(&mut v) catch |e| switch (e) {
+        error.Nope => {
+            v += 1;
+        },
+    };
+    return total + a + b + v;
+}

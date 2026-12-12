@@ -274,6 +274,18 @@
     because the call was rolled back.
   - `f(x) catch { ... };` handles the error with a block. When the value is used, as in a declaration,
     the block must leave the function (`return ...;`), since a block produces no value.
+  - `f(x) catch |e| switch (e) { ... }` tells errors apart, as in Zig. An arm names one or more errors
+    (`error.Full, error.Busy => ...`) or is `else`, and is a value given in place of the call's result,
+    a block, or `return ...`. Each arm starts from the state before the call, like a `catch` block.
+  - `catch |e| { ... }` takes every error, and `return e;` passes the caught error on.
+  - Each function's errors are inferred from its body, as in Zig: the errors it returns, the ones it
+    passes on with `try`, and the ones `return e;` passes on from a `catch`. That's an arm's own errors,
+    or for `else`, those no other arm names. Recursion is followed until nothing more is added.
+  - A `switch` may name only errors the call can fail with, each once, and every one of them needs an
+    arm or an `else`. An `else` that nothing can reach is an error too.
+  - An extern's errors can't be known, so a `switch` on them needs an `else`. `alloc.create(T)` fails
+    with `error.OutOfMemory`.
+  - `switch` is only built for the error caught by `catch |e|` for now.
   - On the error path nothing needs cleaning up: the failed function is rolled back, and so is the caller
     if the error propagates.
   - A `catch` handler starts from the state *before* the call, because the call was rolled back. After
@@ -485,6 +497,10 @@
      saved: if the function fails, its locals are gone anyway.
    - A call that succeeded inside a transaction that later fails is undone with it, because its saved
      writes stay in the log until the outermost transaction closes.
+   - Within one call, each address is saved once, however often it's written: an undo only goes back to
+     where the innermost call began. When a call succeeds, its saves pass to the call around it, minus
+     any that call already has, whose older copy is the one an undo needs. So a long fallible loop logs
+     each address it writes once, not once per pass.
    - A function that lent its own locals out forgets them in the log when it returns, so no later undo
      writes into a frame that no longer exists.
    - The runtime records each allocation with the allocator that made it, and undo frees it there. A
@@ -499,6 +515,9 @@
      to memory outside the function.
    - Errors are numbered across the whole program, as in Zig's global error set, with 0 for success.
      A fallible function returns its value with the error code beside it.
+   - A `catch |e| switch (e)` is an LLVM `switch` on the error's code, after the failed call is undone.
+     With no `else`, nothing else can arrive, since the checker made sure of it. `return e;` returns
+     the code.
    - `main` takes an `Allocator` or nothing, and returns `void` or `i64`, which is the exit code. A
      `main` that fails exits with 1.
    - Debug builds are unoptimized, and the runtime is built in Zig's debug mode, so it gets Zig's safety
@@ -509,11 +528,11 @@
 ** Not built yet
    - The types `f64`, `?own<T>` and strings.
    - The types `f64`, `?own<T>` (with unwrapping and `orelse`) and strings.
-   - Telling errors apart in a `catch`.
-   - The log keeps one entry per write, so a long fallible loop that writes through a reference keeps
-     growing it until the transaction closes.
    - The backend writes a temporary object file beside the output for `zig cc` to link. It moves into a
      build directory once there are incremental builds, and goes away when quill links by itself.
+   - Allocations and destroys made during a long transaction are still logged once per pass. Dropping
+     them takes dropping the writes logged into the memory they free, which belongs with skipping
+     records the compiler can prove are never needed.
 
 * Traits and comptime (designed, not built)
   - A trait is an effect that takes a type effect as its argument and checks that one or more functions

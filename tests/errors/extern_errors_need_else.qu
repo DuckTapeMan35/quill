@@ -1,0 +1,8 @@
+// error: `sys_write` may fail with any error, so the `switch` needs an `else`
+extern fn sys_write(n: i64) -> !void;
+
+fn f(n: i64) -> void {
+    sys_write(n) catch |e| switch (e) {
+        error.Full => {},
+    };
+}

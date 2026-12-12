@@ -35,7 +35,7 @@
 "fn" @keyword.function
 "struct" @keyword.type
 ["const" "pub" "extern"] @keyword.modifier
-["if" "else"] @keyword.conditional
+["if" "else" "switch"] @keyword.conditional
 ["while" "for" "break" "continue"] @keyword.repeat
 "return" @keyword.return
 ["try" "catch" "error"] @keyword.exception

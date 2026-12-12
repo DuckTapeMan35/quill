@@ -1,0 +1,21 @@
+// exit: 7
+// Each `step` saves `x` once and hands it to `run`, which has it already, so the log stays one entry long.
+// The last step fails, so `run` fails too, and undoing it puts `x` back as it was before the loop.
+fn step(x: &mut i64, i: i64) -> !void {
+    x.* += 1;
+    if (i == 99999) {
+        return error.Done;
+    }
+}
+
+fn run(x: &mut i64) -> !void {
+    for (0..100000) |i| {
+        try step(x, i);
+    }
+}
+
+fn main() -> i64 {
+    i64 x = 7;
+    run(&mut x) catch {};
+    return x;
+}

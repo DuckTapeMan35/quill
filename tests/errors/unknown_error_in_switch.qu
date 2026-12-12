@@ -1,0 +1,18 @@
+// error: `load` can't fail with `error.Typo`
+fn load(n: i64) -> !i64 {
+    if (n > 10) {
+        return error.TooBig;
+    }
+    if (n < 0) {
+        return error.Negative;
+    }
+    return n;
+}
+
+fn f(n: i64) -> i64 {
+    i64 m = load(n) catch |e| switch (e) {
+        error.Typo => 1,
+        else => 0,
+    };
+    return m;
+}

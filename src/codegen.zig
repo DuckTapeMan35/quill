@@ -90,6 +90,9 @@ const Kind = enum {
     call_expression,
     try_expression,
     catch_expression,
+    switch_expression,
+    switch_arm,
+    arm_return,
     range,
     other,
 };
@@ -124,6 +127,12 @@ const Local = struct { slot: []const u8, ty: Ty };
 
 const Loop = struct { next: []const u8, end: []const u8 };
 
+// `e` in `catch |e|`, and the error code it stands for
+const Caught = struct { name: []const u8, code: []const u8 };
+
+// A value a failed call's handler gives, and the block it comes from
+const Incoming = struct { value: []const u8, block: []const u8 };
+
 const Gen = struct {
     arena: Allocator,
     src: []const u8,
@@ -138,6 +147,7 @@ const Gen = struct {
     body: std.ArrayList(u8) = .empty,
     locals: std.StringArrayHashMapUnmanaged(Local) = .empty,
     loops: std.ArrayList(Loop) = .empty,
+    caught: std.ArrayList(Caught) = .empty,
     lent: std.StringArrayHashMapUnmanaged(Ty) = .empty, // slots whose address was given out
     ret_slot: ?[]const u8 = null,
     temp: u32 = 0,
@@ -617,6 +627,8 @@ const Gen = struct {
             const code = try g.print("{d}", .{try g.error_code(g.text(value_node.childByFieldName("name").?))});
             return g.ret_error(code);
         }
+        // `return e;` in `catch |e|` passes the error on
+        if (kind(value_node) == .identifier) if (g.caught_code(g.text(value_node))) |code| return g.ret_error(code);
         const t = try g.ty_of_effects(f.returns) orelse return;
         const v = try g.expr(value_node, t) orelse return;
         if (!f.can_fail()) return g.return_with(v.text);
@@ -633,7 +645,16 @@ const Gen = struct {
         try g.return_with(r);
     }
 
-    // One global error set, as in Zig
+    fn caught_code(g: *Gen, name: []const u8) ?[]const u8 {
+        var i = g.caught.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (eql(g.caught.items[i].name, name)) return g.caught.items[i].code;
+        }
+        return null;
+    }
+
+    // One global error set
     fn error_code(g: *Gen, name: []const u8) Allocator.Error!u16 {
         if (g.errors.get(name)) |code| return code;
         const code: u16 = @intCast(g.errors.count() + 1);
@@ -964,11 +985,12 @@ const Gen = struct {
         return switch (kind(node)) {
             .call_expression => g.call(node, .cannot_fail, want),
             .try_expression => g.call(node.childByFieldName("value").?, .propagate, want),
-            .catch_expression => g.call(node.childByFieldName("value").?, .{ .handle = node.childByFieldName("handler").? }, want),
+            .catch_expression => g.call(node.childByFieldName("value").?, .{ .handle = node }, want),
             else => unreachable,
         };
     }
 
+    // `handle` is the whole `catch` expression
     const OnError = union(enum) { cannot_fail, propagate, handle: ts.Node };
 
     fn call(g: *Gen, node: ts.Node, on_error: OnError, want: ?Ty) Allocator.Error!?Value {
@@ -1076,18 +1098,12 @@ const Gen = struct {
 
         try g.label(failed);
         try g.emit("call void @quill_undo(i64 {s})", .{mark});
-        var replacement: ?Value = null;
+        var incoming: std.ArrayList(Incoming) = .empty;
         switch (on_error) {
             .cannot_fail => try g.terminate("unreachable", .{}),
             .propagate => try g.ret_error(code),
-            .handle => |handler| if (kind(handler) == .block) {
-                try g.block_stmts(handler);
-            } else {
-                replacement = try g.expr(handler, want orelse ret_ty);
-            },
+            .handle => |caught| try g.handle(caught, code, want orelse ret_ty, join, &incoming),
         }
-        const from_failed = g.block;
-        if (!g.ended) try g.terminate("br label {s}", .{join});
 
         try g.label(succeeded);
         try g.emit("call void @quill_end()", .{});
@@ -1100,12 +1116,62 @@ const Gen = struct {
         const from_ok = g.block;
         try g.terminate("br label {s}", .{join});
         try g.label(join);
-        if (replacement) |rep| {
-            const out = try g.fresh("t");
-            try g.emit("{s} = phi {s} [ {s}, {s} ], [ {s}, {s} ]", .{ out, try g.llvm(ret_ty), value.text, from_ok, rep.text, from_failed });
-            return .{ .text = out, .ty = ret_ty };
+        if (ret_ty == .void or incoming.items.len == 0) return value;
+        var sources: std.ArrayList(u8) = .empty;
+        try sources.appendSlice(g.arena, try g.print("[ {s}, {s} ]", .{ value.text, from_ok }));
+        for (incoming.items) |in| try sources.appendSlice(g.arena, try g.print(", [ {s}, {s} ]", .{ in.value, in.block }));
+        const out = try g.fresh("t");
+        try g.emit("{s} = phi {s} {s}", .{ out, try g.llvm(ret_ty), sources.items });
+        return .{ .text = out, .ty = ret_ty };
+    }
+
+    // The failed call was undone; its handler runs from there, with the error's code in `code`
+    fn handle(g: *Gen, caught: ts.Node, code: []const u8, want: Ty, join: []const u8, incoming: *std.ArrayList(Incoming)) Allocator.Error!void {
+        const handler = caught.childByFieldName("handler").?;
+        const capture = caught.childByFieldName("capture");
+        if (capture) |c| try g.caught.append(g.arena, .{ .name = g.text(c), .code = code });
+        defer if (capture != null) {
+            _ = g.caught.pop();
+        };
+        if (kind(handler) != .switch_expression) return g.arm(handler, want, join, incoming);
+        var cases: std.ArrayList(u8) = .empty;
+        var arms: std.ArrayList(struct { body: ts.Node, label: []const u8 }) = .empty;
+        var otherwise: ?[]const u8 = null;
+        var i: u32 = 0;
+        while (handler.namedChild(i)) |arm_node| : (i += 1) {
+            if (kind(arm_node) != .switch_arm) continue;
+            const label_name = try g.fresh("arm");
+            try arms.append(g.arena, .{ .body = arm_node.childByFieldName("body").?, .label = label_name });
+            if (arm_node.childByFieldName("default") != null) otherwise = label_name;
+            var j: u32 = 0;
+            while (arm_node.namedChild(j)) |pattern| : (j += 1) {
+                if (!eql(arm_node.fieldNameForNamedChild(j) orelse "", "pattern")) continue;
+                const n = try g.error_code(g.text(pattern.childByFieldName("name").?));
+                try cases.appendSlice(g.arena, try g.print("i16 {d}, label {s} ", .{ n, label_name }));
+            }
         }
-        return value;
+        // The checker made sure every error the call can fail with has an arm
+        const unhandled = otherwise orelse try g.fresh("unhandled");
+        try g.terminate("switch i16 {s}, label {s} [ {s}]", .{ code, unhandled, cases.items });
+        for (arms.items) |a| {
+            try g.label(a.label);
+            try g.arm(a.body, want, join, incoming);
+        }
+        if (otherwise == null) {
+            try g.label(unhandled);
+            try g.terminate("unreachable", .{});
+        }
+    }
+
+    fn arm(g: *Gen, body: ts.Node, want: Ty, join: []const u8, incoming: *std.ArrayList(Incoming)) Allocator.Error!void {
+        switch (kind(body)) {
+            .block => try g.block_stmts(body),
+            .arm_return => try g.return_statement(body),
+            else => if (try g.expr(body, want)) |v| {
+                if (v.ty != .void and !g.ended) try incoming.append(g.arena, .{ .value = v.text, .block = g.block });
+            },
+        }
+        if (!g.ended) try g.terminate("br label {s}", .{join});
     }
 };
 

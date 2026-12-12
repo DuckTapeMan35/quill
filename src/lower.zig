@@ -13,6 +13,7 @@ const Expr = syntax.Expr;
 const Local = syntax.Local;
 const StructDecl = syntax.StructDecl;
 const Use = syntax.Use;
+const Case = syntax.OnError.Case;
 
 pub const Diagnostic = struct {
     line: u32,
@@ -110,6 +111,9 @@ const Kind = enum {
     try_expression,
     catch_expression,
     orelse_expression,
+    switch_expression,
+    switch_arm,
+    arm_return,
     range,
     effect,
     nullable_marker,
@@ -125,6 +129,8 @@ fn kind(node: ts.Node) Kind {
 const Var = struct { type: []const u8, is_ref: bool };
 
 const Receiver = struct { type: ?[]const u8, kind: Arg.Kind };
+
+const Catching = struct { name: []const u8, caught: Stmt.Caught };
 
 const Lowerer = struct {
     arena: Allocator,
@@ -142,6 +148,7 @@ const Lowerer = struct {
     fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
     globals: std.array_hash_map.String(void) = .empty,
     in_scope: std.array_hash_map.String(void) = .empty,
+    catching: std.ArrayList(Catching) = .empty,
 
     fn text(l: *Lowerer, node: ts.Node) []const u8 {
         return l.src[node.startByte()..node.endByte()];
@@ -296,7 +303,7 @@ const Lowerer = struct {
                 const e = node.namedChild(0).?;
                 try l.uses.append(l.arena, .{ .statement = try l.expr(e) });
                 if (!is_call_form(e)) return l.reads(out, e);
-                if (try l.call_form(out, e)) |c| try out.append(l.arena, .{ .call = c });
+                if (try l.call_form(out, e, null)) |c| try out.append(l.arena, .{ .call = c });
             },
             .assignment => {
                 try l.uses.append(l.arena, .{ .assign = .{
@@ -507,7 +514,7 @@ const Lowerer = struct {
     fn given(l: *Lowerer, out: *std.ArrayList(Stmt), x: []const u8, value: ts.Node, replace: ?Stmt) Allocator.Error!bool {
         if (is_call_form(value)) {
             // The call runs before `x` is replaced
-            const c = try l.call_form(out, value) orelse return true;
+            const c = try l.call_form(out, value, x) orelse return true;
             if (replace) |r| try out.append(l.arena, r);
             try out.append(l.arena, .{ .let_call = .{ .name = x, .call = c } });
             return true;
@@ -601,7 +608,11 @@ const Lowerer = struct {
         if (kind(value) != .error_value) try l.uses.append(l.arena, .{ .ret = try l.expr(value) });
         switch (kind(value)) {
             .error_value => return out.append(l.arena, .{ .ret_error = l.text(value.childByFieldName("name").?) }),
-            .identifier, .self => return out.append(l.arena, .{ .ret_value = l.text(value) }),
+            .identifier, .self => {
+                // `return e;` in `catch |e|` passes the error on
+                if (l.caught_as(l.text(value))) |caught| return out.append(l.arena, .{ .ret_caught = caught });
+                return out.append(l.arena, .{ .ret_value = l.text(value) });
+            },
             // `return buf.data;` gives the field away; `return list.head;` reads it through a reference
             .field_expression, .index_expression, .dereference_expression => if (try l.path_of(value)) |x| {
                 try l.index_reads(out, value);
@@ -627,7 +638,8 @@ const Lowerer = struct {
         try out.append(l.arena, .ret_computed);
     }
 
-    fn call_form(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!?Call {
+    // `target` is where the call's result goes, which a `catch` arm gives its value to instead
+    fn call_form(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, target: ?[]const u8) Allocator.Error!?Call {
         switch (kind(node)) {
             .call_expression => return l.call(out, node),
             .try_expression => {
@@ -648,6 +660,10 @@ const Lowerer = struct {
                 }
                 var c = try l.call(out, value) orelse return null;
                 const handler = node.childByFieldName("handler").?;
+                if (node.childByFieldName("capture")) |capture| {
+                    c.on_error = .{ .cases = try l.cases(c.func, capture, handler, target) orelse return null };
+                    return c;
+                }
                 switch (kind(handler)) {
                     .block => c.on_error = .{ .handle = try l.block(handler) },
                     .call_expression => {
@@ -662,6 +678,10 @@ const Lowerer = struct {
                         c.on_error = .{ .replace = replacement };
                     },
                     .integer, .float, .string, .boolean, .null => c.on_error = .{ .replace = null },
+                    .switch_expression => {
+                        try l.report(handler, "a `switch` on the error needs it caught: `catch |e| switch (e) { ... }`");
+                        return null;
+                    },
                     else => {
                         try l.report(handler, "only a call or a literal can replace a failed call for now");
                         return null;
@@ -671,6 +691,97 @@ const Lowerer = struct {
             },
             else => unreachable,
         }
+    }
+
+    fn cases(l: *Lowerer, func: []const u8, capture: ts.Node, handler: ts.Node, target: ?[]const u8) Allocator.Error!?[]const Case {
+        const outer = l.in_scope.count();
+        defer l.in_scope.shrinkRetainingCapacity(outer);
+        try l.introduce(capture);
+        const name = l.text(capture);
+        if (kind(handler) == .block) {
+            try l.catching.append(l.arena, .{ .name = name, .caught = .{ .func = func, .rest = true } });
+            defer _ = l.catching.pop();
+            return try l.arena.dupe(Case, &.{.{ .body = try l.block(handler) }});
+        }
+        if (kind(handler) != .switch_expression) {
+            try l.report(handler, "with a capture, `catch` takes a block or a `switch`");
+            return null;
+        }
+        const subject = handler.childByFieldName("value").?;
+        if (kind(subject) != .identifier or !eql(l.text(subject), name)) {
+            try l.report(
+                subject,
+                try std.fmt.allocPrint(
+                    l.arena,
+                    "a `switch` in a `catch` is on the error it caught: `switch ({s})`",
+                    .{name},
+                ),
+            );
+            return null;
+        }
+        var arms: std.ArrayList(ts.Node) = .empty;
+        // Every error an arm names; `else` gets the rest
+        var named: std.ArrayList([]const u8) = .empty;
+        var i: u32 = 0;
+        while (handler.namedChild(i)) |arm| : (i += 1) {
+            if (kind(arm) != .switch_arm) continue;
+            try arms.append(l.arena, arm);
+            try named.appendSlice(l.arena, try l.arm_errors(arm));
+        }
+        var out: std.ArrayList(Case) = .empty;
+        for (arms.items) |arm| {
+            const errors = try l.arm_errors(arm);
+            const rest = arm.childByFieldName("default") != null;
+            try l.catching.append(l.arena, .{ .name = name, .caught = .{
+                .func = func,
+                .errors = if (rest) named.items else errors,
+                .rest = rest,
+            } });
+            defer _ = l.catching.pop();
+            const body = arm.childByFieldName("body").?;
+            try out.append(l.arena, .{
+                .errors = errors,
+                .body = try l.arm_body(body, target),
+                .gives = kind(body) != .block and kind(body) != .arm_return,
+            });
+        }
+        return out.items;
+    }
+
+    fn arm_errors(l: *Lowerer, arm: ts.Node) Allocator.Error![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        var i: u32 = 0;
+        while (arm.namedChild(i)) |child| : (i += 1) {
+            if (eql(arm.fieldNameForNamedChild(i) orelse "", "pattern")) try out.append(l.arena, l.text(child.childByFieldName("name").?));
+        }
+        return out.items;
+    }
+
+    // An arm that's an expression gives its value where the call's result would have gone
+    fn arm_body(l: *Lowerer, body: ts.Node, target: ?[]const u8) Allocator.Error![]const Stmt {
+        var out: std.ArrayList(Stmt) = .empty;
+        switch (kind(body)) {
+            .block => return l.block(body),
+            .arm_return => try l.return_statement(&out, body),
+            else => {
+                try l.uses.append(l.arena, .{ .statement = try l.expr(body) });
+                if (target) |x| {
+                    if (!try l.given(&out, x, body, null)) try l.reads(&out, body);
+                } else if (is_call_form(body)) {
+                    if (try l.call_form(&out, body, null)) |c| try out.append(l.arena, .{ .call = c });
+                } else try l.reads(&out, body);
+            },
+        }
+        return out.items;
+    }
+
+    fn caught_as(l: *Lowerer, name: []const u8) ?Stmt.Caught {
+        var i = l.catching.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (eql(l.catching.items[i].name, name)) return l.catching.items[i].caught;
+        }
+        return null;
     }
 
     fn call(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!?Call {
@@ -878,7 +989,7 @@ const Lowerer = struct {
             try l.reads(out, node);
             return true;
         }
-        const c = try l.call_form(out, node) orelse return false;
+        const c = try l.call_form(out, node, l.text(node)) orelse return false;
         try out.append(l.arena, .{ .let_call = .{ .name = l.text(node), .call = c } });
         return true;
     }
@@ -904,6 +1015,7 @@ const Lowerer = struct {
             },
             .call_expression, .try_expression, .catch_expression => _ = try l.temporary(out, node),
             .orelse_expression => try l.fallback(out, l.text(node), node, null),
+            .switch_expression => try l.report(node, "a `switch` is only built for the error caught by `catch |e|` for now"),
             else => try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` isn't lowered yet", .{node.kind()})),
         }
     }

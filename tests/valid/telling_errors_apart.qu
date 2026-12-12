@@ -1,0 +1,121 @@
+// Each function's errors are inferred from its body, and a `switch` on a caught error is checked against them
+extern fn sys_write(n: i64) -> !void;
+
+fn load(n: i64) -> !i64 {
+    if (n > 10) {
+        return error.TooBig;
+    }
+    if (n < 0) {
+        return error.Negative;
+    }
+    return n;
+}
+
+fn clamp(n: i64) -> i64 {
+    i64 m = load(n) catch |e| switch (e) {
+        error.TooBig => 10,
+        error.Negative => 0,
+    };
+    return m;
+}
+
+// Passes on only what its `else` gets, so it can fail with `error.Negative` alone
+fn only_big(n: i64) -> !i64 {
+    i64 m = load(n) catch |e| switch (e) {
+        error.TooBig => 10,
+        else => return e,
+    };
+    return m;
+}
+
+fn uses_only_big(n: i64) -> i64 {
+    i64 m = only_big(n) catch |e| switch (e) {
+        error.Negative => 0,
+    };
+    return m;
+}
+
+fn countdown(n: i64) -> !i64 {
+    if (n < 0) {
+        return error.Negative;
+    }
+    if (n == 0) {
+        return 0;
+    }
+    return try countdown(n - 1);
+}
+
+fn safe_countdown(n: i64) -> i64 {
+    i64 r = countdown(n) catch |e| switch (e) {
+        error.Negative => 0,
+    };
+    return r;
+}
+
+fn passes(n: i64) -> !void {
+    sys_write(n) catch |e| {
+        return e;
+    };
+}
+
+fn writes(n: i64) -> void {
+    passes(n) catch |e| switch (e) {
+        error.Full, error.Closed => {},
+        else => {},
+    };
+}
+
+// `early` is checked before `late`, so its errors come from a later round
+fn early(n: i64) -> !i64 {
+    return try late(n);
+}
+
+fn late(n: i64) -> !i64 {
+    if (n < 0) {
+        return error.Negative;
+    }
+    return n;
+}
+
+fn uses_early(n: i64) -> i64 {
+    i64 m = early(n) catch |e| switch (e) {
+        error.Negative => 0,
+    };
+    return m;
+}
+
+fn make(alloc: Allocator) -> !i64 {
+    own<*Bar> b = alloc.create(Bar) catch |e| switch (e) {
+        error.OutOfMemory => return e,
+    };
+    alloc.destroy(b);
+    return 1;
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};
+
+// An arm's `return e` passes on only the errors that arm names
+fn only_negative(n: i64) -> !i64 {
+    i64 m = load(n) catch |e| switch (e) {
+        error.Negative => return e,
+        error.TooBig => 10,
+    };
+    return m;
+}
+
+fn uses_only_negative(n: i64) -> i64 {
+    i64 m = only_negative(n) catch |e| switch (e) {
+        error.Negative => 0,
+    };
+    return m;
+}
+
+fn never() -> !void {}
+
+fn calls_never() -> void {
+    never() catch |e| {
+        return;
+    };
+}

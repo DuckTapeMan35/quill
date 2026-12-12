@@ -4,6 +4,7 @@ pub const checker = @import("checker.zig");
 pub const parse = @import("parse.zig");
 pub const lower = @import("lower.zig");
 pub const io = @import("io.zig");
+pub const errors = @import("errors.zig");
 pub const types = @import("types.zig");
 pub const codegen = @import("codegen.zig");
 pub const compile = @import("compile.zig");

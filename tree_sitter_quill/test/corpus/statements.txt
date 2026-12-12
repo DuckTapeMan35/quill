@@ -411,3 +411,55 @@ fn f(maybe: [?own<Bar>, frees]) -> void {
             value: (call_expression
               function: (identifier)
               arguments: (arguments))))))))
+
+================================================================================
+Telling errors apart
+================================================================================
+
+fn f() -> !void {
+    Bar b = load() catch |e| switch (e) {
+        error.NotFound => Bar.empty(),
+        error.Full, error.Busy => {},
+        else => return e,
+    };
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters)
+    return: (return_spec
+      fails: (fails_marker)
+      value: (effect
+        name: (identifier)))
+    body: (block
+      (declaration
+        effects: (effect
+          name: (identifier))
+        name: (identifier)
+        value: (catch_expression
+          value: (call_expression
+            function: (identifier)
+            arguments: (arguments))
+          capture: (identifier)
+          handler: (switch_expression
+            value: (identifier)
+            (switch_arm
+              pattern: (error_value
+                name: (identifier))
+              body: (call_expression
+                function: (field_expression
+                  value: (identifier)
+                  field: (identifier))
+                arguments: (arguments)))
+            (switch_arm
+              pattern: (error_value
+                name: (identifier))
+              pattern: (error_value
+                name: (identifier))
+              body: (block))
+            (switch_arm
+              body: (arm_return
+                (identifier)))))))))

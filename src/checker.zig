@@ -2,6 +2,7 @@ const std = @import("std");
 const syntax = @import("syntax.zig");
 const states = @import("states.zig");
 const io = @import("io.zig");
+const errors = @import("errors.zig");
 const types = @import("types.zig");
 
 const Allocator = std.mem.Allocator;
@@ -196,6 +197,7 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, fns: []const
             try io.check(arena, fns, f, &diagnostics);
         }
     }
+    try errors.check(arena, fns, &diagnostics);
     return diagnostics.items;
 }
 
@@ -460,6 +462,15 @@ const Checker = struct {
                 }
                 return &.{};
             },
+            .ret_caught => |caught| {
+                if (!c.self.can_fail()) {
+                    try c.report(
+                        try c.print("returning the error `{s}` failed with, in a function that cannot fail", .{caught.func}),
+                        "mark its return with `!`, e.g. `-> !void`",
+                    );
+                }
+                return &.{};
+            },
             .borrow => |b| try c.check_borrow(&env, b),
             .capture => |cp| try c.check_capture(&env, cp),
             .loop => |l| return c.check_loop(env, l),
@@ -686,6 +697,29 @@ const Checker = struct {
                 };
                 if (declares) |x| try c.check_same_ownership(x, call, owned, try c.gives(c.find_fn(r.func)));
                 return c.merge(try c.one(env), try c.check_call(before, r.*, declares));
+            },
+            // Each arm starts from the state before the call, like a `catch` block
+            .cases => |cases| {
+                var out = try c.one(env);
+                for (cases) |case| {
+                    const after = try c.check_block(try c.one(before), case.body);
+                    if (declares) |x| if (after.len > 0) {
+                        if (!case.gives) {
+                            try c.report(
+                                try c.print("the `catch` arm for `{s}` must leave the function, or give it a value", .{x}),
+                                "a block gives no value; end it with `return`, or make the arm a value",
+                            );
+                        }
+                        for (after) |e| try c.check_same_ownership(
+                            x,
+                            call,
+                            owned,
+                            (try c.keys(e, x, false)).len > 0,
+                        );
+                    };
+                    out = try c.merge(out, after);
+                }
+                return out;
             },
         }
     }
@@ -1149,7 +1183,7 @@ const Checker = struct {
                     try c.print("use `try {s}{s}` or add a `catch`", .{ callee.name, if (callee.builtin == null) "(...)" else "" }),
                 );
             },
-            .propagate, .handle, .replace => if (!callee.can_fail()) {
+            .propagate, .handle, .replace, .cases => if (!callee.can_fail()) {
                 try c.report(try c.print("`{s}` cannot fail", .{callee.name}), "remove the `try` or `catch`");
             } else if (on_error == .propagate and !c.self.can_fail()) {
                 try c.report(
@@ -1275,7 +1309,7 @@ fn mentions(s: Stmt, x: []const u8) bool {
         .let_call => |let| call_mentions(let.call, x),
         .if_else => |b| block_mentions(b.then_body, x) or block_mentions(b.else_body, x),
         .loop => |l| block_mentions(l.condition, x) or block_mentions(l.body, x),
-        .ret, .ret_computed, .ret_error, .loop_break, .loop_continue => false,
+        .ret, .ret_computed, .ret_error, .ret_caught, .loop_break, .loop_continue => false,
     };
 }
 
@@ -1287,6 +1321,9 @@ fn call_mentions(call: Call, x: []const u8) bool {
         .cannot_fail, .propagate => false,
         .handle => |handler| block_mentions(handler, x),
         .replace => |replacement| if (replacement) |r| call_mentions(r.*, x) else false,
+        .cases => |cases| for (cases) |case| {
+            if (block_mentions(case.body, x)) break true;
+        } else false,
     };
 }
 

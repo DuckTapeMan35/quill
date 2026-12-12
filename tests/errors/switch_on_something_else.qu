@@ -1,0 +1,17 @@
+// error: a `switch` in a `catch` is on the error it caught: `switch (e)`
+fn load(n: i64) -> !i64 {
+    if (n > 10) {
+        return error.TooBig;
+    }
+    if (n < 0) {
+        return error.Negative;
+    }
+    return n;
+}
+
+fn f(n: i64) -> i64 {
+    i64 m = load(n) catch |e| switch (n) {
+        else => 0,
+    };
+    return m;
+}
