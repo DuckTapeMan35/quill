@@ -1,0 +1,22 @@
+// exit: 9
+// `head` returns the reference held in `list.head`, so writing through it changes `item`
+const Item = struct {
+    x: i64 = 0,
+};
+
+const List = struct {
+    head: &mut Item,
+    size: i64 = 0,
+};
+
+fn head(list: &mut List) -> &mut Item from<list> {
+    return list.head;
+}
+
+fn main() -> i64 {
+    Item item = .{ .x = 4 };
+    List list = .{ .head = &mut item };
+    &mut Item h = head(&mut list);
+    h.x += 5;
+    return item.x;
+}

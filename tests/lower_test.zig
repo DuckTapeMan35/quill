@@ -285,19 +285,6 @@ test "fields of a literal are given their values one by one" {
     });
 }
 
-test "a field is passed and returned as itself, unless read through a reference" {
-    try expect_body(
-        \\fn f(b: Buffer, r: &Buffer) -> i64 {
-        \\    free(b.data);
-        \\    return r.len;
-        \\}
-    , &.{
-        .{ .call = .{ .func = "free", .args = &.{.{ .value = "b.data" }} } },
-        .{ .read = "r.len" },
-        .ret_computed,
-    });
-}
-
 test "assigning a call replaces the value with the call's" {
     try expect_body(
         \\fn f() -> !void {
@@ -475,4 +462,16 @@ test "the first parameter must be the receiver's type" {
         \\    pub fn scale(by: i64) -> void {}
         \\};
     , "1:25: the first parameter of `Bar.scale` isn't a `Bar`, so it can't be called on `r`");
+}
+
+test "a field is passed and returned as itself, also when read through a reference" {
+    try expect_body(
+        \\fn f(b: Buffer, r: &Buffer) -> i64 {
+        \\    free(b.data);
+        \\    return r.len;
+        \\}
+    , &.{
+        .{ .call = .{ .func = "free", .args = &.{.{ .value = "b.data" }} } },
+        .{ .ret_value = "r.len" },
+    });
 }

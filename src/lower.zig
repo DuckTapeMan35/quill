@@ -525,18 +525,14 @@ const Lowerer = struct {
         }
     }
 
-    fn through_ref(l: *Lowerer, x: []const u8) bool {
-        return if (l.vars.get(root_of(x))) |v| v.is_ref else false;
-    }
-
     fn return_statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         const value = node.namedChild(0) orelse return out.append(l.arena, .ret);
         if (kind(value) != .error_value) try l.uses.append(l.arena, .{ .ret = try l.expr(value) });
         switch (kind(value)) {
             .error_value => return out.append(l.arena, .{ .ret_error = l.text(value.childByFieldName("name").?) }),
             .identifier, .self => return out.append(l.arena, .{ .ret_value = l.text(value) }),
-            // `return buf.data;` gives the field away, unless it's only read through a reference
-            .field_expression, .index_expression, .dereference_expression => if (try l.path_of(value)) |x| if (!l.through_ref(x)) {
+            // `return buf.data;` gives the field away; `return list.head;` reads it through a reference
+            .field_expression, .index_expression, .dereference_expression => if (try l.path_of(value)) |x| {
                 try l.index_reads(out, value);
                 return out.append(l.arena, .{ .ret_value = x });
             },

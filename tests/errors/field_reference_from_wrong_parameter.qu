@@ -1,0 +1,12 @@
+// error: `list.head` doesn't borrow from `other`, but `pick` returns a reference from `other`
+fn pick(list: &List, other: &List) -> &Item from<other> {
+    return list.head;
+}
+
+const Item = struct {
+    x: i64 = 0,
+};
+
+const List = struct {
+    head: &Item,
+};

@@ -1,0 +1,32 @@
+// A reference read from a field carries the loan of the reference it was read through
+fn head(list: &List) -> &Item from<list> {
+    return list.head;
+}
+
+fn last(w: &mut Wrapper) -> &mut Item from<w> {
+    &mut Wrapper v = &mut w;
+    return v.list.last;
+}
+
+fn size(list: &mut List) -> i64 {
+    Cursor c = .{ .list = list };
+    return c.list.size;
+}
+
+const Item = struct {
+    x: i64 = 0,
+};
+
+const List = struct {
+    head: &Item,
+    last: &mut Item,
+    size: i64 = 0,
+};
+
+const Wrapper = struct {
+    list: &mut List,
+};
+
+const Cursor = struct {
+    list: &mut List,
+};

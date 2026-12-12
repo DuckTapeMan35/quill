@@ -1,0 +1,12 @@
+// error: `h.data` is only borrowed through `h`, so it can't be given away
+fn take(h: &Holder) -> own<*Bytes> {
+    return h.data;
+}
+
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Holder = struct {
+    data: own<*Bytes>,
+};

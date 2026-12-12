@@ -1,0 +1,17 @@
+// error: `v.cursor.list` is a `&mut` read through `v`, which is only `&`
+fn get(w: &mut Wrapper) -> Cursor from<w> {
+    &Wrapper v = &w;
+    return v.cursor;
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+};
+
+const Wrapper = struct {
+    cursor: Cursor,
+};

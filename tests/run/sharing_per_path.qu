@@ -1,0 +1,26 @@
+// exit: 32
+// `c` holds a new `Bar` when `k`, and still shares `b`'s otherwise; the debug build checks that each
+// allocation is freed exactly once
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn step(alloc: Allocator, k: bool) -> !i64 {
+    own<*Bar> b = try alloc.create(Bar);
+    b.x = 2;
+    own<*Bar> c = b;
+    if (k) {
+        alloc.destroy(c);
+        c = try alloc.create(Bar);
+        c.x = 3;
+    }
+    i64 n = c.x;
+    alloc.destroy(c);
+    return n;
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    i64 first = try step(alloc, true);
+    i64 second = try step(alloc, false);
+    return first * 10 + second;
+}

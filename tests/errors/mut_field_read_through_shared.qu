@@ -1,0 +1,13 @@
+// error: `v.head` is a `&mut` read through `v`, which is only `&`
+fn first(list: &mut List) -> &mut Item from<list> {
+    &List v = &list;
+    return v.head;
+}
+
+const Item = struct {
+    x: i64 = 0,
+};
+
+const List = struct {
+    head: &mut Item,
+};

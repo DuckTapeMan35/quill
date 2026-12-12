@@ -141,8 +141,7 @@
       Live, the old value leaks.
     - A value leaks only if no holder consumes it, and it's reported once however many hold it.
     - Which holders share is tracked per path, so a holder replaced in one branch still shares on the
-      other. (Not built yet: today it is separated on every path.)
-
+      other.
   @code quill
   own<Bar> c = try alloc();
   own<Bar> d = c;
@@ -326,7 +325,8 @@
    - A reference returned by name must have the declared kind and borrow from the parameter its
      `from<...>` names, directly or through local references.
    - A reference read from a field, as in `return list.head;`, carries the loan of the reference it was
-     read through, and is checked against `from<...>` like a named one. (Not built yet.)
+     read through, and is checked against `from<...>` like a named one. Through a `&`, a `&mut` field
+     can only be read as a `&`, and an owned field read through any reference can't be given away.
 
 ** Reference fields
    - A struct field can be a reference: `const Cursor = struct { list: &mut List, at: i64 = 0 };`.
@@ -340,8 +340,7 @@
    - Borrowing a struct borrows what its fields borrow: through `&mut Cursor r = &mut c;`, `list`
      can change for as long as `r` is used.
    - Passing a struct that holds a `&mut` by value uses that `&mut` exclusively, as passing `&mut list`
-     would. (Not built yet.)
-
+     would.
    @code quill
    fn start(list: &mut List) -> Cursor from<list> {
        return .{ .list = list };

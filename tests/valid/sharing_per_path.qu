@@ -1,0 +1,26 @@
+// `c` is replaced only when `k`; otherwise it still shares `b`, so freeing `c` frees `b` too
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f(k: bool) -> !void {
+    own<Bar> b = try alloc();
+    own<Bar> c = b;
+    if (k) {
+        free(c);
+        c = try alloc();
+    }
+    free(c);
+}
+
+// Replacing `c` leaves the old value with `b` alone
+fn g() -> !void {
+    own<Bar> b = try alloc();
+    own<Bar> c = b;
+    c = try alloc();
+    free(b);
+    free(c);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

@@ -1,0 +1,19 @@
+// error: can't pass `c` to `touch` while `r` borrows `list`
+fn touch(c: Cursor) -> void {
+    c.list.len += 1;
+}
+
+fn f(list: &mut List) -> void {
+    Cursor c = .{ .list = list };
+    &List r = &list;
+    touch(c);
+    i64 n = r.len;
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const Cursor = struct {
+    list: &mut List,
+};

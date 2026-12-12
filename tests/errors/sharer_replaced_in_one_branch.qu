@@ -1,0 +1,17 @@
+// error: passing it to `free` needs `c` to be Live, but it may be {Live, Freed}
+extern fn alloc() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f(k: bool) -> !void {
+    own<Bar> b = try alloc();
+    own<Bar> c = b;
+    if (k) {
+        c = try alloc();
+    }
+    free(b);
+    free(c);
+}
+
+const Bar = struct {
+    x: i64 = 0,
+};

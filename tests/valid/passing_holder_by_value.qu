@@ -1,0 +1,29 @@
+// A struct holding only `&` is copied freely; one holding a `&mut` can be passed once no other
+// reference to what it borrows is used later
+fn show(a: View, b: View) -> i64 {
+    return a.list.len + b.list.len;
+}
+
+fn touch(c: Cursor) -> void {
+    c.list.len += 1;
+}
+
+fn f(list: &mut List) -> i64 {
+    View v = .{ .list = &list };
+    i64 n = show(v, v);
+    Cursor c = .{ .list = list };
+    touch(c);
+    return n + list.len;
+}
+
+const List = struct {
+    len: i64 = 0,
+};
+
+const View = struct {
+    list: &List,
+};
+
+const Cursor = struct {
+    list: &mut List,
+};
