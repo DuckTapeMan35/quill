@@ -1,0 +1,9 @@
+// error: the part starts at -1, before the first item
+fn first(items: &[]i64) -> i64 {
+    return items[0];
+}
+
+fn main() -> i64 {
+    [3]i64 xs = .{ 1, 2, 3 };
+    return first(&xs[-1..]);
+}

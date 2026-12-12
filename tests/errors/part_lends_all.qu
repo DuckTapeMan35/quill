@@ -1,0 +1,18 @@
+// error: can't pass `&mut xs` to `clear` while `front` borrows it
+// Borrowing part of an array borrows all of it, as far as the checker can tell
+fn sum(items: &[]i64) -> i64 {
+    return items.len;
+}
+
+fn clear(items: &mut []i64) -> void {
+    for (items) |&mut x| {
+        x.* = 0;
+    }
+}
+
+fn main() -> i64 {
+    [4]i64 xs = .{ 1, 2, 3, 4 };
+    &[]i64 front = &xs[0..2];
+    clear(&mut xs[2..]);
+    return sum(&front);
+}

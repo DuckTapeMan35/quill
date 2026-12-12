@@ -264,8 +264,18 @@
   - `.{ a, b, c }` is an array literal, typed by where it's used, like a struct literal.
   - `items[i]` is one item and `items.len` the length. To the checker every item is the path `items[]`,
     so what's true of one item is true of all of them.
-  - Indexing out of bounds panics, as in Zig. It isn't an effect.
+  - Going out of bounds is a compile error when the compiler can tell from what's in scope: an index
+    outside an array, a part that starts after its end or runs past the array, or a `for` whose
+    lengths disagree. Otherwise it panics when the program runs, as in Zig. It isn't an effect.
+  - What the compiler knows about an `i64`: literals, the `.len` of an array, a local given such a value
+    and never assigned or lent with `&mut`, and `-`, `+`, `-` and `*` of those. Parameters are never
+    known, so bounds that come from arguments are checked when the program runs.
   - A borrowed array passes as a slice of all of it: `&[3]Point` fits where `&[]Point` is wanted.
+  - `&items[1..3]` borrows part of an array or a slice: the items from 1 up to, but not including, 3.
+    `&items[1..]` runs to the end, and `&mut items[1..3]` borrows them mutably. A part only means
+    something borrowed, so a bare `items[1..3]` is an error.
+  - To the checker, borrowing a part borrows all of `items`, as an index stands for every item.
+  - A part of static data is static.
   - Items of a `struct: own` must be written owned: `[2]~File`, not `[2]File`.
   - Not built yet: arrays of references, and owned slices, which need allocators that make arrays.
   - A string is a slice of bytes, as in Zig. A literal like `"path.txt"` is a `static<&[]u8>`: its bytes
@@ -538,6 +548,7 @@
      as a replaced field, is the caller's afterwards.
    - Arrays are stored in place, and a slice is a pointer and a length. A borrowed array passed where a
      slice is wanted is a slice of all of it.
+   - A part is a slice: a pointer to its first item, and the length `end - start`.
    - `for` walks its arrays, slices and ranges together. `|x|` copies an item, or takes it if it's owned;
      `|&x|` and `|&mut x|` point to it. Writes through a slice or a `&mut` item are logged like any write
      to memory outside the function.

@@ -1,0 +1,10 @@
+// error: can't take `&mut items` from a `&` reference
+fn clear(items: &mut []i64) -> void {
+    for (items) |&mut x| {
+        x.* = 0;
+    }
+}
+
+fn f(items: &[]i64) -> void {
+    clear(&mut items[1..]);
+}

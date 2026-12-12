@@ -1,0 +1,6 @@
+// error: part of an array or a slice can only be borrowed
+fn main() -> i64 {
+    [3]i64 xs = .{ 1, 2, 3 };
+    [2]i64 ys = xs[0..2];
+    return 0;
+}

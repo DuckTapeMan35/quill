@@ -1,0 +1,29 @@
+// exit: 35
+// `&items[1..3]` lends the items from 1 up to, but not including, 3; `&items[1..]` lends them to the end
+fn sum(items: &[]i64) -> i64 {
+    i64 total = 0;
+    for (items) |x| {
+        total += x;
+    }
+    return total;
+}
+
+fn double(items: &mut []i64) -> void {
+    for (items) |&mut x| {
+        x.* *= 2;
+    }
+}
+
+fn tail(items: &[]i64) -> i64 {
+    return sum(&items[1..]);
+}
+
+fn main() -> i64 {
+    [5]i64 xs = .{ 1, 2, 3, 4, 5 };
+    double(&mut xs[1..3]);
+    &[]i64 middle = &xs[1..4];
+    i64 total = sum(&middle) + tail(&xs) + sum(&xs[2..2]);
+    static<&[]u8> word = "quill";
+    static<&[]u8> end = &word[3..];
+    return total + end.len;
+}

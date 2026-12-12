@@ -495,3 +495,44 @@ fn f() -> void {
           name: (identifier))
         name: (identifier)
         value: (char)))))
+
+================================================================================
+Parts of arrays
+================================================================================
+
+fn f(xs: &[]i64) -> void {
+    g(&xs[1..3], &mut ys[i..]);
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        effects: (effect
+          target: (effect
+            element: (effect
+              name: (identifier))))))
+    return: (return_spec
+      value: (effect
+        name: (identifier)))
+    body: (block
+      (expression_statement
+        (call_expression
+          function: (identifier)
+          arguments: (arguments
+            (borrow_expression
+              value: (index_expression
+                value: (identifier)
+                index: (range
+                  start: (integer)
+                  end: (integer))))
+            (borrow_expression
+              (mutable)
+              value: (index_expression
+                value: (identifier)
+                index: (range
+                  start: (identifier))))))))))

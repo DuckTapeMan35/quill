@@ -1,0 +1,11 @@
+// error: the part ends at 4, past the end: the array has 3 items
+// `n` is given a constant and never changed, so its value is known here
+fn first(items: &[]i64) -> i64 {
+    return items[0];
+}
+
+fn main() -> i64 {
+    [3]i64 xs = .{ 1, 2, 3 };
+    i64 n = 4;
+    return first(&xs[1..n]);
+}

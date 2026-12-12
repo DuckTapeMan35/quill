@@ -1,0 +1,9 @@
+// error: the bounds of a part must be `i64`s, but this one is `bool`
+fn sum(items: &[]i64) -> i64 {
+    return items.len;
+}
+
+fn main() -> i64 {
+    [4]i64 xs = .{ 1, 2, 3, 4 };
+    return sum(&xs[true..2]);
+}

@@ -1,0 +1,10 @@
+// panic: start index 2 is larger than end index 1
+fn rest(items: &[]i64, from: i64, to: i64) -> i64 {
+    &[]i64 part = &items[from..to];
+    return part.len;
+}
+
+fn main() -> i64 {
+    [3]i64 xs = .{ 1, 2, 3 };
+    return rest(&xs, 2, 1);
+}

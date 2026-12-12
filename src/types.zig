@@ -100,6 +100,13 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
     for (fns) |*f| {
         s.where = try s.print("fn {s}", .{f.name});
         s.current = f;
+        s.changed = .empty;
+        for (f.uses) |use| try s.note_changes_in_use(use);
+        for (f.locals) |local| try s.note_changes(local.value);
+        for (f.captures) |c| if (c.of) |of| {
+            try s.note_changes(of);
+            if (c.kind == .ref_mut) if (root(of)) |r| try s.changed.put(s.arena, r, {});
+        };
         for (f.params) |p| _ = try s.value(try s.print("`{s}`", .{p.name}), p.effects);
         _ = try s.value("the return value", f.returns);
         for (f.effects) |e| {
@@ -175,6 +182,22 @@ fn array_parts(name: []const u8) ?ArrayParts {
     return .{ .length = name[1..end], .element = name[end + 1 ..] };
 }
 
+fn length_of(t: Type) ?i64 {
+    const parts = array_parts(t.base()) orelse return null;
+    return std.fmt.parseInt(i64, parts.length, 10) catch null;
+}
+
+fn root(e: Expr) ?[]const u8 {
+    return switch (e) {
+        .name => |n| n,
+        .field => |f| root(f.value),
+        .index => |ix| root(ix.value),
+        .part => |p| root(p.value),
+        .deref => |d| root(d.*),
+        else => null,
+    };
+}
+
 fn with_null(t: Type, effects: []const Effect) Type {
     var out = t;
     out.nullable = has(effects, "nullable");
@@ -195,12 +218,16 @@ const System = struct {
     diagnostics: *std.ArrayList(Diagnostic),
     where: []const u8 = "",
     current: ?*const FnDecl = null,
+    changed: std.StringHashMapUnmanaged(void) = .empty, // locals that are assigned or lent with `&mut`
 
     fn print(s: *System, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(s.arena, fmt, args);
     }
 
     fn report(s: *System, message: []const u8, help: ?[]const u8) Allocator.Error!void {
+        for (s.diagnostics.items) |d| {
+            if (std.mem.eql(u8, d.where, s.where) and std.mem.eql(u8, d.message, message)) return;
+        }
         try s.diagnostics.append(s.arena, .{ .where = s.where, .message = message, .help = help });
     }
 
@@ -380,6 +407,7 @@ const System = struct {
                     );
                 }
             },
+            .walk => |iterables| try s.check_walk(iterables),
         }
     }
 
@@ -414,8 +442,14 @@ const System = struct {
             },
             // Borrowing an owned pointer borrows what it points to
             .borrow => |b| {
+                if (b.value == .part) return s.type_of_part(b.value.part.*, b.exclusive);
                 const t = try s.present(try s.type_of(b.value, null) orelse return null, "it can't be borrowed") orelse return null;
-                return .{ .wrapper = if (b.exclusive) .refmut else .ref, .name = t.base() };
+                return .{ .wrapper = if (b.exclusive) .refmut else .ref, .name = t.base(), .static = t.static and !b.exclusive };
+            },
+            .part => |p| {
+                _ = try s.type_of_part(p.*, false);
+                try s.report("part of an array or a slice can only be borrowed", "write `&items[1..3]` or `&mut items[1..3]`");
+                return null;
             },
             .call => |c| return s.type_of_call(c),
             .binary => |b| return s.type_of_binary(b.*),
@@ -445,10 +479,17 @@ const System = struct {
                     try s.report(try s.print("an index must be an `i64`, but this one is `{f}`", .{i}), null);
                 };
                 const of = try s.present(t orelse return null, "it can't be indexed") orelse return null;
-                return s.items_of(of.base()) orelse {
+                const items = s.items_of(of.base()) orelse {
                     try s.report(try s.print("`{f}` isn't an array or a slice, so it can't be indexed", .{of}), null);
                     return null;
                 };
+                if (try s.known(ix.index)) |i| if (length_of(of)) |len| if (i < 0 or i >= len) {
+                    try s.report(
+                        try s.print("index {d} is out of bounds: the array has {d} items", .{ i, len }),
+                        try s.print("its indexes run from 0 to {d}", .{len - 1}),
+                    );
+                };
+                return items;
             },
             .fallback => |f| {
                 const t = try s.type_of(f.value, null) orelse {
@@ -475,6 +516,165 @@ const System = struct {
             .other => |parts| {
                 for (parts) |p| _ = try s.type_of(p, null);
                 return null;
+            },
+        }
+    }
+
+    // A borrowed part of an array or a slice is a slice of its items
+    fn type_of_part(s: *System, p: Expr.Part, exclusive: bool) Allocator.Error!?Type {
+        for ([_]?Expr{ p.start, p.end }) |bound| {
+            const t = try s.type_of(bound orelse continue, null) orelse continue;
+            if (!t.is("i64")) try s.report(try s.print("the bounds of a part must be `i64`s, but this one is `{f}`", .{t}), null);
+        }
+        const of = try s.present(try s.type_of(p.value, null) orelse return null, "no part of it can be taken") orelse return null;
+        const items = s.items_of(of.base()) orelse {
+            try s.report(try s.print("`{f}` isn't an array or a slice, so no part of it can be taken", .{of}), null);
+            return null;
+        };
+        const len = length_of(of);
+        const start = try s.known(p.start);
+        const end = if (p.end) |e| try s.known(e) else len;
+        if (start) |a| if (a < 0) try s.report(try s.print("the part starts at {d}, before the first item", .{a}), null);
+        if (start) |a| if (end) |b| if (a > b) try s.report(
+            try s.print("the part starts at {d}, after its end at {d}", .{ a, b }),
+            null,
+        );
+        if (end) |b| if (len) |n| if (b > n) try s.report(
+            try s.print("the part ends at {d}, past the end: the array has {d} items", .{ b, n }),
+            null,
+        );
+        return .{
+            .wrapper = if (exclusive) .refmut else .ref,
+            .name = try s.print("[]{s}", .{items.name}),
+            .static = of.static and !exclusive,
+        };
+    }
+
+    // Lengths that can be worked out must agree, or the loop would panic as soon as it started
+    fn check_walk(s: *System, iterables: []const syntax.Use.Iterable) Allocator.Error!void {
+        var first: ?i64 = null;
+        for (iterables) |iterable| {
+            const len = switch (iterable) {
+                .items => |e| length_of(try s.type_of(e, null) orelse continue),
+                .range => |r| blk: {
+                    for ([_]?Expr{ r.start, r.end }) |bound| {
+                        const t = try s.type_of(bound orelse continue, null) orelse continue;
+                        if (!t.is("i64")) try s.report(try s.print("the bounds of a range must be `i64`s, but this one is `{f}`", .{t}), null);
+                    }
+                    const a = try s.known(r.start) orelse continue;
+                    const b = try s.known(r.end orelse continue) orelse continue;
+                    break :blk std.math.sub(i64, b, a) catch continue;
+                },
+            } orelse continue;
+            const before = first orelse {
+                first = len;
+                continue;
+            };
+            if (len != before) return s.report(
+                try s.print("a `for` walks its iterables together, but one has {d} items and another {d}", .{ before, len }),
+                "give them the same length",
+            );
+        }
+    }
+
+    // What an `i64` is, when everything needed is in scope: a literal, the length of an array, or a
+    // local given such a value and never changed. The rest is only known when the program runs.
+    fn known(s: *System, e: Expr) Allocator.Error!?i64 {
+        return s.known_within(e, (s.current orelse return null).locals.len + 1);
+    }
+
+    // `depth` counts the locals followed, so a chain of them can't run forever
+    fn known_within(s: *System, e: Expr, depth: usize) Allocator.Error!?i64 {
+        switch (e) {
+            .literal => |l| return switch (l) {
+                .integer => |digits| std.fmt.parseInt(i64, digits, 0) catch null,
+                else => null,
+            },
+            .name => |n| {
+                if (depth == 0 or s.changed.contains(n)) return null;
+                var found: ?syntax.Local = null;
+                for (s.current.?.locals) |local| {
+                    if (!std.mem.eql(u8, local.name, n)) continue;
+                    if (found != null) return null;
+                    found = local;
+                }
+                const local = found orelse return null;
+                const t = s.declared_type(local.effects) orelse return null;
+                if (!t.is("i64")) return null;
+                return s.known_within(local.value, depth - 1);
+            },
+            .field => |f| {
+                if (!std.mem.eql(u8, f.name, "len")) return null;
+                return length_of(try s.type_of(f.value, null) orelse return null);
+            },
+            .unary => |u| {
+                if (!std.mem.eql(u8, u.op, "-")) return null;
+                const v = try s.known_within(u.value, depth) orelse return null;
+                return std.math.negate(v) catch null;
+            },
+            .binary => |b| {
+                const x = try s.known_within(b.left, depth) orelse return null;
+                const y = try s.known_within(b.right, depth) orelse return null;
+                if (std.mem.eql(u8, b.op, "+")) return std.math.add(i64, x, y) catch null;
+                if (std.mem.eql(u8, b.op, "-")) return std.math.sub(i64, x, y) catch null;
+                if (std.mem.eql(u8, b.op, "*")) return std.math.mul(i64, x, y) catch null;
+                return null;
+            },
+            else => return null,
+        }
+    }
+
+    fn note_changes_in_use(s: *System, use: syntax.Use) Allocator.Error!void {
+        switch (use) {
+            .statement, .condition, .unwrap, .ret => |e| try s.note_changes(e),
+            .assign => |a| {
+                if (root(a.target)) |r| try s.changed.put(s.arena, r, {});
+                try s.note_changes(a.target);
+                try s.note_changes(a.value);
+            },
+            .walk => |iterables| for (iterables) |iterable| switch (iterable) {
+                .items => |e| try s.note_changes(e),
+                .range => |r| {
+                    try s.note_changes(r.start);
+                    if (r.end) |end| try s.note_changes(end);
+                },
+            },
+        }
+    }
+
+    // `&mut n` lends `n` to something that may change it
+    fn note_changes(s: *System, e: Expr) Allocator.Error!void {
+        switch (e) {
+            .name, .literal => {},
+            .field => |f| try s.note_changes(f.value),
+            .borrow => |b| {
+                if (b.exclusive) if (root(b.value)) |r| try s.changed.put(s.arena, r, {});
+                try s.note_changes(b.value);
+            },
+            .call => |c| {
+                for (c.args) |a| try s.note_changes(a);
+                if (c.receiver) |r| try s.note_changes(r.*);
+            },
+            .binary => |b| {
+                try s.note_changes(b.left);
+                try s.note_changes(b.right);
+            },
+            .unary => |u| try s.note_changes(u.value),
+            .struct_literal => |fields| for (fields) |f| try s.note_changes(f.value),
+            .array_literal, .other => |items| for (items) |item| try s.note_changes(item),
+            .index => |ix| {
+                try s.note_changes(ix.value);
+                try s.note_changes(ix.index);
+            },
+            .part => |p| {
+                try s.note_changes(p.value);
+                try s.note_changes(p.start);
+                if (p.end) |end| try s.note_changes(end);
+            },
+            .deref => |d| try s.note_changes(d.*),
+            .fallback => |f| {
+                try s.note_changes(f.value);
+                try s.note_changes(f.other);
             },
         }
     }

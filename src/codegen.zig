@@ -55,6 +55,7 @@ const runtime_decls =
     \\declare ptr @quill_create(ptr, i64, i64)
     \\declare void @quill_destroy(ptr, ptr, i64, i64)
     \\declare void @quill_out_of_bounds(i64, i64) noreturn
+    \\declare void @quill_bad_part(i64, i64, i64) noreturn
     \\declare void @quill_unequal_lengths(i64, i64) noreturn
     \\
     \\
@@ -1074,6 +1075,7 @@ const Gen = struct {
             .binary_expression => return g.binary(node),
             .borrow_expression => {
                 const target = node.childByFieldName("value").?;
+                if (lower.part_bounds(target)) |range| return g.part_of(target, range);
                 const p = try g.place(target) orelse return null;
                 // Borrowing through a pointer reaches what it points to
                 if (p.ty == .ref or p.ty == .slice) return try g.load(p);
@@ -1105,6 +1107,38 @@ const Gen = struct {
             }
         }
         return try g.load(try g.deref(p));
+    }
+
+    fn part_of(g: *Gen, node: ts.Node, range: ts.Node) Allocator.Error!?Value {
+        const base = try g.base_of(node) orelse return null;
+        const len = try g.length_of(base) orelse {
+            try g.unsupported(node, "taking part of something that isn't an array or a slice");
+            return null;
+        };
+        const start = (try g.expr(range.childByFieldName("start").?, .int) orelse return null).text;
+        const end = if (range.childByFieldName("end")) |e| (try g.expr(e, .int) orelse return null).text else len;
+        const ordered = try g.fresh("t");
+        try g.emit("{s} = icmp ule i64 {s}, {s}", .{ ordered, start, end });
+        const inside = try g.fresh("t");
+        try g.emit("{s} = icmp ule i64 {s}, {s}", .{ inside, end, len });
+        const fine = try g.fresh("t");
+        try g.emit("{s} = and i1 {s}, {s}", .{ fine, ordered, inside });
+        const ok = try g.fresh("inbounds");
+        const bad = try g.fresh("outofbounds");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ fine, ok, bad });
+        try g.label(bad);
+        try g.emit("call void @quill_bad_part(i64 {s}, i64 {s}, i64 {s})", .{ start, end, len });
+        try g.terminate("unreachable", .{});
+        try g.label(ok);
+        if (!base.shared) try g.lend(node);
+        const first = try g.item_at(base, start);
+        const count = try g.fresh("t");
+        try g.emit("{s} = sub i64 {s}, {s}", .{ count, end, start });
+        const with_ptr = try g.fresh("t");
+        try g.emit("{s} = insertvalue {{ ptr, i64 }} poison, ptr {s}, 0", .{ with_ptr, first.ptr });
+        const r = try g.fresh("t");
+        try g.emit("{s} = insertvalue {{ ptr, i64 }} {s}, i64 {s}, 1", .{ r, with_ptr, count });
+        return .{ .text = r, .ty = .{ .slice = try g.boxed(first.ty) } };
     }
 
     fn slice_of(g: *Gen, array: Place) Allocator.Error!Value {

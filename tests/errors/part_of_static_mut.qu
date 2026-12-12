@@ -1,0 +1,10 @@
+// error: can't take `&mut word` from a `&` reference
+fn shout(s: &mut []u8) -> void {
+    s[0] = 'Q';
+}
+
+fn main() -> i64 {
+    static<&[]u8> word = "quill";
+    shout(&mut word[1..]);
+    return 0;
+}

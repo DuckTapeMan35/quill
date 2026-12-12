@@ -2617,6 +2617,10 @@
             "named": true
           },
           {
+            "type": "range",
+            "named": true
+          },
+          {
             "type": "self",
             "named": true
           },

@@ -243,11 +243,11 @@ module.exports = grammar({
 
     arguments: ($) => seq('(', commaSep($._expression), ')'),
 
-    // points[i]
+    // points[i]    points[1..3]    points[1..]
     index_expression: ($) => prec(PREC.call, seq(
       field('value', $._expression),
       '[',
-      field('index', $._expression),
+      field('index', choice($.range, $._expression)),
       ']',
     )),
 

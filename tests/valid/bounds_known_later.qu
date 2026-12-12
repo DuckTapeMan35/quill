@@ -1,0 +1,23 @@
+// Only values fixed where they're declared are known; anything changed is left to the run-time check
+fn first(items: &[]i64) -> i64 {
+    return items[0];
+}
+
+fn set(n: &mut i64) -> void {
+    n.* = 0;
+}
+
+fn main() -> i64 {
+    [3]i64 xs = .{ 1, 2, 3 };
+    i64 i = 5;
+    i = 1;
+    i64 j = 7;
+    set(&mut j);
+    i64 k = 9;
+    k -= 8;
+    i64 total = xs[i] + xs[j] + xs[k] + first(&xs[k..xs.len]);
+    for (xs, 0..xs.len) |x, n| {
+        total += x * n;
+    }
+    return total;
+}

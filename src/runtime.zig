@@ -270,6 +270,11 @@ export fn quill_out_of_bounds(index: usize, len: usize) noreturn {
     std.debug.panic("index out of bounds: index {d}, len {d}", .{ index, len });
 }
 
+export fn quill_bad_part(start: usize, end: usize, len: usize) noreturn {
+    if (start > end) std.debug.panic("start index {d} is larger than end index {d}", .{ start, end });
+    std.debug.panic("index out of bounds: index {d}, len {d}", .{ end, len });
+}
+
 export fn quill_unequal_lengths(a: usize, b: usize) noreturn {
     std.debug.panic("for loop over objects with non-equal lengths: {d} and {d}", .{ a, b });
 }

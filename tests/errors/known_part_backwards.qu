@@ -1,0 +1,10 @@
+// error: the part starts at 2, after its end at 1
+fn first(items: &[]i64) -> i64 {
+    return items[0];
+}
+
+fn main() -> i64 {
+    [3]i64 xs = .{ 1, 2, 3 };
+    i64 a = 2;
+    return first(&xs[a..1]);
+}

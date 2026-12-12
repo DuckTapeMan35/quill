@@ -463,6 +463,12 @@ const Lowerer = struct {
                 .{ captures.items.len, iterables.items.len },
             ));
         }
+        var walked: std.ArrayList(syntax.Use.Iterable) = .empty;
+        for (iterables.items) |iterable| try walked.append(l.arena, if (kind(iterable) == .range) .{ .range = .{
+            .start = try l.expr(iterable.childByFieldName("start").?),
+            .end = if (iterable.childByFieldName("end")) |end| try l.expr(end) else null,
+        } } else .{ .items = try l.expr(iterable) });
+        try l.uses.append(l.arena, .{ .walk = walked.items });
         var start: std.ArrayList(Stmt) = .empty;
         var takes: std.ArrayList([]const u8) = .empty;
         const outer = l.in_scope.count();
@@ -512,10 +518,11 @@ const Lowerer = struct {
         try l.declare(name, effects);
         if (kind(value) == .borrow_expression) {
             const target = value.childByFieldName("value").?;
-            if (kind(target) != .identifier) return l.report(target, "only names can be borrowed for now");
+            if (kind(target) != .identifier and part_bounds(target) == null) return l.report(target, "only names can be borrowed for now");
+            try l.index_reads(out, target);
             return out.append(l.arena, .{ .borrow = .{
                 .ref = name,
-                .target = l.text(target),
+                .target = root_name(l, target).?,
                 .exclusive = kind(value.namedChild(0).?) == .mutable,
             } });
         }
@@ -532,6 +539,7 @@ const Lowerer = struct {
         }
         if (kind(value) == .borrow_expression) {
             const target = root_name(l, value.childByFieldName("value").?) orelse return false;
+            try l.index_reads(out, value.childByFieldName("value").?);
             if (replace) |r| try out.append(l.arena, r);
             try out.append(l.arena, .{ .borrow = .{
                 .ref = x,
@@ -993,6 +1001,7 @@ const Lowerer = struct {
                     try l.report(target, "only names and their fields can be borrowed for now");
                     return null;
                 };
+                try l.index_reads(out, target);
                 const mutable = kind(node.namedChild(0).?) == .mutable;
                 return if (mutable) .{ .ref_mut = x } else .{ .ref = x };
             },
@@ -1025,7 +1034,7 @@ const Lowerer = struct {
                 if (node.childByFieldName("index")) |index| try l.reads(out, index);
             },
             .borrow_expression, .field_initializer => try l.reads(out, node.childByFieldName("value").?),
-            .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal, .array_literal => {
+            .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal, .array_literal, .range => {
                 var i: u32 = 0;
                 while (node.namedChild(i)) |child| : (i += 1) {
                     try l.reads(out, child);
@@ -1131,6 +1140,15 @@ const Lowerer = struct {
                 return .{ .unary = unary };
             },
             .index_expression => {
+                if (part_bounds(node)) |range| {
+                    const part = try l.arena.create(Expr.Part);
+                    part.* = .{
+                        .value = try l.expr(node.childByFieldName("value").?),
+                        .start = try l.expr(range.childByFieldName("start").?),
+                        .end = if (range.childByFieldName("end")) |end| try l.expr(end) else null,
+                    };
+                    return .{ .part = part };
+                }
                 const index = try l.arena.create(Expr.Index);
                 index.* = .{
                     .value = try l.expr(node.childByFieldName("value").?),
@@ -1270,6 +1288,13 @@ fn root_name(l: *Lowerer, node: ts.Node) ?[]const u8 {
         .field_expression, .index_expression, .dereference_expression => root_name(l, node.childByFieldName("value").?),
         else => null,
     };
+}
+
+// The range in `items[1..3]`
+pub fn part_bounds(node: ts.Node) ?ts.Node {
+    if (kind(node) != .index_expression) return null;
+    const index = node.childByFieldName("index").?;
+    return if (kind(index) == .range) index else null;
 }
 
 fn is_call_form(node: ts.Node) bool {

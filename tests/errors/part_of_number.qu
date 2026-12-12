@@ -1,0 +1,9 @@
+// error: `i64` isn't an array or a slice, so no part of it can be taken
+fn sum(items: &[]i64) -> i64 {
+    return items.len;
+}
+
+fn main() -> i64 {
+    i64 n = 3;
+    return sum(&n[0..1]);
+}
