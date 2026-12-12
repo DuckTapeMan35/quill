@@ -103,7 +103,7 @@ test "nullable values" {
 }
 
 test "what isn't lowered yet says so, with its position" {
-    try expect_lowering_error("fn f() -> void {\n    make().deinit();\n}", "2:5: method calls on expressions aren't lowered yet");
+    try expect_lowering_error("fn f() -> void {\n    make().deinit();\n}", "2:5: methods can only be called on a name or a field for now");
 }
 
 test "a lowered signature is checked" {

@@ -1,0 +1,15 @@
+extern fn make() -> !own<*Holder>;
+
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Holder = struct {
+    data: own<*Bytes>,
+};
+
+fn f(alloc: Allocator) -> !void {
+    own<*Holder> p = try make();
+    alloc.destroy(p.data);
+    alloc.destroy(p);
+}

@@ -97,12 +97,13 @@
     passed the way that parameter asks for: owned, `&` or `&mut`. The first parameter must be the
     struct's type. This is the one place where a borrow is not written at the call site.
   - A method can be called on a field: `w.inner.deinit(alloc)` is `Buffer.deinit(w.inner, alloc)`.
-    (Not built yet: write the second form until then.)
   - Allocation goes through an `Allocator`, as in Zig. It's built in, and `main` is given one:
     `fn main(alloc: Allocator)`. `try alloc.create(Bar)` gives an `own<*Bar>` whose fields start at their
     defaults, so `create` needs every field of `Bar` to have one. `alloc.destroy(p)` frees it, and so does
     `alloc.destroy(buf.data)` for a field. Running out of memory is an error, so `create` takes `try` or
     a `catch`. An `Allocator` can't be built with `.{ ... }`.
+  - `destroy` gives back only the memory, so whatever the value owns must be freed first:
+    `alloc.destroy(p.data);` before `alloc.destroy(p);`.
   - Until there are generics, each `create(Bar)` and each `destroy` of a `Bar` is lowered to a signature
     for `Bar`, which the checker reads like any extern's.
   - `return x;` with an owned `x` passes ownership to the caller: `x` must be Live, and it ends Moved
@@ -195,10 +196,11 @@
     like a `File` around a plain `fd`. Every value of it is `~File`.
   - A struct's own methods define what freeing it means: inside a method of `T`, `self: [~T, frees]` is
     Freed when the method returns, once every owned field it holds has been consumed. Anywhere else, a
-    `~T` is freed only by calling such a method or an extern. (Not built yet: today only an extern can.)
+    `~T` is freed only by calling such a method or an extern. An `own<*T>` doesn't count, even in its
+    own methods: its memory still has to go back to its allocator with `destroy`.
   - `own` propagates to the fields: an owned field inside an owned value is part of what the owner must
-    consume, and `own<own<T>>` is `own<T>`. (Not built yet: owned fields inside a `struct: own` are an
-    error today.)
+    consume, and `own<own<T>>` is `own<T>`. Replacing such a field is a replace, like `b = ...;`: its old
+    value must already be consumed, or it leaks.
   - `?own<T>` locals can be declared, set to `null` and replaced, and leak like any owned value. Using one
     takes unwrapping, as in Zig: `if (maybe) |p| { ... }` gives the Live value inside the block, and
     `maybe orelse ...` gives a replacement when it's null. (Not built yet: unwrapping.)

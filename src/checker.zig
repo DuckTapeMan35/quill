@@ -296,12 +296,6 @@ const Checker = struct {
                     try c.require_live(env, sh.source, "reading it");
                     for (try c.keys(env, sh.source, false)) |k| {
                         const to = try c.print("{s}{s}", .{ sh.name, k[sh.source.len..] });
-                        if (owned_around(env, to)) |outer| {
-                            try c.report(
-                                try c.print("`{s}` can't be stored inside `{s}`, an `own` value, yet", .{ k, outer }),
-                                "keep it in a struct that isn't `own`",
-                            );
-                        }
                         try env.put(c.arena, to, env.get(k).?);
                         // `.{ a, b }` gives both to `x[]`, which then holds them together
                         try c.shares.append(c.arena, .{ .name = to, .source = k });
@@ -311,8 +305,11 @@ const Checker = struct {
             .build => |x| if (try c.effects_of(x)) |effects| if (has_effect(effects, "own")) {
                 try env.put(c.arena, x, .just(.live));
             },
+            // Replacing a plain field of an owned value writes to it. Otherwise the old owned values under
+            // `x` are let go, and the value given next takes their place.
             .reassign => |x| {
-                if (c.ref_kind(x) != null or owned_around(env, x) != null) return c.check_write_then(env, x);
+                const plain = (try c.keys(env, x, false)).len == 0;
+                if (c.ref_kind(x) != null or (plain and owned_around(env, x) != null)) return c.check_write_then(env, x);
                 try c.check_loans(x, true, try c.print("replace `{s}`", .{root(x)}));
                 for (try c.keys(env, x, false)) |k| {
                     // Unless a sharer still holds the old value, nothing could consume it
@@ -607,7 +604,9 @@ const Checker = struct {
             }
             switch (a) {
                 .value => if (owned) {
-                    try c.require_live(env.*, x, try c.print("passing it to `{s}`", .{callee.name}));
+                    if (callee.builtin != null) {
+                        try c.check_destroy(env.*, x);
+                    } else try c.require_live(env.*, x, try c.print("passing it to `{s}`", .{callee.name}));
                     const effect = ownership(p) orelse "";
                     if (!std.mem.eql(u8, effect, "keeps") and try c.one_item(x)) continue;
                     if (std.mem.eql(u8, effect, "frees")) {
@@ -800,20 +799,52 @@ const Checker = struct {
 
     fn leaves(c: *Checker, effects: []const Effect, x: []const u8) Allocator.Error![]const []const u8 {
         var out: std.ArrayList([]const u8) = .empty;
-        try c.collect_leaves(&out, effects, x);
+        try c.collect_leaves(&out, effects, x, &.{});
         return out.items;
     }
 
-    fn collect_leaves(c: *Checker, out: *std.ArrayList([]const u8), effects: []const Effect, x: []const u8) Allocator.Error!void {
+    // `inside` is the structs already being looked into, so a struct that owns another of itself ends
+    fn collect_leaves(c: *Checker, out: *std.ArrayList([]const u8), effects: []const Effect, x: []const u8, inside: []const []const u8) Allocator.Error!void {
         if (has_effect(effects, "ref") or has_effect(effects, "refmut")) return;
-        if (has_effect(effects, "own")) return out.append(c.arena, x);
-        if (try c.element_effects(effects)) |items| return c.collect_leaves(out, items, try c.print("{s}[]", .{x}));
+        if (try c.element_effects(effects)) |items| return c.collect_leaves(
+            out,
+            items,
+            try c.print("{s}[]", .{x}),
+            inside,
+        );
+        var names: std.ArrayList([]const u8) = .empty;
         for (effects) |e| {
+            if (std.mem.eql(u8, e.name, "own")) {
+                try out.append(c.arena, x);
+                // `own` reaches the fields: what they own is part of what the owner must consume
+                if (e.args.len == 1) try names.append(c.arena, std.mem.trimStart(u8, e.args[0], "*"));
+            } else try names.append(c.arena, e.name);
+        }
+        for (names.items) |name| {
+            if (contains(inside, name)) continue;
             for (c.structs) |st| {
-                if (!std.mem.eql(u8, st.name, e.name)) continue;
-                for (st.fields) |field| try c.collect_leaves(out, field.effects, try c.print("{s}.{s}", .{ x, field.name }));
+                if (!std.mem.eql(u8, st.name, name)) continue;
+                const deeper = try std.mem.concat(c.arena, []const u8, &.{ inside, &.{name} });
+                for (st.fields) |field| try c.collect_leaves(
+                    out,
+                    field.effects,
+                    try c.print("{s}.{s}", .{ x, field.name }),
+                    deeper,
+                );
             }
         }
+    }
+
+    // In a method of `T`, a `frees` parameter of type `~T` is freed once everything it owns has been.
+    // `own<*T>` doesn't count: its memory still has to go back to its allocator
+    fn frees_itself(c: *Checker, p: Param) bool {
+        const declared = ownership(p) orelse return false;
+        if (!std.mem.eql(u8, declared, "frees")) return false;
+        const t = for (p.effects) |e| {
+            if (std.mem.eql(u8, e.name, "own") and e.args.len == 1) break e.args[0];
+        } else return false;
+        const owner = c.self.name;
+        return owner.len > t.len and std.mem.startsWith(u8, owner, t) and owner[t.len] == '.';
     }
 
     fn effects_of(c: *Checker, x: []const u8) Allocator.Error!?[]const Effect {
@@ -990,8 +1021,28 @@ const Checker = struct {
             if (s.is_exactly(.live)) continue;
             try c.report(
                 try c.print("{s} needs `{s}` to be Live, but it may be {f}", .{ action, k, s }),
-                if (s.set.contains(.changed)) try c.print("a value sharing `{s}` was written to, and after that only it can be used", .{k}) else null,
+                if (s.set.contains(.changed)) try c.print(
+                    "a value sharing `{s}` was written to, and after that only it can be used",
+                    .{k},
+                ) else null,
             );
+        }
+    }
+
+    fn check_destroy(c: *Checker, env: Env, x: []const u8) Allocator.Error!void {
+        for (try c.keys(env, x, true)) |k| {
+            const s = env.get(k).?;
+            if (std.mem.eql(u8, k, x) or !is_under(k, x)) {
+                if (!s.is_exactly(.live)) try c.report(
+                    try c.print("destroying it needs `{s}` to be Live, but it may be {f}", .{ k, s }),
+                    null,
+                );
+            } else if (s.set.contains(.live)) {
+                try c.report(
+                    try c.print("destroying `{s}` frees only its memory, so `{s}` may leak", .{ x, k }),
+                    try c.print("free `{s}` before destroying `{s}`", .{ k, x }),
+                );
+            }
         }
     }
 
@@ -1010,7 +1061,8 @@ const Checker = struct {
     fn check_success_exit(c: *Checker, env: Env) Allocator.Error!void {
         const same_on_every_path = "it must end in the same state on every path";
         for (c.self.params) |p| {
-            const owned = try c.leaves(p.effects, p.name);
+            var owned = try c.leaves(p.effects, p.name);
+            if (c.frees_itself(p)) owned = try without(c.arena, owned, p.name);
             if (owned.len == 0) continue;
             var s: StateSet = .{ .set = .empty };
             for (owned) |k| s = s.merge(try c.group_state(env, k));
@@ -1116,6 +1168,14 @@ fn any_param(f: *const FnDecl, names: []const []const u8) bool {
         if (is_param(f, root(x))) return true;
     }
     return false;
+}
+
+fn without(arena: Allocator, names: []const []const u8, x: []const u8) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (names) |n| {
+        if (!std.mem.eql(u8, n, x)) try out.append(arena, n);
+    }
+    return out.items;
 }
 
 fn contains(names: []const []const u8, x: []const u8) bool {

@@ -1,6 +1,5 @@
-// error: `p` can't be stored inside `h`, an `own` value, yet
+// error: `h.data` is replaced while it may still be Live, so its old value leaks
 extern fn create() -> !own<*Bytes>;
-extern fn destroy(x: [own<*Bytes>, frees]) -> void;
 extern fn hold() -> !own<Holder>;
 extern fn drop(h: [own<Holder>, frees]) -> void;
 

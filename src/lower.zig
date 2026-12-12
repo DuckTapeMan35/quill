@@ -611,15 +611,15 @@ const Lowerer = struct {
             .field_expression => {
                 const object = callee.childByFieldName("value").?;
                 const method = l.text(callee.childByFieldName("field").?);
-                if (kind(object) != .identifier and kind(object) != .self) {
-                    try l.report(object, "method calls on expressions aren't lowered yet");
-                    return null;
-                }
                 const name = l.text(object);
-                if (l.types.contains(name)) {
+                if (kind(object) == .identifier and l.types.contains(name)) {
                     func = try l.qualified(name, method);
                 } else {
-                    const v = l.vars.get(name) orelse {
+                    if (kind(object) != .identifier and kind(object) != .self and kind(object) != .field_expression) {
+                        try l.report(object, "methods can only be called on a name or a field for now");
+                        return null;
+                    }
+                    const v = l.var_of(object) orelse {
                         try l.report(object, try std.fmt.allocPrint(l.arena, "can't tell the type of `{s}`", .{name}));
                         return null;
                     };
@@ -630,23 +630,30 @@ const Lowerer = struct {
                         return null;
                     };
                     const receiver = entry orelse {
-                        try l.report(callee, try std.fmt.allocPrint(
-                            l.arena,
-                            "`{s}` takes no parameters, so it can't be called on `{s}`",
-                            .{ func, name },
-                        ));
+                        try l.report(
+                            callee,
+                            try std.fmt.allocPrint(
+                                l.arena,
+                                "`{s}` takes no parameters, so it can't be called on `{s}`",
+                                .{ func, name },
+                            ),
+                        );
                         return null;
                     };
                     if (!eql(receiver.type orelse "", v.type)) {
-                        try l.report(callee, try std.fmt.allocPrint(
-                            l.arena,
-                            "the first parameter of `{s}` isn't a `{s}`, so it can't be called on `{s}`",
-                            .{ func, v.type, name },
-                        ));
+                        try l.report(
+                            callee,
+                            try std.fmt.allocPrint(
+                                l.arena,
+                                "the first parameter of `{s}` isn't a `{s}`, so it can't be called on `{s}`",
+                                .{ func, v.type, name },
+                            ),
+                        );
                         return null;
                     }
                     // A reference is passed on as it is; the checker compares its kind with the parameter's
-                    try args.append(l.arena, if (v.is_ref) .{ .value = name } else Arg.of(receiver.kind, name));
+                    const path = (try l.path_of(object)).?;
+                    try args.append(l.arena, if (v.is_ref) .{ .value = path } else Arg.of(receiver.kind, path));
                 }
             },
             else => {
@@ -713,7 +720,8 @@ const Lowerer = struct {
             return .{ .func = name, .args = try l.arena.dupe(Arg, &.{.{ .value = allocator }}) };
         }
         if (eql(method, "destroy")) {
-            const t = (if (args.items.len == 1) l.struct_of(args.items[0]) else null) orelse {
+            const target = if (args.items.len == 1) l.var_of(args.items[0]) else null;
+            const t = if (target) |v| v.type else {
                 try l.report(arguments, "`destroy` takes what to free, such as `destroy(p)` or `destroy(buf.data)`");
                 return null;
             };
@@ -743,14 +751,14 @@ const Lowerer = struct {
     }
 
     // With `data: own<*Bytes>`, `buf.data` is a `Bytes`
-    fn struct_of(l: *Lowerer, node: ts.Node) ?[]const u8 {
+    fn var_of(l: *Lowerer, node: ts.Node) ?Var {
         switch (kind(node)) {
-            .identifier, .self => return if (l.vars.get(l.text(node))) |v| v.type else null,
+            .identifier, .self => return l.vars.get(l.text(node)),
             .field_expression => {
-                const owner = l.struct_of(node.childByFieldName("value").?) orelse return null;
+                const owner = l.var_of(node.childByFieldName("value").?) orelse return null;
                 const name = l.text(node.childByFieldName("field").?);
-                for (l.fields.get(owner) orelse return null) |f| {
-                    if (eql(f.name, name)) return if (l.type_of(f.effects)) |v| v.type else null;
+                for (l.fields.get(owner.type) orelse return null) |f| {
+                    if (eql(f.name, name)) return l.type_of(f.effects);
                 }
                 return null;
             },
@@ -935,8 +943,8 @@ const Lowerer = struct {
         const object = callee.childByFieldName("value").?;
         const method = l.text(callee.childByFieldName("field").?);
         const name = l.text(object);
-        if (l.types.contains(name)) return try l.qualified(name, method);
-        const v = l.vars.get(name) orelse return null;
+        if (kind(object) == .identifier and l.types.contains(name)) return try l.qualified(name, method);
+        const v = l.var_of(object) orelse return null;
         return try l.qualified(v.type, method);
     }
 

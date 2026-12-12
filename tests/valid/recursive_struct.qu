@@ -1,0 +1,10 @@
+// A struct that owns another of itself: looking into it stops at the type it's already inside
+const Node = struct {
+    value: i64 = 0,
+    next: own<*Node>,
+};
+
+fn drop_two(alloc: Allocator, first: [own<*Node>, frees]) -> void {
+    alloc.destroy(first.next);
+    alloc.destroy(first);
+}

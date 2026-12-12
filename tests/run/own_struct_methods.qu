@@ -1,0 +1,37 @@
+// exit: 7
+// A `struct: own` freed by its own method, and methods called on fields; the debug build checks that
+// every allocation is freed
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Handle = struct: own {
+    data: own<*Bytes>,
+
+    pub fn get(self: &Handle) -> i64 {
+        return self.data.n;
+    }
+
+    pub fn deinit(self: [~Handle, frees], alloc: Allocator) -> void {
+        alloc.destroy(self.data);
+    }
+};
+
+const Pair = struct {
+    left: ~Handle,
+    right: ~Handle,
+};
+
+fn handle(alloc: Allocator, n: i64) -> !~Handle {
+    own<*Bytes> data = try alloc.create(Bytes);
+    data.n = n;
+    return .{ .data = data };
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    Pair pair = .{ .left = try handle(alloc, 3), .right = try handle(alloc, 4) };
+    i64 total = pair.left.get() + pair.right.get();
+    pair.left.deinit(alloc);
+    pair.right.deinit(alloc);
+    return total;
+}

@@ -1,0 +1,6 @@
+// error: `self` is declared `frees` but is {Live} at exit
+const Node = struct {
+    value: i64 = 0,
+
+    pub fn deinit(self: [own<*Node>, frees]) -> void {}
+};

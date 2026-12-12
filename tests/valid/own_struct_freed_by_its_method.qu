@@ -1,0 +1,34 @@
+// A struct's own methods define what freeing it means: `close` frees `self` once it owns nothing else
+extern fn sys_open() -> !i64;
+extern fn sys_close(fd: i64) -> void;
+
+const File = struct: own {
+    fd: i64,
+
+    pub fn open() -> !~File {
+        return .{ .fd = try sys_open() };
+    }
+
+    pub fn close(self: [~File, frees]) -> void {
+        sys_close(self.fd);
+    }
+};
+
+const Bytes = struct {
+    n: i64 = 0,
+};
+
+const Handle = struct: own {
+    data: own<*Bytes>,
+
+    pub fn deinit(self: [~Handle, frees], alloc: Allocator) -> void {
+        alloc.destroy(self.data);
+    }
+};
+
+fn f(alloc: Allocator) -> !void {
+    ~File file = try File.open();
+    file.close();
+    ~Handle h = .{ .data = try alloc.create(Bytes) };
+    h.deinit(alloc);
+}
