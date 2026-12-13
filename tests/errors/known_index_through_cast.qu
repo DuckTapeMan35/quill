@@ -1,0 +1,7 @@
+// error: index 3 is out of bounds: the array has 3 items
+// A cast keeps the value it converts, so the index is still known
+fn main() -> i64 {
+    [3]i64 xs = .{ 1, 2, 3 };
+    i64 i = 3;
+    return xs[@intCast(i)];
+}

@@ -1,0 +1,6 @@
+// error: `@intCast` converts an integer, but this is `f64`
+fn main() -> i64 {
+    f64 x = 2.5;
+    i64 m = @intCast(x);
+    return m;
+}

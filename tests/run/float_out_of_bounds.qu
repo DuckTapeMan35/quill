@@ -1,0 +1,10 @@
+// panic: integer part of floating point value out of bounds
+// NaN fits in no integer
+fn whole(x: f64) -> i64 {
+    return @intFromFloat(x);
+}
+
+fn main() -> i64 {
+    f64 zero = 0.0;
+    return whole(zero / zero);
+}

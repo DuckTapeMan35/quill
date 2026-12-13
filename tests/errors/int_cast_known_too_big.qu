@@ -1,0 +1,6 @@
+// error: `300` doesn't fit in `u8`, which holds 0 to 255
+fn main() -> i64 {
+    i64 n = 200;
+    u8 b = @intCast(n + 100);
+    return 0;
+}

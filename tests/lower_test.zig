@@ -387,7 +387,7 @@ test "expressions keep their shape for the types system" {
     const sum: syntax.Expr.Binary = .{
         .op = "+",
         .left = .{ .literal = .{ .integer = "1" } },
-        .right = .{ .literal = .float },
+        .right = .{ .literal = .{ .float = "2.5" } },
     };
     try std.testing.expectEqualDeep(&[_]syntax.Use{.{ .statement = .{ .call = .{ .func = "g", .args = &.{
         .{ .borrow = &borrowed },

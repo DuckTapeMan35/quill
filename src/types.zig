@@ -195,6 +195,30 @@ fn array_parts(name: []const u8) ?ArrayParts {
     return .{ .length = name[1..end], .element = name[end + 1 ..] };
 }
 
+// What indexes, bounds and lengths are, so `xs[@intCast(c)]` knows what it converts to
+const index_type: Type = .{ .name = "i64" };
+
+fn is_integer(t: Type) bool {
+    return t.is("i64") or t.is("u8");
+}
+
+fn known_float(e: Expr) ?f64 {
+    return switch (e) {
+        .literal => |l| switch (l) {
+            .float => |digits| std.fmt.parseFloat(f64, digits) catch null,
+            else => null,
+        },
+        .unary => |u| if (std.mem.eql(u8, u.op, "-")) if (known_float(u.value)) |x| -x else null else null,
+        else => null,
+    };
+}
+
+// Rounded toward zero; NaN fits nothing
+fn fits_float(x: f64, to: Type) bool {
+    if (to.is("u8")) return x > -1.0 and x < 256.0;
+    return x >= -9223372036854775808.0 and x < 9223372036854775808.0;
+}
+
 fn length_of(t: Type) ?i64 {
     const parts = array_parts(t.base()) orelse return null;
     return std.fmt.parseInt(i64, parts.length, 10) catch null;
@@ -608,6 +632,7 @@ const System = struct {
                 };
                 return items;
             },
+            .conversion => |c| return s.type_of_conversion(c.*, want),
             .fallback => |f| {
                 const t = try s.type_of(f.value, null) orelse {
                     _ = try s.type_of(f.other, null);
@@ -667,6 +692,38 @@ const System = struct {
         };
     }
 
+    fn type_of_conversion(s: *System, c: Expr.Conversion, want: ?Type) Allocator.Error!?Type {
+        const from = try s.type_of(c.value, null) orelse return null;
+        if (c.to == .float_from_int) {
+            if (!is_integer(from)) try s.report(try s.print("`@floatFromInt` converts an integer, but this is `{f}`", .{from}), null);
+            return .{ .name = "f64" };
+        }
+        const wanted = want orelse {
+            try s.report(
+                try s.print("`{s}` takes its type from where it's used, and nothing here says which", .{c.name()}),
+                try s.print("give it one, e.g. `i64 n = {s}(x);`", .{c.name()}),
+            );
+            return null;
+        };
+        const to = wanted.unwrapped();
+        if (!is_integer(to)) {
+            try s.report(try s.print("`{s}` gives an integer, but `{f}` is wanted here", .{ c.name(), to }), null);
+            return null;
+        }
+        if (c.to == .int_from_float) {
+            if (!from.is("f64")) try s.report(try s.print("`@intFromFloat` converts an `f64`, but this is `{f}`", .{from}), null);
+            if (known_float(c.value)) |x| if (!fits_float(x, to)) {
+                try s.report(try s.print("`{d}` doesn't fit in `{f}`, even rounded toward zero", .{ x, to }), null);
+            };
+        } else {
+            if (!is_integer(from)) try s.report(try s.print("`@intCast` converts an integer, but this is `{f}`", .{from}), null);
+            if (try s.known(c.value)) |n| if (to.is("u8") and (n < 0 or n > 255)) {
+                try s.report(try s.print("`{d}` doesn't fit in `u8`, which holds 0 to 255", .{n}), null);
+            };
+        }
+        return to;
+    }
+
     // Lengths that can be worked out must agree, or the loop would panic as soon as it started
     fn check_walk(s: *System, iterables: []const syntax.Use.Iterable) Allocator.Error!void {
         var first: ?i64 = null;
@@ -724,6 +781,7 @@ const System = struct {
                 if (!std.mem.eql(u8, f.name, "len")) return null;
                 return length_of(try s.type_of(f.value, null) orelse return null);
             },
+            .conversion => |c| return if (c.to == .int_cast) s.known_within(c.value, depth) else null,
             .unary => |u| {
                 if (!std.mem.eql(u8, u.op, "-")) return null;
                 const v = try s.known_within(u.value, depth) orelse return null;
@@ -789,6 +847,7 @@ const System = struct {
                 if (p.end) |end| try s.note_changes(end);
             },
             .deref => |d| try s.note_changes(d.*),
+            .conversion => |c| try s.note_changes(c.value),
             .fallback => |f| {
                 try s.note_changes(f.value);
                 try s.note_changes(f.other);

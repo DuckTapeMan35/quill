@@ -105,6 +105,8 @@ const Kind = enum {
     error_value,
     comment,
     field_expression,
+    builtin_call,
+    arguments,
     field_initializer,
     binary_expression,
     unary_expression,
@@ -1197,7 +1199,8 @@ const Lowerer = struct {
                 if (node.childByFieldName("index")) |index| try l.reads(out, index);
             },
             .borrow_expression, .field_initializer => try l.reads(out, node.childByFieldName("value").?),
-            .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal, .array_literal, .range => {
+            .builtin_call => try l.reads(out, node.childByFieldName("arguments").?),
+            .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal, .array_literal, .range, .arguments => {
                 var i: u32 = 0;
                 while (node.namedChild(i)) |child| : (i += 1) {
                     try l.reads(out, child);
@@ -1214,7 +1217,27 @@ const Lowerer = struct {
         switch (kind(node)) {
             .identifier, .self => return .{ .name = l.text(node) },
             .integer => return .{ .literal = .{ .integer = l.text(node) } },
-            .float => return .{ .literal = .float },
+            .float => return .{ .literal = .{ .float = l.text(node) } },
+            .builtin_call => {
+                const name = l.text(node.childByFieldName("name").?);
+                const to = conversions.get(name) orelse {
+                    try l.report(node, try std.fmt.allocPrint(l.arena, "unknown builtin `{s}`", .{name}));
+                    return .{ .other = &.{} };
+                };
+                const args = node.childByFieldName("arguments").?;
+                var values: std.ArrayList(Expr) = .empty;
+                var i: u32 = 0;
+                while (args.namedChild(i)) |a| : (i += 1) {
+                    if (kind(a) != .comment) try values.append(l.arena, try l.expr(a));
+                }
+                if (values.items.len != 1) {
+                    try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` takes one value", .{name}));
+                    return .{ .other = values.items };
+                }
+                const conversion = try l.arena.create(Expr.Conversion);
+                conversion.* = .{ .to = to, .value = values.items[0] };
+                return .{ .conversion = conversion };
+            },
             .string => {
                 _ = try l.bytes_of(node);
                 return .{ .literal = .string };
@@ -1466,6 +1489,12 @@ pub fn part_bounds(node: ts.Node) ?ts.Node {
     const index = node.childByFieldName("index").?;
     return if (kind(index) == .range) index else null;
 }
+
+const conversions = std.StaticStringMap(Expr.Conversion.To).initComptime(.{
+    .{ "@floatFromInt", .float_from_int },
+    .{ "@intFromFloat", .int_from_float },
+    .{ "@intCast", .int_cast },
+});
 
 pub fn undo_name(arena: Allocator, undoes: []const u8) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(arena, "undo {s}", .{undoes});

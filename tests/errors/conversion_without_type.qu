@@ -1,0 +1,5 @@
+// error: `@intFromFloat` takes its type from where it's used, and nothing here says which
+fn main() -> i64 {
+    f64 x = 2.5;
+    return @intFromFloat(x) + 1;
+}

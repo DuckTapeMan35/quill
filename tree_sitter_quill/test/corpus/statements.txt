@@ -536,3 +536,31 @@ fn f(xs: &[]i64) -> void {
                 value: (identifier)
                 index: (range
                   start: (identifier))))))))))
+
+================================================================================
+Conversions
+================================================================================
+
+fn f(x: f64) -> i64 {
+    return @intFromFloat(x);
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        effects: (effect
+          name: (identifier))))
+    return: (return_spec
+      value: (effect
+        name: (identifier)))
+    body: (block
+      (return_statement
+        (builtin_call
+          name: (builtin_name)
+          arguments: (arguments
+            (identifier)))))))

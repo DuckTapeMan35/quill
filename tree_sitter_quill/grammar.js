@@ -223,6 +223,7 @@ module.exports = grammar({
       $.error_value,
       $.field_expression,
       $.call_expression,
+      $.builtin_call,
       $.borrow_expression,
       $.unary_expression,
       $.binary_expression,
@@ -252,6 +253,10 @@ module.exports = grammar({
     )),
 
     arguments: ($) => seq('(', commaSep($._expression), ')'),
+
+    // @intCast(n): as in Zig, built into the compiler, and typed by where it's used
+    builtin_call: ($) => seq(field('name', $.builtin_name), field('arguments', $.arguments)),
+    builtin_name: (_) => /@[a-zA-Z_][a-zA-Z0-9_]*/,
 
     // points[i]    points[1..3]    points[1..]
     index_expression: ($) => prec(PREC.call, seq(

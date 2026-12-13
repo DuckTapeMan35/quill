@@ -1,0 +1,10 @@
+// panic: integer cast truncated bits
+// The value comes from an argument, so it's only known when the program runs
+fn byte(n: i64) -> u8 {
+    return @intCast(n);
+}
+
+fn main() -> i64 {
+    u8 b = byte(300);
+    return 0;
+}

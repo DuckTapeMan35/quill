@@ -231,10 +231,17 @@
     `.{ .data = p }` shares `p` with the new value's `data`.
   - A field read through a reference is the field's value, not a reference to it: returning it from a
     function that returns `&Item` takes `return &list.head;`.
-  - There are no implicit number conversions: `i64 n = 1.5;` and `f64 x = 1;` are errors.
   - An integer literal is an `i64`, or a `u8` where one is wanted, if it fits: `u8 b = 200;`, `c == 97`.
     That's how a literal is typed, not a conversion, so `u8 b = n;` with `n: i64` is still an error.
   - `==` and `!=` compare numbers, bytes and `bool`s.
+  - There are no implicit number conversions: `i64 n = 1.5;` and `f64 x = 1;` are errors. Numbers
+    convert only explicitly, with Zig's builtins: `@floatFromInt(n)` from `i64` or `u8` to `f64`,
+    `@intFromFloat(x)` from `f64` to `i64` or `u8`, rounding toward zero, and `@intCast(n)` between
+    `i64` and `u8`.
+  - The type converted to is the one wanted where the conversion is used: a declaration, a parameter,
+    a return, an assignment, an index. Where nothing says, it's an error.
+  - A value that doesn't fit is a compile error when it's known (a known `i64`, or a float literal), and
+    a panic otherwise, with Zig's messages. NaN fits nothing.
 
   @code quill
   const Buffer = struct {
@@ -676,5 +683,3 @@
   - ( ) Strings: a `Str` type, and how a literal like `"path.txt"` is borrowed as `&Str`.
   - ( ) `create(T)` is the only place a type is passed as an argument, handled specially until there
         are generics.
-  - ( ) Converting between `i64` and `f64`: there are no implicit conversions, so it needs an explicit
-        form, like Zig's `@floatFromInt` and `@intFromFloat`.

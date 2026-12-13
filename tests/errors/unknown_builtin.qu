@@ -1,0 +1,5 @@
+// error: unknown builtin `@truncate`
+fn main() -> i64 {
+    i64 n = @truncate(3);
+    return n;
+}

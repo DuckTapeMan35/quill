@@ -65,6 +65,8 @@ const runtime_decls =
     \\declare void @quill_out_of_bounds(i64, i64) noreturn
     \\declare void @quill_bad_part(i64, i64, i64) noreturn
     \\declare void @quill_unequal_lengths(i64, i64) noreturn
+    \\declare void @quill_int_cast_truncated() noreturn
+    \\declare void @quill_float_out_of_bounds() noreturn
     \\
     \\
 ;
@@ -105,6 +107,7 @@ const Kind = enum {
     field_initializer,
     borrow_expression,
     call_expression,
+    builtin_call,
     try_expression,
     catch_expression,
     orelse_expression,
@@ -1139,6 +1142,7 @@ const Gen = struct {
                 return .{ .text = r, .ty = v.ty };
             },
             .binary_expression => return g.binary(node),
+            .builtin_call => return g.conversion(node, want),
             .borrow_expression => {
                 const target = node.childByFieldName("value").?;
                 if (lower.part_bounds(target)) |range| return g.part_of(target, range);
@@ -1219,6 +1223,52 @@ const Gen = struct {
         const r = try g.fresh("t");
         try g.emit("{s} = load {s}, ptr {s}", .{ r, try g.llvm(p.ty), p.ptr });
         return .{ .text = r, .ty = p.ty };
+    }
+
+    // The types system made sure the value and the type wanted are numbers that can be converted
+    fn conversion(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
+        const name = g.text(node.childByFieldName("name").?);
+        const v = try g.expr(first_argument(node).?, null) orelse return null;
+        const r = try g.fresh("t");
+        if (eql(name, "@floatFromInt")) {
+            try g.emit("{s} = {s} {s} {s} to double", .{ r, if (v.ty == .byte) "uitofp" else "sitofp", try g.llvm(v.ty), v.text });
+            return .{ .text = r, .ty = .float };
+        }
+        const wanted = want orelse return null;
+        const to = if (wanted == .optional) wanted.optional.* else wanted;
+        if (eql(name, "@intFromFloat")) {
+            const low, const high = if (to == .byte) .{ "-1.0", "256.0" } else .{ "-9223372036854775808.0", "9223372036854775808.0" };
+            const above = try g.fresh("t");
+            try g.emit("{s} = fcmp {s} double {s}, {s}", .{ above, if (to == .byte) "ogt" else "oge", v.text, try float_text(g, low) });
+            const below = try g.fresh("t");
+            try g.emit("{s} = fcmp olt double {s}, {s}", .{ below, v.text, try float_text(g, high) });
+            try g.check(above, below, "@quill_float_out_of_bounds");
+            try g.emit("{s} = {s} double {s} to {s}", .{ r, if (to == .byte) "fptoui" else "fptosi", v.text, try g.llvm(to) });
+            return .{ .text = r, .ty = to };
+        }
+        if (same(v.ty, to)) return v;
+        if (to == .int) {
+            try g.emit("{s} = zext i8 {s} to i64", .{ r, v.text });
+            return .{ .text = r, .ty = to };
+        }
+        const fits = try g.fresh("t");
+        try g.emit("{s} = icmp ule i64 {s}, 255", .{ fits, v.text });
+        try g.check(fits, "true", "@quill_int_cast_truncated");
+        try g.emit("{s} = trunc i64 {s} to i8", .{ r, v.text });
+        return .{ .text = r, .ty = to };
+    }
+
+    // Panics with `panic` unless both hold
+    fn check(g: *Gen, a: []const u8, b: []const u8, panic: []const u8) Allocator.Error!void {
+        const both = try g.fresh("t");
+        try g.emit("{s} = and i1 {s}, {s}", .{ both, a, b });
+        const ok = try g.fresh("fits");
+        const bad = try g.fresh("doesnt");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ both, ok, bad });
+        try g.label(bad);
+        try g.emit("call void {s}()", .{panic});
+        try g.terminate("unreachable", .{});
+        try g.label(ok);
     }
 
     fn binary(g: *Gen, node: ts.Node) Allocator.Error!?Value {
@@ -1766,6 +1816,12 @@ fn comparison(op: []const u8, t: Ty) []const u8 {
     if (eql(op, ">")) return if (float) "ogt" else if (unsigned) "ugt" else "sgt";
     if (eql(op, "<=")) return if (float) "ole" else if (unsigned) "ule" else "sle";
     return if (float) "oge" else if (unsigned) "uge" else "sge";
+}
+
+// LLVM takes a decimal only when it's exact, so a constant is written as its bits
+fn float_text(g: *Gen, digits: []const u8) Allocator.Error![]const u8 {
+    const x = std.fmt.parseFloat(f64, digits) catch unreachable;
+    return g.print("0x{X:0>16}", .{@as(u64, @bitCast(x))});
 }
 
 fn takes_type(method: []const u8) bool {

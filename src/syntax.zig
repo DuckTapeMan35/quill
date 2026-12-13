@@ -97,12 +97,13 @@ pub const Expr = union(enum) {
     struct_literal: []const FieldValue, // .{ .x = 1 }: which struct depends on where it's used
     array_literal: []const Expr, // .{ a, b }: how long an array depends on where it's used
     index: *const Index, // items[i]
+    conversion: *const Conversion, // @floatFromInt(n), @intFromFloat(x), @intCast(n)
     part: *const Part, // items[1..3], which only means something borrowed
     deref: *const Expr, // value.*
     fallback: *const Fallback, // maybe orelse other
     other: []const Expr,
 
-    pub const Literal = union(enum) { integer: []const u8, float, string, char, boolean, null }; // integer: its digits
+    pub const Literal = union(enum) { integer: []const u8, float: []const u8, string, char, boolean, null }; // numbers: their digits
     pub const Field = struct { value: Expr, name: []const u8 };
     pub const Borrowed = struct { value: Expr, exclusive: bool };
     pub const Binary = struct { op: []const u8, left: Expr, right: Expr };
@@ -115,6 +116,20 @@ pub const Expr = union(enum) {
         func: ?[]const u8, // null when it can't be named
         args: []const Expr,
         receiver: ?*const Expr = null, // `bar.deinit()`: `bar` goes to the first parameter, so `args` start at the second
+    };
+    pub const Conversion = struct {
+        to: To,
+        value: Expr,
+
+        pub const To = enum { float_from_int, int_from_float, int_cast };
+
+        pub fn name(c: Conversion) []const u8 {
+            return switch (c.to) {
+                .float_from_int => "@floatFromInt",
+                .int_from_float => "@intFromFloat",
+                .int_cast => "@intCast",
+            };
+        }
     };
 };
 
