@@ -1,0 +1,11 @@
+// error: `fill` takes `[*c]u8` as `s`, but it's given `[*c]const u8`
+extern fn fill(s: [*c]u8) -> [io]: void;
+
+fn pass(s: [*c]const u8) -> [io]: void {
+    fill(s);
+}
+
+fn main() -> [io]: i64 {
+    pass("hello");
+    return 0;
+}

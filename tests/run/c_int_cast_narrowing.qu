@@ -1,0 +1,21 @@
+// exit: 3
+// Widening needs no check, and a narrowed value that fits keeps its sign
+fn narrow(n: i64) -> c_char {
+    return @intCast(n);
+}
+
+fn widen(c: c_char) -> c_long {
+    return @intCast(c);
+}
+
+fn main() -> i64 {
+    c_long back = widen(narrow(-125));
+    if (back != -125) {
+        return 1;
+    }
+    c_uint big = 4000000000;
+    if (big >= 5) {
+        return 3;
+    }
+    return 2;
+}

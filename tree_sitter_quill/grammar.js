@@ -130,7 +130,10 @@ module.exports = grammar({
       seq('~', field('owned', $.effect)),
       seq('*', field('pointee', $.effect)),
       seq('[', optional(field('length', $.integer)), ']', field('element', $.effect)),
+      seq('[*c]', optional(field('constant', $.constant)), field('c_pointee', $.effect)),
     ),
+
+    constant: (_) => 'const',
 
     effect_arguments: ($) => seq('<', commaSep($.effect), '>'),
 

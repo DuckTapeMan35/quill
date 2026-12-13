@@ -1124,9 +1124,8 @@ const Lowerer = struct {
     }
 
     fn item_type(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
-        for ([_][]const u8{ "i64", "f64", "u8", "bool" }) |p| {
-            if (eql(l.text(node), p)) return p;
-        }
+        const written = l.text(node);
+        if (syntax.int_types.has(written) or eql(written, "f64") or eql(written, "bool")) return written;
         return l.struct_named(node);
     }
 
@@ -1452,6 +1451,14 @@ const Lowerer = struct {
             return .{
                 .name = try l.typed(node, try std.fmt.allocPrint(l.arena, "[{s}]{s}", .{ length, l.text(element) })),
             };
+        }
+        if (node.childByFieldName("c_pointee")) |pointee| {
+            const constant = if (node.childByFieldName("constant") != null) "const " else "";
+            return .{ .name = try std.fmt.allocPrint(
+                l.arena,
+                "[*c]{s}{s}",
+                .{ constant, try l.typed(pointee, l.text(pointee)) },
+            ) };
         }
         if (node.childByFieldName("owned")) |owned| {
             return .{

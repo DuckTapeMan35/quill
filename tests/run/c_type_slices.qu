@@ -1,0 +1,12 @@
+// exit: 44
+// Owned slices hold any integer type, and `main` may return a `c_int` as its exit code
+fn main(alloc: Allocator) -> !c_int {
+    own<[]c_short> xs = try alloc.alloc(c_short, 3);
+    for (xs) |&mut x| {
+        x.* = -2;
+    }
+    c_short total = xs[0] + xs[1] + xs[2];
+    alloc.free(xs);
+    c_int t = @intCast(total);
+    return t + 50;
+}

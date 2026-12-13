@@ -227,3 +227,30 @@ extern fn print(b: &Bar) -> io: !void;
       (fails_marker)
       (effect
         (identifier)))))
+
+================================================================================
+C pointers
+================================================================================
+
+extern fn strchr(s: [*c]const u8, c: c_int) -> [*c]u8;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (extern_function
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect
+          (constant)
+          (effect
+            (identifier))))
+      (parameter
+        (identifier)
+        (effect
+          (identifier))))
+    (return_spec
+      (effect
+        (effect
+          (identifier))))))

@@ -160,6 +160,11 @@ fn param_kind(p: Param) Arg.Kind {
     return .value;
 }
 
+fn is_c_pointer(p: Param) bool {
+    for (p.effects) |e| if (std.mem.startsWith(u8, e.name, "[*c]")) return true;
+    return false;
+}
+
 fn why_passed(p: Param, owned: bool) []const u8 {
     if (has_effect(p.effects, "ref")) return "only reads it";
     if (has_effect(p.effects, "refmut")) return "may change it";
@@ -838,6 +843,8 @@ const Checker = struct {
                 );
                 continue;
             }
+            // It's there for the whole run, so C may keep it
+            if (a == .ref and is_string(x) and is_c_pointer(p)) continue;
             if (c.passed_kind(a) != param_kind(p)) {
                 const expected = Arg.of(param_kind(p), x);
                 try c.report(

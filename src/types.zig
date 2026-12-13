@@ -47,15 +47,28 @@ const Type = struct {
         return t.is("null");
     }
 
+    fn int(t: Type) ?syntax.Int {
+        if (t.wrapper != .none or t.nullable) return null;
+        return syntax.int_types.get(t.name);
+    }
+
     fn is_number(t: Type) bool {
-        return t.is("i64") or t.is("f64") or t.is("u8");
+        return t.int() != null or t.is("f64");
+    }
+
+    fn is_c_pointer(t: Type) bool {
+        return t.wrapper == .none and std.mem.startsWith(u8, t.name, "[*c]");
     }
 
     // `&[3]Point` passes as `&[]Point`: a borrowed array is a slice of all of it. Only a value that may be
-    // null takes `null`, or another that may be null. Static data fits wherever a `&` does, but only
-    // static data fits where it's wanted.
+    // null takes `null`, or another that may be null; a C pointer always may be. Static data fits
+    // wherever a `&` does, but only static data fits where it's wanted.
     fn accepts(want: Type, got: Type) bool {
-        if (got.is_null()) return want.nullable;
+        if (got.is_null()) return want.nullable or want.is_c_pointer();
+        // `[*c]u8` passes as `[*c]const u8`
+        if (want.is_c_pointer() and got.is_c_pointer()) {
+            return std.mem.eql(u8, c_pointee(want.name), c_pointee(got.name)) and (want.is_const() or !got.is_const());
+        }
         if (got.nullable and !want.nullable) return false;
         if (want.static and !got.static) return false;
         var w = want.unwrapped();
@@ -64,6 +77,10 @@ const Type = struct {
         g.static = false;
         if (g.eql(w)) return true;
         return w.wrapper == g.wrapper and w.wrapper != .none and fits(w.name, g.name);
+    }
+
+    fn is_const(t: Type) bool {
+        return std.mem.startsWith(u8, t.name, "[*c]const ");
     }
 
     pub fn format(t: Type, w: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -198,8 +215,23 @@ fn array_parts(name: []const u8) ?ArrayParts {
 // What indexes, bounds and lengths are, so `xs[@intCast(c)]` knows what it converts to
 const index_type: Type = .{ .name = "i64" };
 
+// A string literal's bytes are there for as long as the program runs, and can't be written. A null
+// byte follows them, so a literal is also a C string.
+const static_bytes: Type = .{ .wrapper = .ref, .name = "[]u8", .static = true };
+
+fn type_of_string(want: ?Type) Type {
+    const w = want orelse return static_bytes;
+    const c_string = w.is_c_pointer() and w.is_const() and std.mem.eql(u8, c_pointee(w.name), "u8");
+    return if (c_string) w else static_bytes;
+}
+
 fn is_integer(t: Type) bool {
-    return t.is("i64") or t.is("u8");
+    return t.int() != null;
+}
+
+fn c_pointee(name: []const u8) []const u8 {
+    const rest = name["[*c]".len..];
+    return if (std.mem.startsWith(u8, rest, "const ")) rest["const ".len..] else rest;
 }
 
 fn known_float(e: Expr) ?f64 {
@@ -214,9 +246,18 @@ fn known_float(e: Expr) ?f64 {
 }
 
 // Rounded toward zero; NaN fits nothing
-fn fits_float(x: f64, to: Type) bool {
-    if (to.is("u8")) return x > -1.0 and x < 256.0;
-    return x >= -9223372036854775808.0 and x < 9223372036854775808.0;
+fn fits_float(x: f64, to: syntax.Int) bool {
+    const b = to.float_bounds();
+    return (x > b.low or (b.inclusive and x == b.low)) and x < b.high;
+}
+
+fn holds(i: syntax.Int) []const u8 {
+    return switch (i.bits) {
+        8 => if (i.signed) "-128 to 127" else "0 to 255",
+        16 => if (i.signed) "-32768 to 32767" else "0 to 65535",
+        32 => if (i.signed) "-2147483648 to 2147483647" else "0 to 4294967295",
+        else => if (i.signed) "-9223372036854775808 to 9223372036854775807" else "0 to 18446744073709551615",
+    };
 }
 
 fn length_of(t: Type) ?i64 {
@@ -276,9 +317,10 @@ const System = struct {
     }
 
     fn is_type(s: *System, name: []const u8) bool {
+        if (std.mem.startsWith(u8, name, "[*c]")) return s.is_type(c_pointee(name));
         if (array_parts(name)) |parts| return s.element_type(parts.element) != null;
         const base = std.mem.trimStart(u8, name, "*");
-        return contains(&primitives, base) or s.find_struct(base) != null;
+        return contains(&primitives, base) or syntax.int_types.has(base) or s.find_struct(base) != null;
     }
 
     fn element_type(s: *System, text: []const u8) ?Type {
@@ -470,7 +512,9 @@ const System = struct {
 
     // Copying it copies all of it: no references, nothing owned
     fn is_plain(s: *System, name: []const u8, inside: []const []const u8) bool {
-        if (contains(&primitives, name) or std.mem.eql(u8, name, syntax.allocator_type)) return true;
+        if (contains(&primitives, name) or syntax.int_types.has(name) or std.mem.eql(u8, name, syntax.allocator_type)) return true;
+        // What C points it at isn't copied, as in C
+        if (std.mem.startsWith(u8, name, "[*c]")) return true;
         if (array_parts(name)) |parts| {
             const item = s.element_type(parts.element) orelse return false;
             return item.wrapper == .none and s.is_plain(item.name, inside);
@@ -596,13 +640,12 @@ const System = struct {
         switch (e) {
             .name => |x| return s.type_of_name(x),
             .literal => |l| return switch (l) {
-                .integer => |digits| try s.type_of_integer(digits, want),
+                .integer => |digits| try s.type_of_integer(digits, false, want),
                 .float => .{ .name = "f64" },
                 .char => .{ .name = "u8" },
                 .boolean => .{ .name = "bool" },
                 .null => .{ .name = "null" },
-                // Its bytes are there for as long as the program runs, and can't be written
-                .string => .{ .wrapper = .ref, .name = "[]u8", .static = true },
+                .string => type_of_string(want),
             },
             .field => |f| {
                 const t = try s.present(try s.type_of(f.value, null) orelse return null, "it has no fields") orelse return null;
@@ -629,10 +672,15 @@ const System = struct {
             .call => |c| return s.type_of_call(c),
             .binary => |b| return s.type_of_binary(b.*),
             .unary => |u| {
-                const t = try s.type_of(u.value, null) orelse return null;
-                const ok = if (std.mem.eql(u8, u.op, "!")) t.is("bool") else t.is("i64") or t.is("f64");
+                const negated = !std.mem.eql(u8, u.op, "!");
+                const literal = u.value == .literal and u.value.literal == .integer;
+                const t = if (negated and literal)
+                    try s.type_of_integer(u.value.literal.integer, true, want)
+                else
+                    try s.type_of(u.value, if (negated) want else null) orelse return null;
+                const ok = if (negated) t.is("f64") or (if (t.int()) |n| n.signed else false) else t.is("bool");
                 if (!ok) {
-                    const needs = if (std.mem.eql(u8, u.op, "!")) "a `bool`" else "an `i64` or an `f64`";
+                    const needs = if (negated) "a signed integer or an `f64`" else "a `bool`";
                     try s.report(try s.print("`{s}` needs {s}, but this is `{f}`", .{ u.op, needs, t }), null);
                     return null;
                 }
@@ -746,13 +794,14 @@ const System = struct {
         }
         if (c.to == .int_from_float) {
             if (!from.is("f64")) try s.report(try s.print("`@intFromFloat` converts an `f64`, but this is `{f}`", .{from}), null);
-            if (known_float(c.value)) |x| if (!fits_float(x, to)) {
+            if (known_float(c.value)) |x| if (!fits_float(x, to.int().?)) {
                 try s.report(try s.print("`{d}` doesn't fit in `{f}`, even rounded toward zero", .{ x, to }), null);
             };
         } else {
             if (!is_integer(from)) try s.report(try s.print("`@intCast` converts an integer, but this is `{f}`", .{from}), null);
-            if (try s.known(c.value)) |n| if (to.is("u8") and (n < 0 or n > 255)) {
-                try s.report(try s.print("`{d}` doesn't fit in `u8`, which holds 0 to 255", .{n}), null);
+            const n = to.int().?;
+            if (try s.known(c.value)) |x| if (x < n.min() or x > n.max()) {
+                try s.report(try s.print("`{d}` doesn't fit in `{f}`, which holds {s}", .{ x, to, holds(n) }), null);
             };
         }
         return to;
@@ -889,13 +938,19 @@ const System = struct {
         }
     }
 
-    // An integer literal is an `i64`, or a `u8` where one is wanted, if it fits
-    fn type_of_integer(s: *System, digits: []const u8, want: ?Type) Allocator.Error!Type {
-        const w = (want orelse return .{ .name = "i64" }).unwrapped();
-        if (!w.is("u8")) return .{ .name = "i64" };
+    // An `i64`, or the integer type wanted if it holds the value: `-128` fits a `c_char`
+    fn type_of_integer(s: *System, digits: []const u8, negated: bool, want: ?Type) Allocator.Error!Type {
+        const w = (want orelse return index_type).unwrapped();
+        const n = w.int() orelse return index_type;
         const plain = try std.mem.replaceOwned(u8, s.arena, digits, "_", "");
-        const n = std.fmt.parseInt(u64, plain, 10) catch std.math.maxInt(u64);
-        if (n > 255) try s.report(try s.print("`{s}` doesn't fit in a `u8`, which holds 0 to 255", .{digits}), null);
+        const magnitude: i128 = std.fmt.parseInt(u64, plain, 10) catch std.math.maxInt(i128);
+        const x = if (negated) -magnitude else magnitude;
+        if (x < n.min() or x > n.max()) {
+            try s.report(
+                try s.print("`{s}{s}` doesn't fit in `{f}`, which holds {s}", .{ if (negated) "-" else "", digits, w, holds(n) }),
+                null,
+            );
+        }
         return w;
     }
 
@@ -917,7 +972,7 @@ const System = struct {
             const got = try s.type_of(a, want) orelse continue;
             const w = want orelse continue;
             if (got.is_null() or got.nullable) {
-                if (!w.nullable) try s.report(
+                if (!w.accepts(.{ .name = "null" })) try s.report(
                     try s.print("`{s}` takes `{s}`, which can't be null, but it's given `{f}`", .{ f.name, param.name, got }),
                     if (got.nullable) unwrap_help else null,
                 );
@@ -930,7 +985,8 @@ const System = struct {
                 ),
                 "pass a string literal, or something that's static already",
             );
-            if (!fits(w.base(), got.base())) {
+            const c_pointer_fits = w.is_c_pointer() and w.accepts(got);
+            if (!fits(w.base(), got.base()) and !c_pointer_fits) {
                 try s.report(
                     try s.print(
                         "`{s}` takes `{s}` as `{s}`, but it's given `{s}`",
@@ -964,10 +1020,10 @@ const System = struct {
         }
         if (is_equality) {
             // `maybe == null`
-            if ((l.is_null() and r.nullable) or (r.is_null() and l.nullable)) return result;
+            if ((l.is_null() and r.accepts(l)) or (r.is_null() and l.accepts(r))) return result;
             if (!l.eql(r)) {
                 try s.report(try s.print("`{s}` compares values of the same type, but got `{f}` and `{f}`", .{ b.op, l, r }), null);
-            } else if (!l.is_number() and !l.is("bool")) {
+            } else if (!l.is_number() and !l.is("bool") and !l.is_c_pointer()) {
                 try s.report(
                     try s.print("`{s}` compares numbers, bytes and `bool`s, but got `{f}`", .{ b.op, l }),
                     "compare what's inside one by one",

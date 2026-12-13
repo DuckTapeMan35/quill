@@ -1,0 +1,49 @@
+// The C types: integers sized as C has them, and pointers that only C reads and writes through
+extern fn puts(s: [*c]const u8) -> [io]: c_int;
+extern fn strdup(s: [*c]const u8) -> [*c]u8;
+extern fn free(p: [*c]u8) -> [io]: void;
+extern fn time(out: [*c]c_long) -> [io]: c_long;
+
+const Name = struct {
+    text: [*c]u8,
+    length: usize,
+};
+
+fn first(a: [*c]u8, b: [*c]u8) -> [*c]u8 {
+    if (a == null) {
+        return b;
+    }
+    return a;
+}
+
+fn same(a: [*c]u8, b: [*c]u8) -> bool {
+    return a == b;
+}
+
+// A C pointer is copied for an undo as it is; what it points at isn't
+fn say(s: [*c]const u8) -> [io, undo<unsay>]: void {
+    puts(s);
+}
+
+fn unsay(s: [*c]const u8) -> [io]: void {
+    puts("undone");
+}
+
+fn nothing() -> [*c]u8 {
+    return null;
+}
+
+fn main() -> [io]: i64 {
+    [*c]u8 copy = strdup("hi");
+    puts(copy);
+    Name n = .{ .text = first(nothing(), copy), .length = 2 };
+    puts(n.text);
+    free(copy);
+    c_long now = time(null);
+    isize offset = -3;
+    c_ulonglong many = 18446744073709551615;
+    c_ushort port = 65535;
+    i64 lowest = @intFromFloat(-9223372036854775808.0);
+    say("said");
+    return 0;
+}

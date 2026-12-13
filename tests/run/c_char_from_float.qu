@@ -1,0 +1,9 @@
+// panic: integer part of floating point value out of bounds
+fn small(x: f64) -> c_char {
+    return @intFromFloat(x);
+}
+
+fn main() -> i64 {
+    c_char c = small(-129.0);
+    return 0;
+}

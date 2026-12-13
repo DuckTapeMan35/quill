@@ -1,0 +1,10 @@
+// panic: integer cast truncated bits
+// A `c_int` below zero doesn't fit in a `c_uint`, though both are 32 bits
+fn unsigned(n: c_int) -> c_uint {
+    return @intCast(n);
+}
+
+fn main() -> i64 {
+    c_uint u = unsigned(-1);
+    return 0;
+}

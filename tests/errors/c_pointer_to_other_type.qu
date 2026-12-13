@@ -1,0 +1,7 @@
+// error: `takes` takes `[*c]const c_int` as `s`, but it's given `[]u8`
+extern fn takes(s: [*c]const c_int) -> [io]: void;
+
+fn main() -> [io]: i64 {
+    takes("hello");
+    return 0;
+}

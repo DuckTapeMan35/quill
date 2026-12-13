@@ -136,9 +136,8 @@ fn eql(a: []const u8, b: []const u8) bool {
 }
 
 const Ty = union(enum) {
-    int,
+    int: syntax.Int,
     float,
-    byte,
     boolean,
     void,
     structure: []const u8,
@@ -147,9 +146,13 @@ const Ty = union(enum) {
     slice: *const Ty, // the item type; a slice is a pointer and a length
     allocator,
     optional: *const Ty, // ?T: a pointer that may be null, or a T and whether it's there
+    c_pointer, // [*c]T: only C reads and writes through it, so what it points at doesn't matter here
 
     const Array = struct { len: u64, item: *const Ty };
 };
+
+const i64_ty: Ty = .{ .int = syntax.int_types.get("i64").? };
+const u8_ty: Ty = .{ .int = syntax.int_types.get("u8").? };
 
 const Value = struct { text: []const u8, ty: Ty };
 
@@ -245,13 +248,12 @@ const Gen = struct {
 
     fn llvm(g: *Gen, t: Ty) Allocator.Error![]const u8 {
         return switch (t) {
-            .int => "i64",
+            .int => |n| g.print("i{d}", .{n.bits}),
             .float => "double",
-            .byte => "i8",
             .boolean => "i1",
             .void => "void",
             .structure => |name| g.print("%\"{s}\"", .{name}),
-            .ref, .allocator => "ptr",
+            .ref, .allocator, .c_pointer => "ptr",
             .array => |a| g.print("[{d} x {s}]", .{ a.len, try g.llvm(a.item.*) }),
             .slice => "{ ptr, i64 }",
             .optional => |held| if (held.* == .ref) "ptr" else g.print("{{ {s}, i1 }}", .{try g.llvm(held.*)}),
@@ -299,6 +301,7 @@ const Gen = struct {
 
     // "[3]Point", "[]Point", "[2]~File", or a single type
     fn named_ty(g: *Gen, name: []const u8) Allocator.Error!?Ty {
+        if (std.mem.startsWith(u8, name, "[*c]")) return .c_pointer;
         if (std.mem.startsWith(u8, name, "[")) {
             const close = std.mem.indexOfScalar(u8, name, ']') orelse return null;
             const item = try g.boxed(try g.item_ty(name[close + 1 ..]) orelse return null);
@@ -306,9 +309,8 @@ const Gen = struct {
             const len = std.fmt.parseInt(u64, name[1..close], 10) catch return null;
             return .{ .array = .{ .len = len, .item = item } };
         }
-        if (eql(name, "i64")) return .int;
+        if (syntax.int_types.get(name)) |n| return .{ .int = n };
         if (eql(name, "f64")) return .float;
-        if (eql(name, "u8")) return .byte;
         if (eql(name, "bool")) return .boolean;
         if (eql(name, "void")) return .void;
         if (eql(name, syntax.allocator_type)) return .allocator;
@@ -365,7 +367,7 @@ const Gen = struct {
     }
 
     fn field_ty(g: *Gen, st: StructDecl, i: usize) Allocator.Error!Ty {
-        return try g.ty_of_effects(st.fields[i].effects) orelse .int;
+        return try g.ty_of_effects(st.fields[i].effects) orelse i64_ty;
     }
 
     // As Zig's error unions: the value, and beside it an error code that is 0 for success
@@ -383,7 +385,7 @@ const Gen = struct {
     fn param_list(g: *Gen, f: *const FnDecl, named: bool) Allocator.Error![]const u8 {
         var list: std.ArrayList(u8) = .empty;
         for (f.params, 0..) |p, i| {
-            const t = try g.param_ty(p) orelse Ty.int;
+            const t = try g.param_ty(p) orelse i64_ty;
             if (i > 0) try list.appendSlice(g.arena, ", ");
             try list.appendSlice(g.arena, try g.llvm(t));
             if (named) try list.appendSlice(g.arena, try g.print(" %p.{s}", .{p.name}));
@@ -573,13 +575,22 @@ const Gen = struct {
         if (t == .int) {
             const v = if (f.can_fail()) "%v" else "%r";
             if (f.can_fail()) try g.out.appendSlice(g.arena, try g.print("  %v = extractvalue {s} %r, 0\n", .{ret}));
-            try g.out.appendSlice(g.arena, try g.print("  %value = trunc i64 {s} to i32\n", .{v}));
-            code = "%value";
+            // The exit code is a C `int`
+            const n = t.int;
+            const resize = if (n.bits > 32) "trunc" else if (n.signed) "sext" else "zext";
+            code = v;
+            if (n.bits != 32) {
+                try g.out.appendSlice(g.arena, try g.print("  %value = {s} i{d} {s} to i32\n", .{ resize, n.bits, v }));
+                code = "%value";
+            }
         }
         if (f.can_fail()) {
             const e = if (t == .void) "%r" else "%e";
             if (t != .void) try g.out.appendSlice(g.arena, try g.print("  %e = extractvalue {s} %r, 1\n", .{ret}));
-            try g.out.appendSlice(g.arena, try g.print("  %failed = icmp ne i16 {s}, 0\n  %code = select i1 %failed, i32 1, i32 {s}\n", .{ e, code }));
+            try g.out.appendSlice(g.arena, try g.print(
+                "  %failed = icmp ne i16 {s}, 0\n  %code = select i1 %failed, i32 1, i32 {s}\n",
+                .{ e, code },
+            ));
             code = "%code";
         }
         try g.out.appendSlice(g.arena, try g.print("  call void @quill_exit()\n  ret i32 {s}\n}}\n", .{code}));
@@ -693,9 +704,9 @@ const Gen = struct {
             if (!eql(role, "iterable")) continue;
             var length: ?[]const u8 = null;
             if (kind(child) == .range) {
-                const start = try g.expr(child.childByFieldName("start").?, .int) orelse return;
+                const start = try g.expr(child.childByFieldName("start").?, i64_ty) orelse return;
                 if (child.childByFieldName("end")) |end_node| {
-                    const end = try g.expr(end_node, .int) orelse return;
+                    const end = try g.expr(end_node, i64_ty) orelse return;
                     length = try g.fresh("t");
                     try g.emit("{s} = sub i64 {s}, {s}", .{ length.?, end.text, start.text });
                 }
@@ -711,7 +722,7 @@ const Gen = struct {
         }
         const count = len orelse return g.unsupported(node, "a `for` with nothing that has a length");
 
-        const index = try g.slot("index", .int);
+        const index = try g.slot("index", i64_ty);
         try g.emit("store i64 0, ptr {s}", .{index});
         const top = try g.fresh("for");
         const body = try g.fresh("do");
@@ -743,7 +754,7 @@ const Gen = struct {
             .range => |start| {
                 const v = try g.fresh("t");
                 try g.emit("{s} = add i64 {s}, {s}", .{ v, start, index });
-                try g.emit("store i64 {s}, ptr {s}", .{ v, try g.new_local(name, .int) });
+                try g.emit("store i64 {s}, ptr {s}", .{ v, try g.new_local(name, i64_ty) });
             },
             .items => |items| {
                 const item = try g.item_at(items.place, index);
@@ -903,7 +914,7 @@ const Gen = struct {
     }
 
     fn reach_items(g: *Gen, base: Place, item: Ty, len: []const u8) Allocator.Error!void {
-        const counter = try g.slot("i", .int);
+        const counter = try g.slot("i", i64_ty);
         try g.emit("store i64 0, ptr {s}", .{counter});
         const head = try g.fresh("items");
         const next = try g.fresh("item");
@@ -1003,7 +1014,7 @@ const Gen = struct {
             .field_expression => return g.field(try g.base_of(node) orelse return null, node),
             .index_expression => {
                 const base = try g.base_of(node) orelse return null;
-                const index = try g.expr(node.childByFieldName("index").?, .int) orelse return null;
+                const index = try g.expr(node.childByFieldName("index").?, i64_ty) orelse return null;
                 const len = try g.length_of(base) orelse {
                     try g.unsupported(node, "indexing something that isn't an array or a slice");
                     return null;
@@ -1121,17 +1132,17 @@ const Gen = struct {
 
     fn value_of(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
         switch (kind(node)) {
-            // An `i64`, or a `u8` where one is wanted
+            // An `i64`, or the integer type wanted
             .integer => {
                 const digits = try std.mem.replaceOwned(u8, g.arena, g.text(node), "_", "");
-                const w = if (want) |t| (if (t == .optional) t.optional.* else t) else Ty.int;
-                return .{ .text = digits, .ty = if (w == .byte) .byte else .int };
+                const w = if (want) |t| (if (t == .optional) t.optional.* else t) else i64_ty;
+                return .{ .text = digits, .ty = if (w == .int) w else i64_ty };
             },
             .char => {
                 const bytes = try syntax.unescape(g.arena, g.text(node)) orelse return null;
-                return .{ .text = try g.print("{d}", .{@as(i8, @bitCast(bytes[0]))}), .ty = .byte };
+                return .{ .text = try g.print("{d}", .{@as(i8, @bitCast(bytes[0]))}), .ty = u8_ty };
             },
-            .string => return g.string(node),
+            .string => return g.string(node, want),
             // LLVM takes a decimal only when it's exact, so the literal is written as its bits
             .float => {
                 const digits = try std.mem.replaceOwned(u8, g.arena, g.text(node), "_", "");
@@ -1144,6 +1155,7 @@ const Gen = struct {
                     try g.unsupported(node, "a `null` whose type isn't known from where it's used");
                     return null;
                 };
+                if (w == .c_pointer) return .{ .text = "null", .ty = w };
                 return .{ .text = if (w.optional.* == .ref) "null" else "zeroinitializer", .ty = w };
             },
             .orelse_expression => return g.fallback(node, want),
@@ -1151,20 +1163,20 @@ const Gen = struct {
             .field_expression => {
                 const base = try g.base_of(node) orelse return null;
                 if (eql(g.text(node.childByFieldName("field").?), "len")) {
-                    if (try g.length_of(base)) |len| return .{ .text = len, .ty = .int };
+                    if (try g.length_of(base)) |len| return .{ .text = len, .ty = i64_ty };
                 }
                 return g.read(try g.field(base, node) orelse return null, want);
             },
             .parenthesized_expression => return g.expr(node.namedChild(0).?, want),
             .unary_expression => {
                 const op = g.text(node.childByFieldName("operator").?);
-                const v = try g.expr(node.childByFieldName("value").?, null) orelse return null;
+                const v = try g.expr(node.childByFieldName("value").?, if (eql(op, "-")) want else null) orelse return null;
                 const r = try g.fresh("t");
                 if (eql(op, "!")) {
                     try g.emit("{s} = xor i1 {s}, true", .{ r, v.text });
                 } else if (v.ty == .float) {
                     try g.emit("{s} = fneg double {s}", .{ r, v.text });
-                } else try g.emit("{s} = sub i64 0, {s}", .{ r, v.text });
+                } else try g.emit("{s} = sub {s} 0, {s}", .{ r, try g.llvm(v.ty), v.text });
                 return .{ .text = r, .ty = v.ty };
             },
             .binary_expression => return g.binary(node),
@@ -1211,8 +1223,8 @@ const Gen = struct {
             try g.unsupported(node, "taking part of something that isn't an array or a slice");
             return null;
         };
-        const start = (try g.expr(range.childByFieldName("start").?, .int) orelse return null).text;
-        const end = if (range.childByFieldName("end")) |e| (try g.expr(e, .int) orelse return null).text else len;
+        const start = (try g.expr(range.childByFieldName("start").?, i64_ty) orelse return null).text;
+        const end = if (range.childByFieldName("end")) |e| (try g.expr(e, i64_ty) orelse return null).text else len;
         const ordered = try g.fresh("t");
         try g.emit("{s} = icmp ule i64 {s}, {s}", .{ ordered, start, end });
         const inside = try g.fresh("t");
@@ -1257,30 +1269,38 @@ const Gen = struct {
         const v = try g.expr(first_argument(node).?, null) orelse return null;
         const r = try g.fresh("t");
         if (eql(name, "@floatFromInt")) {
-            try g.emit("{s} = {s} {s} {s} to double", .{ r, if (v.ty == .byte) "uitofp" else "sitofp", try g.llvm(v.ty), v.text });
+            try g.emit("{s} = {s} {s} {s} to double", .{ r, if (v.ty.int.signed) "sitofp" else "uitofp", try g.llvm(v.ty), v.text });
             return .{ .text = r, .ty = .float };
         }
         const wanted = want orelse return null;
         const to = if (wanted == .optional) wanted.optional.* else wanted;
+        const n = to.int;
         if (eql(name, "@intFromFloat")) {
-            const low, const high = if (to == .byte) .{ "-1.0", "256.0" } else .{ "-9223372036854775808.0", "9223372036854775808.0" };
+            const bounds = n.float_bounds();
             const above = try g.fresh("t");
-            try g.emit("{s} = fcmp {s} double {s}, {s}", .{ above, if (to == .byte) "ogt" else "oge", v.text, try float_text(g, low) });
+            try g.emit("{s} = fcmp {s} double {s}, {s}", .{ above, if (bounds.inclusive) "oge" else "ogt", v.text, try float_bits(g, bounds.low) });
             const below = try g.fresh("t");
-            try g.emit("{s} = fcmp olt double {s}, {s}", .{ below, v.text, try float_text(g, high) });
+            try g.emit("{s} = fcmp olt double {s}, {s}", .{ below, v.text, try float_bits(g, bounds.high) });
             try g.check(above, below, "@quill_float_out_of_bounds");
-            try g.emit("{s} = {s} double {s} to {s}", .{ r, if (to == .byte) "fptoui" else "fptosi", v.text, try g.llvm(to) });
+            try g.emit("{s} = {s} double {s} to {s}", .{ r, if (n.signed) "fptosi" else "fptoui", v.text, try g.llvm(to) });
             return .{ .text = r, .ty = to };
         }
         if (same(v.ty, to)) return v;
-        if (to == .int) {
-            try g.emit("{s} = zext i8 {s} to i64", .{ r, v.text });
-            return .{ .text = r, .ty = to };
+        // Only the bounds the value can pass are checked, compared as the value's own type
+        const from = v.ty.int;
+        var bounds: [2][]const u8 = .{ "true", "true" };
+        if (n.min() > from.min()) {
+            bounds[0] = try g.fresh("t");
+            try g.emit("{s} = icmp {s} {s} {s}, {d}", .{ bounds[0], if (from.signed) "sge" else "uge", try g.llvm(v.ty), v.text, n.min() });
         }
-        const fits = try g.fresh("t");
-        try g.emit("{s} = icmp ule i64 {s}, 255", .{ fits, v.text });
-        try g.check(fits, "true", "@quill_int_cast_truncated");
-        try g.emit("{s} = trunc i64 {s} to i8", .{ r, v.text });
+        if (n.max() < from.max()) {
+            bounds[1] = try g.fresh("t");
+            try g.emit("{s} = icmp {s} {s} {s}, {d}", .{ bounds[1], if (from.signed) "sle" else "ule", try g.llvm(v.ty), v.text, n.max() });
+        }
+        try g.check(bounds[0], bounds[1], "@quill_int_cast_truncated");
+        if (n.bits == from.bits) return .{ .text = v.text, .ty = to };
+        const resize = if (n.bits < from.bits) "trunc" else if (from.signed) "sext" else "zext";
+        try g.emit("{s} = {s} {s} {s} to {s}", .{ r, resize, try g.llvm(v.ty), v.text, try g.llvm(to) });
         return .{ .text = r, .ty = to };
     }
 
@@ -1337,28 +1357,30 @@ const Gen = struct {
         return .{ .text = out, .ty = .boolean };
     }
 
-    // A constant for the program's whole run, lent as a slice of all of it
-    fn string(g: *Gen, node: ts.Node) Allocator.Error!?Value {
+    // A constant for the program's whole run, lent as a slice of all of it. A null byte follows the
+    // bytes, so a literal can also be given to C as it is.
+    fn string(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
         const bytes = try syntax.unescape(g.arena, g.text(node)) orelse return null;
         g.string_count += 1;
         const name = try g.print("@str.{d}", .{g.string_count});
-        try g.strings.appendSlice(g.arena, try g.print("{s} = private unnamed_addr constant [{d} x i8] c\"", .{ name, bytes.len }));
+        try g.strings.appendSlice(g.arena, try g.print("{s} = private unnamed_addr constant [{d} x i8] c\"", .{ name, bytes.len + 1 }));
         for (bytes) |b| {
             if (b >= ' ' and b <= '~' and b != '"' and b != '\\') {
                 try g.strings.append(g.arena, b);
             } else try g.strings.appendSlice(g.arena, try g.print("\\{X:0>2}", .{b}));
         }
-        try g.strings.appendSlice(g.arena, "\"\n");
+        try g.strings.appendSlice(g.arena, "\\00\"\n");
+        if (want) |w| if (w == .c_pointer) return .{ .text = name, .ty = w };
         const with_ptr = try g.fresh("t");
         try g.emit("{s} = insertvalue {{ ptr, i64 }} poison, ptr {s}, 0", .{ with_ptr, name });
         const r = try g.fresh("t");
         try g.emit("{s} = insertvalue {{ ptr, i64 }} {s}, i64 {d}, 1", .{ r, with_ptr, bytes.len });
-        return .{ .text = r, .ty = .{ .slice = try g.boxed(.byte) } };
+        return .{ .text = r, .ty = .{ .slice = try g.boxed(u8_ty) } };
     }
 
     fn present(g: *Gen, v: Value) Allocator.Error![]const u8 {
         const out = try g.fresh("t");
-        if (v.ty.optional.* == .ref) {
+        if (v.ty == .c_pointer or v.ty.optional.* == .ref) {
             try g.emit("{s} = icmp ne ptr {s}, null", .{ out, v.text });
         } else try g.emit("{s} = extractvalue {s} {s}, 1", .{ out, try g.llvm(v.ty), v.text });
         return out;
@@ -1557,7 +1579,7 @@ const Gen = struct {
         var fields: std.ArrayList(u8) = .empty;
         for (u.params, 0..) |p, i| {
             if (i > 0) try fields.appendSlice(g.arena, ", ");
-            try fields.appendSlice(g.arena, try g.llvm(try g.param_ty(p) orelse .int));
+            try fields.appendSlice(g.arena, try g.llvm(try g.param_ty(p) orelse i64_ty));
         }
         return g.print("{{ {s} }}", .{fields.items});
     }
@@ -1568,7 +1590,7 @@ const Gen = struct {
         const record = try g.record_ty(u);
         var args: std.ArrayList(u8) = .empty;
         for (u.params, 0..) |p, i| {
-            const t = try g.llvm(try g.param_ty(p) orelse .int);
+            const t = try g.llvm(try g.param_ty(p) orelse i64_ty);
             const at = try g.fresh("t");
             try g.emit("{s} = getelementptr inbounds {s}, ptr %record, i32 0, i32 {d}", .{ at, record, i });
             const v = try g.fresh("t");
@@ -1660,22 +1682,17 @@ const Gen = struct {
             return try g.print("{s}.{s}({s})", .{ syntax.allocator_type, method, t });
         }
         const p = try g.place(arg) orelse return null;
-        if (eql(method, "free") and p.ty == .slice) return try g.print("{s}.free({s})", .{ syntax.allocator_type, g.text_of(p.ty.slice.*) });
+        if (eql(method, "free") and p.ty == .slice) return g.free_for(p.ty.slice.*);
         if (p.ty != .ref) return null;
         return try g.print("{s}.destroy({s})", .{ syntax.allocator_type, p.ty.ref.structure });
     }
 
-    // How a type is written, for the names lowering gives allocator methods
-    fn text_of(g: *Gen, t: Ty) []const u8 {
-        _ = g;
-        return switch (t) {
-            .int => "i64",
-            .float => "f64",
-            .byte => "u8",
-            .boolean => "bool",
-            .structure => |name| name,
-            else => "",
+    // `c_long` and `i64` items are laid out alike, so either one's `free` frees them
+    fn free_for(g: *Gen, item: Ty) Allocator.Error!?[]const u8 {
+        for (g.program.fns) |f| if (f.builtin) |b| if (b == .free) {
+            if (same(try g.named_ty(b.free) orelse continue, item)) return f.name;
         };
+        return null;
     }
 
     // A `keeps` parameter passed on is already where the caller holds it
@@ -1829,36 +1846,38 @@ fn same(a: Ty, b: Ty) bool {
         .slice => |t| b == .slice and same(t.*, b.slice.*),
         .array => |x| b == .array and x.len == b.array.len and same(x.item.*, b.array.item.*),
         .optional => |t| b == .optional and same(t.*, b.optional.*),
+        .int => |n| b == .int and n.bits == b.int.bits and n.signed == b.int.signed,
         else => std.meta.activeTag(a) == std.meta.activeTag(b),
     };
 }
 
-// A `u8` is unsigned, an `i64` signed
+fn unsigned(t: Ty) bool {
+    return t == .int and !t.int.signed;
+}
+
 fn arithmetic(op: []const u8, t: Ty) ?[]const u8 {
     const float = t == .float;
     if (eql(op, "+")) return if (float) "fadd" else "add";
     if (eql(op, "-")) return if (float) "fsub" else "sub";
     if (eql(op, "*")) return if (float) "fmul" else "mul";
-    if (eql(op, "/")) return if (float) "fdiv" else if (t == .byte) "udiv" else "sdiv";
-    if (eql(op, "%")) return if (float) "frem" else if (t == .byte) "urem" else "srem";
+    if (eql(op, "/")) return if (float) "fdiv" else if (unsigned(t)) "udiv" else "sdiv";
+    if (eql(op, "%")) return if (float) "frem" else if (unsigned(t)) "urem" else "srem";
     return null;
 }
 
 // Ordered comparisons are false when either side is NaN, and `!=` is true, as in Zig
 fn comparison(op: []const u8, t: Ty) []const u8 {
     const float = t == .float;
-    const unsigned = t == .byte;
     if (eql(op, "==")) return if (float) "oeq" else "eq";
     if (eql(op, "!=")) return if (float) "une" else "ne";
-    if (eql(op, "<")) return if (float) "olt" else if (unsigned) "ult" else "slt";
-    if (eql(op, ">")) return if (float) "ogt" else if (unsigned) "ugt" else "sgt";
-    if (eql(op, "<=")) return if (float) "ole" else if (unsigned) "ule" else "sle";
-    return if (float) "oge" else if (unsigned) "uge" else "sge";
+    if (eql(op, "<")) return if (float) "olt" else if (unsigned(t)) "ult" else "slt";
+    if (eql(op, ">")) return if (float) "ogt" else if (unsigned(t)) "ugt" else "sgt";
+    if (eql(op, "<=")) return if (float) "ole" else if (unsigned(t)) "ule" else "sle";
+    return if (float) "oge" else if (unsigned(t)) "uge" else "sge";
 }
 
 // LLVM takes a decimal only when it's exact, so a constant is written as its bits
-fn float_text(g: *Gen, digits: []const u8) Allocator.Error![]const u8 {
-    const x = std.fmt.parseFloat(f64, digits) catch unreachable;
+fn float_bits(g: *Gen, x: f64) Allocator.Error![]const u8 {
     return g.print("0x{X:0>16}", .{@as(u64, @bitCast(x))});
 }
 

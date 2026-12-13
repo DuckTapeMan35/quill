@@ -804,8 +804,45 @@
               }
             }
           ]
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "[*c]"
+            },
+            {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "FIELD",
+                  "name": "constant",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "constant"
+                  }
+                },
+                {
+                  "type": "BLANK"
+                }
+              ]
+            },
+            {
+              "type": "FIELD",
+              "name": "c_pointee",
+              "content": {
+                "type": "SYMBOL",
+                "name": "effect"
+              }
+            }
+          ]
         }
       ]
+    },
+    "constant": {
+      "type": "STRING",
+      "value": "const"
     },
     "effect_arguments": {
       "type": "SEQ",

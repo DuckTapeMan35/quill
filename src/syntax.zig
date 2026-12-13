@@ -262,3 +262,45 @@ pub const FnDecl = struct {
         return null;
     }
 };
+
+// The integer types, as in Zig. The C ones are sized as C has them on x86-64 Linux, the only target
+// for now, so a `c_long` is 64 bits.
+pub const Int = struct {
+    bits: u16,
+    signed: bool,
+
+    pub fn min(i: Int) i128 {
+        return if (i.signed) -(@as(i128, 1) << @intCast(i.bits - 1)) else 0;
+    }
+
+    pub fn max(i: Int) i128 {
+        return (@as(i128, 1) << @intCast(if (i.signed) i.bits - 1 else i.bits)) - 1;
+    }
+
+    // Rounded toward zero, a float fits when it's past `low` and below `high`. One below an `i64`'s
+    // lowest isn't a `f64`, so there the lowest itself is the bound, and fits.
+    pub fn float_bounds(i: Int) struct { low: f64, inclusive: bool, high: f64 } {
+        const exact = i.bits < 64 or !i.signed;
+        return .{
+            .low = @floatFromInt(if (exact) i.min() - 1 else i.min()),
+            .inclusive = !exact,
+            .high = @floatFromInt(i.max() + 1),
+        };
+    }
+};
+
+pub const int_types = std.StaticStringMap(Int).initComptime(.{
+    .{ "i64", Int{ .bits = 64, .signed = true } },
+    .{ "u8", Int{ .bits = 8, .signed = false } },
+    .{ "isize", Int{ .bits = 64, .signed = true } },
+    .{ "usize", Int{ .bits = 64, .signed = false } },
+    .{ "c_char", Int{ .bits = 8, .signed = true } },
+    .{ "c_short", Int{ .bits = 16, .signed = true } },
+    .{ "c_ushort", Int{ .bits = 16, .signed = false } },
+    .{ "c_int", Int{ .bits = 32, .signed = true } },
+    .{ "c_uint", Int{ .bits = 32, .signed = false } },
+    .{ "c_long", Int{ .bits = 64, .signed = true } },
+    .{ "c_ulong", Int{ .bits = 64, .signed = false } },
+    .{ "c_longlong", Int{ .bits = 64, .signed = true } },
+    .{ "c_ulonglong", Int{ .bits = 64, .signed = false } },
+});

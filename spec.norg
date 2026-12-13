@@ -95,6 +95,32 @@
   - An extern is named after its file like anything else, but linked by its own name, so two files can
     declare the same C function.
   - Not built yet: `@import("std")`.
+* C types
+  Quill has Zig's C types, so values pass to C and back unchanged. They're sized as C has them on
+  x86-64 Linux, the only target for now.
+  - `c_char` (8 bits, signed), `c_short` and `c_ushort` (16), `c_int` and `c_uint` (32), `c_long`,
+    `c_ulong`, `c_longlong` and `c_ulonglong` (64), and `isize` and `usize` (64).
+  - Each integer type is distinct, and none converts to another by itself. `@intCast` converts
+    between any two, and `@intFromFloat` and `@floatFromInt` work with all of them. A value that
+    doesn't fit is a compile error when it's known, and a panic otherwise.
+  - An integer literal takes the integer type wanted where it's used, if that type holds it:
+    `c_char c = -128;`. `-` needs a signed integer or an `f64`.
+  - `[*c]T` and `[*c]const T` are C pointers. Nothing owns or borrows them, so the checker doesn't
+    follow them; they're copied as plain values, may always be null, and compare with `==`. A
+    `[*c]T` passes as a `[*c]const T`.
+  - A string literal has a null byte after its bytes, which its length leaves out. Where a
+    `[*c]const u8` is wanted, the literal is given as it is.
+  - Not built yet: indexing or dereferencing a C pointer, `&x` as a C pointer, and a slice's `.ptr`.
+  @code quill
+  extern fn puts(s: [*c]const u8) -> [io]: c_int;
+  extern fn strtol(s: [*c]const u8, end: [*c][*c]u8, base: c_int) -> c_long;
+
+  fn main() -> [io]: i64 {
+      puts("hello from C");
+      c_long n = strtol("42", null, 10);
+      return @intCast(n);
+  }
+  @end
 * Body syntax
   - Source files use the `.qu` extension.
   - Local declarations are effects, then a name: `own<Bar> bar = try Bar.init();`,
@@ -136,7 +162,6 @@
   - `break` leaves the loop and `continue` starts the next pass. After the loop, a value is in any state
     the condition or a `break` left it in. A value declared in the body leaks if it may still be Live
     at a `break` or `continue`, as at the end of the body.
-
 * Ownership
   - Every owned value is in one of five states: *Live*, *Freed*, *Moved* (returned to the caller),
     *Changed* (another holder of the same value wrote to it) or *Null* (a value that may be null is, so

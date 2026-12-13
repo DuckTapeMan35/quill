@@ -1,0 +1,29 @@
+// exit: 0
+// The lowest `i64` fits exactly, and an unsigned type takes values a signed one of its size can't
+fn whole(x: f64) -> i64 {
+    return @intFromFloat(x);
+}
+
+fn unsigned(x: f64) -> c_uint {
+    return @intFromFloat(x);
+}
+
+fn small(x: f64) -> c_char {
+    return @intFromFloat(x);
+}
+
+fn main() -> i64 {
+    i64 lowest = whole(-9223372036854775808.0);
+    if (lowest + 1 != -9223372036854775807) {
+        return 1;
+    }
+    c_uint u = unsigned(3000000000.9);
+    if (u != 3000000000) {
+        return 2;
+    }
+    c_char c = small(-128.9);
+    if (c != -128) {
+        return 3;
+    }
+    return 0;
+}

@@ -1,0 +1,6 @@
+// error: `-1` doesn't fit in `c_uint`, which holds 0 to 4294967295
+fn main() -> i64 {
+    i64 m = -1;
+    c_uint u = @intCast(m);
+    return 0;
+}

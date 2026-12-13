@@ -1408,6 +1408,11 @@
     }
   },
   {
+    "type": "constant",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "continue_statement",
     "named": true,
     "fields": {}
@@ -1666,6 +1671,26 @@
     "type": "effect",
     "named": true,
     "fields": {
+      "c_pointee": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "effect",
+            "named": true
+          }
+        ]
+      },
+      "constant": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "constant",
+            "named": true
+          }
+        ]
+      },
       "element": {
         "multiple": false,
         "required": false,
@@ -4503,6 +4528,10 @@
   },
   {
     "type": "[",
+    "named": false
+  },
+  {
+    "type": "[*c]",
     "named": false
   },
   {
