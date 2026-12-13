@@ -203,3 +203,44 @@ fn f() -> void {
               (identifier))
             (arguments
               (identifier))))))))
+
+================================================================================
+Imports and names from other files
+================================================================================
+
+pub const shapes = @import("shapes.qu");
+
+fn f(p: &shapes.Point) -> void {
+    shapes.Point q = .{};
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (import_declaration
+    name: (identifier)
+    value: (builtin_call
+      name: (builtin_name)
+      arguments: (arguments
+        (string))))
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        effects: (effect
+          target: (effect
+            name: (scoped_name
+              (identifier)
+              (identifier))))))
+    return: (return_spec
+      value: (effect
+        name: (identifier)))
+    body: (block
+      (declaration
+        effects: (effect
+          name: (scoped_name
+            (identifier)
+            (identifier)))
+        name: (identifier)
+        value: (struct_literal)))))

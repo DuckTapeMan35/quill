@@ -1,0 +1,7 @@
+// error: `Point.hidden` isn't `pub` in `tests/errors/modules/shapes.qu`
+const shapes = @import("modules/shapes.qu");
+
+fn main() -> i64 {
+    shapes.Point p = .{};
+    return p.hidden();
+}

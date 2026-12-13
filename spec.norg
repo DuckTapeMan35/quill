@@ -80,6 +80,21 @@
 
   Effects that relate two values name the other one, e.g. a returned reference: `-> &Item from<list>`.
 
+* Files and imports
+  - As in Zig, each file is a namespace. `const shapes = @import("shapes.qu");` names another file, by
+    its path from the importing file's directory.
+  - What a file declares `pub` can be used from other files: `shapes.area(...)`, `shapes.Point`,
+    `shapes.Point.new(...)`, in expressions and in types (`own<*shapes.Point>`). Functions, structs,
+    methods and externs need `pub` to be used outside their file; fields never do.
+  - `pub const show = @import("show.qu");` passes an import on: `shapes.show.putchar(...)`.
+  - A file is read once however many files import it, and imports can go in circles.
+  - Imports can't reach above the directory of the file being built.
+  - Inside the compiler, everything a file declares is named after its path from there:
+    `modules/shapes.qu`'s `area` is `modules.shapes.area`. The file being built keeps its names as
+    written.
+  - An extern is named after its file like anything else, but linked by its own name, so two files can
+    declare the same C function.
+  - Not built yet: `@import("std")`.
 * Body syntax
   - Source files use the `.qu` extension.
   - Local declarations are effects, then a name: `own<Bar> bar = try Bar.init();`,

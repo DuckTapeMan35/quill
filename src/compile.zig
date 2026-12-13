@@ -1,6 +1,6 @@
 const std = @import("std");
 const Io = std.Io;
-const parse = @import("parse.zig");
+const modules = @import("modules.zig");
 const lower = @import("lower.zig");
 const checker = @import("checker.zig");
 const codegen = @import("codegen.zig");
@@ -16,22 +16,23 @@ pub const Options = struct {
     debug: bool = false, // unoptimized, and the runtime checks its own invariants
 };
 
-pub fn compile(alloc: std.mem.Allocator, io: Io, zig_exe: []const u8, src: []const u8, out: []const u8, options: Options) !Result {
+// Builds `path`, and every file it imports
+pub fn compile(alloc: std.mem.Allocator, io: Io, zig_exe: []const u8, path: []const u8, out: []const u8, options: Options) !Result {
     var found: std.ArrayList([]const u8) = .empty;
-    const tree = try parse.parse(src);
-    defer tree.destroy();
-    if (parse.syntax_error(tree)) |e| {
-        try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{e}));
-        return .{ .rejected = found.items };
-    }
-    const program = try lower.lower(alloc, src, tree.rootNode());
+    const ms = switch (try modules.load(alloc, io, path)) {
+        .modules => |ms| ms,
+        .rejected => |problems| return .{ .rejected = problems },
+    };
+    defer ms.deinit();
+    const program = try lower.lower(alloc, &ms);
     for (program.diagnostics) |d| try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     if (found.items.len > 0) return .{ .rejected = found.items };
+    // These name the function they're in, which says which file
     for (try checker.check_program(alloc, program.structs, program.fns)) |d| {
         try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     }
     if (found.items.len > 0) return .{ .rejected = found.items };
-    const generated = try codegen.generate(alloc, src, tree.rootNode(), program);
+    const generated = try codegen.generate(alloc, &ms, program);
     for (generated.diagnostics) |d| try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     if (found.items.len > 0) return .{ .rejected = found.items };
 

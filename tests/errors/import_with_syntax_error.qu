@@ -1,0 +1,6 @@
+// error: tests/errors/modules/broken.qu:1:15: syntax error
+const broken = @import("modules/broken.qu");
+
+fn main() -> i64 {
+    return 0;
+}

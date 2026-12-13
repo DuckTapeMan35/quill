@@ -1,0 +1,6 @@
+// error: only files can be imported for now, like `@import("std.qu")`
+const std = @import("std");
+
+fn main() -> i64 {
+    return 0;
+}

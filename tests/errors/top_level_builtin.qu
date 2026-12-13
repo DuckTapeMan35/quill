@@ -1,0 +1,6 @@
+// error: a file's top level can only name an import, as in `const shapes = @import("shapes.qu");`
+const n = @intCast(3);
+
+fn main() -> i64 {
+    return 0;
+}

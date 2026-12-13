@@ -3,6 +3,7 @@ pub const syntax = @import("syntax.zig");
 pub const checker = @import("checker.zig");
 pub const parse = @import("parse.zig");
 pub const lower = @import("lower.zig");
+pub const modules = @import("modules.zig");
 pub const io = @import("io.zig");
 pub const errors = @import("errors.zig");
 pub const types = @import("types.zig");

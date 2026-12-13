@@ -1,0 +1,24 @@
+// Imported by the import tests: what isn't `pub` stays inside this file
+pub const Point = struct {
+    x: i64 = 0,
+
+    pub fn get(self: &Point) -> i64 {
+        return self.x;
+    }
+
+    fn hidden(self: &Point) -> i64 {
+        return self.x;
+    }
+};
+
+const Secret = struct {
+    x: i64 = 0,
+};
+
+fn doubled(n: i64) -> i64 {
+    return n * 2;
+}
+
+pub fn area(p: &Point) -> i64 {
+    return doubled(p.x);
+}

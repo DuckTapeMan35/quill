@@ -2,6 +2,7 @@ const std = @import("std");
 const ts = @import("tree-sitter");
 const syntax = @import("syntax.zig");
 const lower = @import("lower.zig");
+const modules = @import("modules.zig");
 
 const Allocator = std.mem.Allocator;
 const Effect = syntax.Effect;
@@ -11,27 +12,35 @@ const Diagnostic = lower.Diagnostic;
 
 pub const Output = struct { ir: []const u8, diagnostics: []const Diagnostic };
 
-pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower.Program) Allocator.Error!Output {
-    var g: Gen = .{ .arena = arena, .src = src, .program = program };
-    try g.collect_struct_nodes(root);
+pub fn generate(arena: Allocator, ms: *const modules.Modules, program: lower.Program) Allocator.Error!Output {
+    var g: Gen = .{ .arena = arena, .modules = ms, .program = program };
+    for (ms.list) |m| try g.collect_struct_nodes(m.tree.rootNode());
     for (program.structs) |st| try g.struct_type(st);
     try g.out.appendSlice(arena, runtime_decls);
     for (program.structs) |st| if (try g.reaches_struct(st.name)) try g.reach_fn(st);
+    // Files can declare the same C function, which is declared to LLVM once
+    var declared: std.StringHashMapUnmanaged(void) = .empty;
     for (program.fns) |*f| {
-        if (f.builtin != null) try g.builtin_fn(f) else if (f.body == null) try g.extern_decl(f);
+        if (f.builtin != null) try g.builtin_fn(f) else if (f.link_name) |name| if (!declared.contains(name)) {
+            try declared.put(arena, name, {});
+            try g.extern_decl(f);
+        };
     }
-    var i: u32 = 0;
-    while (root.namedChild(i)) |item| : (i += 1) {
-        switch (kind(item)) {
-            .function_declaration => try g.function(item, null),
-            .struct_declaration => {
-                const owner = g.text(item.childByFieldName("name").?);
-                var j: u32 = 0;
-                while (item.namedChild(j)) |member| : (j += 1) {
-                    if (kind(member) == .function_declaration) try g.function(member, owner);
-                }
-            },
-            else => {},
+    for (ms.list) |m| {
+        const root = m.tree.rootNode();
+        var i: u32 = 0;
+        while (root.namedChild(i)) |item| : (i += 1) {
+            switch (kind(item)) {
+                .function_declaration => try g.function(item, null),
+                .struct_declaration => {
+                    const owner = try m.qualify(arena, g.text(item.childByFieldName("name").?));
+                    var j: u32 = 0;
+                    while (item.namedChild(j)) |member| : (j += 1) {
+                        if (kind(member) == .function_declaration) try g.function(member, owner);
+                    }
+                },
+                else => {},
+            }
         }
     }
     // One runner for each function used as an undo, however many functions it undoes
@@ -42,8 +51,8 @@ pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower
     };
     if (g.find_fn("main")) |main| {
         const takes_allocator = main.params.len == 1 and if (try g.ty_of_effects(main.params[0].effects)) |t| t == .allocator else false;
-        if (main.params.len > 0 and !takes_allocator) try g.report(root, "`main` takes an `Allocator` or nothing", .{});
-    } else try g.report(root, "a program needs `fn main` to be built", .{});
+        if (main.params.len > 0 and !takes_allocator) try g.report(ms.list[0].tree.rootNode(), "`main` takes an `Allocator` or nothing", .{});
+    } else try g.report(ms.list[0].tree.rootNode(), "a program needs `fn main` to be built", .{});
     try g.entry_point();
     try g.out.appendSlice(arena, g.strings.items);
     return .{ .ir = g.out.items, .diagnostics = g.diagnostics.items };
@@ -159,7 +168,7 @@ const Incoming = struct { value: []const u8, block: []const u8 };
 
 const Gen = struct {
     arena: Allocator,
-    src: []const u8,
+    modules: *const modules.Modules,
     program: lower.Program,
     out: std.ArrayList(u8) = .empty,
     diagnostics: std.ArrayList(Diagnostic) = .empty,
@@ -181,7 +190,12 @@ const Gen = struct {
     ended: bool = false,
 
     fn text(g: *Gen, node: ts.Node) []const u8 {
-        return g.src[node.startByte()..node.endByte()];
+        return g.modules.text(node);
+    }
+
+    fn resolved(g: *Gen, node: ts.Node) Allocator.Error!?modules.Modules.Found {
+        if (!is_path(node)) return null;
+        return g.modules.resolve(g.arena, g.modules.of(node), g.text(node));
     }
 
     fn print(g: *Gen, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
@@ -190,7 +204,12 @@ const Gen = struct {
 
     fn report(g: *Gen, node: ts.Node, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
         const p = node.startPoint();
-        try g.diagnostics.append(g.arena, .{ .line = p.row + 1, .column = p.column + 1, .message = try g.print(fmt, args) });
+        try g.diagnostics.append(g.arena, .{
+            .path = g.modules.of(node).path,
+            .line = p.row + 1,
+            .column = p.column + 1,
+            .message = try g.print(fmt, args),
+        });
     }
 
     fn unsupported(g: *Gen, node: ts.Node, what: []const u8) Allocator.Error!void {
@@ -323,7 +342,11 @@ const Gen = struct {
     fn collect_struct_nodes(g: *Gen, root: ts.Node) Allocator.Error!void {
         var i: u32 = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
-            if (kind(item) == .struct_declaration) try g.struct_nodes.put(g.arena, g.text(item.childByFieldName("name").?), item);
+            if (kind(item) == .struct_declaration) try g.struct_nodes.put(
+                g.arena,
+                try g.modules.of(item).qualify(g.arena, g.text(item.childByFieldName("name").?)),
+                item,
+            );
         }
     }
 
@@ -354,7 +377,7 @@ const Gen = struct {
     }
 
     fn symbol(g: *Gen, f: *const FnDecl) Allocator.Error![]const u8 {
-        return if (f.body == null and f.builtin == null) g.print("@\"{s}\"", .{f.name}) else g.print("@\"q.{s}\"", .{f.name});
+        return if (f.link_name) |name| g.print("@\"{s}\"", .{name}) else g.print("@\"q.{s}\"", .{f.name});
     }
 
     fn param_list(g: *Gen, f: *const FnDecl, named: bool) Allocator.Error![]const u8 {
@@ -470,10 +493,10 @@ const Gen = struct {
 
     fn function(g: *Gen, node: ts.Node, owner: ?[]const u8) Allocator.Error!void {
         const name = g.text(node.childByFieldName("name").?);
-        try g.function_named(node, if (owner) |o| try g.print("{s}.{s}", .{ o, name }) else name);
-    }
-
-    fn function_named(g: *Gen, node: ts.Node, qualified: []const u8) Allocator.Error!void {
+        const qualified = if (owner) |o| try g.print("{s}.{s}", .{ o, name }) else try g.modules.of(node).qualify(
+            g.arena,
+            name,
+        );
         const f = g.find_fn(qualified).?;
         g.begin_function(f);
         const ret = try g.return_llvm(f);
@@ -492,7 +515,10 @@ const Gen = struct {
         }
         try g.block_stmts(node.childByFieldName("body").?);
         if (!g.ended) {
-            if (eql(ret, "void")) try g.return_with(null) else if (eql(ret, "i16")) try g.return_with("0") else try g.terminate("unreachable", .{});
+            if (eql(ret, "void")) try g.return_with(null) else if (eql(ret, "i16")) try g.return_with("0") else try g.terminate(
+                "unreachable",
+                .{},
+            );
         }
 
         // Every return comes through here, so what was lent out is forgotten on every way out
@@ -1456,12 +1482,18 @@ const Gen = struct {
         const callee_node = node.childByFieldName("function").?;
         var args: std.ArrayList(u8) = .empty;
         var receiver: ?ts.Node = null;
-        const name = switch (kind(callee_node)) {
+        const found = try g.resolved(callee_node);
+        const name = if (found) |f| switch (f) {
+            .function => |name| name,
+            else => {
+                try g.unsupported(callee_node, "calling this");
+                return null;
+            },
+        } else switch (kind(callee_node)) {
             .identifier => g.text(callee_node),
             .field_expression => blk: {
                 const object = callee_node.childByFieldName("value").?;
                 const method = g.text(callee_node.childByFieldName("field").?);
-                if (g.struct_nodes.contains(g.text(object))) break :blk try g.print("{s}.{s}", .{ g.text(object), method });
                 const p = try g.through_refs(try g.place(object) orelse return null);
                 receiver = object;
                 if (p.ty == .allocator) break :blk try g.allocator_method(node, method) orelse {
@@ -1620,7 +1652,13 @@ const Gen = struct {
     // Lowering made a signature for each type allocated
     fn allocator_method(g: *Gen, node: ts.Node, method: []const u8) Allocator.Error!?[]const u8 {
         const arg = first_argument(node) orelse return null;
-        if (takes_type(method)) return try g.print("{s}.{s}({s})", .{ syntax.allocator_type, method, g.text(arg) });
+        if (takes_type(method)) {
+            const t = if (try g.resolved(arg)) |found| switch (found) {
+                .structure => |name| name,
+                else => g.text(arg),
+            } else g.text(arg);
+            return try g.print("{s}.{s}({s})", .{ syntax.allocator_type, method, t });
+        }
         const p = try g.place(arg) orelse return null;
         if (eql(method, "free") and p.ty == .slice) return try g.print("{s}.free({s})", .{ syntax.allocator_type, g.text_of(p.ty.slice.*) });
         if (p.ty != .ref) return null;
@@ -1834,6 +1872,14 @@ fn first_index(arguments: ts.Node) u32 {
         if (kind(a) != .comment) return i;
     }
     return 0;
+}
+
+fn is_path(node: ts.Node) bool {
+    return switch (kind(node)) {
+        .identifier => true,
+        .field_expression => is_path(node.childByFieldName("value").?),
+        else => false,
+    };
 }
 
 fn first_argument(call: ts.Node) ?ts.Node {

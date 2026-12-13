@@ -3,7 +3,7 @@ const quill = @import("quill");
 
 const io = std.testing.io;
 
-const File = struct { name: []const u8, src: []const u8 };
+const File = struct { name: []const u8, path: []const u8, src: []const u8 };
 
 fn qu_files(alloc: std.mem.Allocator, dir_path: []const u8) ![]File {
     var files: std.ArrayList(File) = .empty;
@@ -14,6 +14,7 @@ fn qu_files(alloc: std.mem.Allocator, dir_path: []const u8) ![]File {
         if (!std.mem.endsWith(u8, entry.name, ".qu")) continue;
         try files.append(alloc, .{
             .name = try alloc.dupe(u8, entry.name),
+            .path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir_path, entry.name }),
             .src = try dir.readFileAlloc(io, entry.name, alloc, .limited(1 << 24)),
         });
     }
@@ -28,16 +29,15 @@ fn expected_error(src: []const u8) ?[]const u8 {
     return std.mem.trim(u8, src[prefix.len..line_end], " \r");
 }
 
-// Messages and helps from the first stage that reported anything
-fn messages(alloc: std.mem.Allocator, src: []const u8) ![]const []const u8 {
+// Messages and helps from the first stage that reported anything, for a file and what it imports
+fn messages(alloc: std.mem.Allocator, path: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
-    const tree = try quill.parse.parse(src);
-    defer tree.destroy();
-    if (quill.parse.syntax_error(tree)) |e| {
-        try out.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{e}));
-        return out.items;
-    }
-    const program = try quill.lower.lower(alloc, src, tree.rootNode());
+    const ms = switch (try quill.modules.load(alloc, io, path)) {
+        .modules => |ms| ms,
+        .rejected => |problems| return problems,
+    };
+    defer ms.deinit();
+    const program = try quill.lower.lower(alloc, &ms);
     for (program.diagnostics) |d| try out.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     if (out.items.len > 0) return out.items;
     for (try quill.checker.check_program(alloc, program.structs, program.fns)) |d| {
@@ -63,7 +63,7 @@ fn check_dir(dir: []const u8, expect_errors: bool) !void {
     try std.testing.expect(files.len > 0);
     var failures: usize = 0;
     for (files) |file| {
-        const found = try messages(alloc, file.src);
+        const found = try messages(alloc, file.path);
         const want = expected_error(file.src);
         if (expect_errors and want == null) {
             std.debug.print("FAIL {s}/{s}: no `// error:` line\n", .{ dir, file.name });

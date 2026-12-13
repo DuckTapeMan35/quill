@@ -1,6 +1,7 @@
 const std = @import("std");
 const ts = @import("tree-sitter");
 const syntax = @import("syntax.zig");
+const modules = @import("modules.zig");
 
 const Allocator = std.mem.Allocator;
 const Effect = syntax.Effect;
@@ -16,12 +17,13 @@ const Use = syntax.Use;
 const Case = syntax.OnError.Case;
 
 pub const Diagnostic = struct {
+    path: []const u8,
     line: u32,
     column: u32,
     message: []const u8,
 
     pub fn format(d: Diagnostic, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        try w.print("{d}:{d}: {s}", .{ d.line, d.column, d.message });
+        try w.print("{s}:{d}:{d}: {s}", .{ d.path, d.line, d.column, d.message });
     }
 };
 
@@ -31,20 +33,35 @@ pub const Program = struct {
     diagnostics: []const Diagnostic,
 };
 
-// Names and effects are slices of `src`, so the tree can be destroyed afterwards
-pub fn lower(arena: Allocator, src: []const u8, root: ts.Node) Allocator.Error!Program {
-    var l: Lowerer = .{ .arena = arena, .src = src };
-    try l.collect_globals(root);
-    try l.collect_structs(root);
-    var fns: std.ArrayList(FnDecl) = .empty;
+// Every file's functions and structs, named as they are across the program. Names and effects are
+// slices of the sources, so the trees can be destroyed afterwards.
+pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Program {
+    var l: Lowerer = .{ .arena = arena, .modules = ms };
+    try l.types.put(l.arena, syntax.allocator_type, {});
+    for (ms.list) |m| try l.collect_structs(m.tree.rootNode());
     var structs: std.ArrayList(StructDecl) = .empty;
+    var fns: std.ArrayList(FnDecl) = .empty;
+    for (ms.list) |m| try lower_file(&l, m.tree.rootNode(), &structs, &fns);
+    try structs.append(arena, .{ .name = syntax.allocator_type, .fields = &.{} });
+    try fns.appendSlice(arena, l.builtins.values());
+    return .{ .structs = structs.items, .fns = fns.items, .diagnostics = l.diagnostics.items };
+}
+
+fn lower_file(l: *Lowerer, root: ts.Node, structs: *std.ArrayList(StructDecl), fns: *std.ArrayList(FnDecl)) Allocator.Error!void {
+    const arena = l.arena;
     var i: u32 = 0;
     while (root.namedChild(i)) |item| : (i += 1) {
         switch (kind(item)) {
-            .extern_function => try fns.append(arena, try l.signature(item)),
+            .extern_function => {
+                var f = try l.signature(item);
+                f.name = try l.global(item);
+                // Linked by the name C knows it by, whatever file declares it
+                f.link_name = l.text(item.childByFieldName("name").?);
+                try fns.append(arena, f);
+            },
             .function_declaration => try fns.append(arena, try l.function(item, null)),
             .struct_declaration => {
-                const owner = l.text(item.childByFieldName("name").?);
+                const owner = try l.global(item);
                 var fields: std.ArrayList(syntax.StructField) = .empty;
                 var j: u32 = 0;
                 while (item.namedChild(j)) |member| : (j += 1) {
@@ -67,14 +84,12 @@ pub fn lower(arena: Allocator, src: []const u8, root: ts.Node) Allocator.Error!P
             else => {},
         }
     }
-    try structs.append(arena, .{ .name = syntax.allocator_type, .fields = &.{} });
-    try fns.appendSlice(arena, l.builtins.values());
-    return .{ .structs = structs.items, .fns = fns.items, .diagnostics = l.diagnostics.items };
 }
 
 // The tree-sitter node kinds lowering tells apart; every other kind is `other`
 const Kind = enum {
     extern_function,
+    import_declaration,
     function_declaration,
     struct_declaration,
     field_declaration,
@@ -137,7 +152,7 @@ const Catching = struct { name: []const u8, caught: Stmt.Caught };
 
 const Lowerer = struct {
     arena: Allocator,
-    src: []const u8,
+    modules: *const modules.Modules,
     diagnostics: std.ArrayList(Diagnostic) = .empty,
     types: std.array_hash_map.String(void) = .empty,
     receivers: std.array_hash_map.String(?Receiver) = .empty,
@@ -149,38 +164,68 @@ const Lowerer = struct {
     builtins: std.array_hash_map.String(FnDecl) = .empty,
     defaulted: std.array_hash_map.String(void) = .empty,
     fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
-    globals: std.array_hash_map.String(void) = .empty,
     in_scope: std.array_hash_map.String(void) = .empty,
     catching: std.ArrayList(Catching) = .empty,
 
     fn text(l: *Lowerer, node: ts.Node) []const u8 {
-        return l.src[node.startByte()..node.endByte()];
+        return l.modules.text(node);
     }
 
     fn report(l: *Lowerer, node: ts.Node, message: []const u8) Allocator.Error!void {
         const p = node.startPoint();
-        const d: Diagnostic = .{ .line = p.row + 1, .column = p.column + 1, .message = message };
+        const d: Diagnostic = .{ .path = l.modules.of(node).path, .line = p.row + 1, .column = p.column + 1, .message = message };
         // The types system's view of an expression is made more than once
         for (l.diagnostics.items) |old| {
-            if (old.line == d.line and old.column == d.column and eql(old.message, d.message)) return;
+            if (old.line == d.line and old.column == d.column and eql(old.path, d.path) and eql(old.message, d.message)) return;
         }
         try l.diagnostics.append(l.arena, d);
     }
 
-    fn collect_globals(l: *Lowerer, root: ts.Node) Allocator.Error!void {
-        var i: u32 = 0;
-        while (root.namedChild(i)) |item| : (i += 1) {
-            switch (kind(item)) {
-                .function_declaration, .extern_function, .struct_declaration => try l.globals.put(l.arena, l.text(item.childByFieldName("name").?), {}),
-                else => {},
-            }
-        }
+    fn global(l: *Lowerer, item: ts.Node) Allocator.Error![]const u8 {
+        return l.modules.of(item).qualify(l.arena, l.text(item.childByFieldName("name").?));
     }
 
-    // no shadowing
+    // `Point` or `shapes.Point`, as it's named across the program
+    fn struct_named(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
+        if (kind(node) != .identifier and kind(node) != .field_expression) return null;
+        const found = try l.modules.resolve(l.arena, l.modules.of(node), l.text(node)) orelse return null;
+        return switch (found) {
+            .structure => |name| name,
+            .problem => |p| {
+                try l.report(node, p);
+                return null;
+            },
+            else => null,
+        };
+    }
+
+    // `area`, `shapes.area`, `Point.new`, `shapes.Point.new`. Null when it doesn't start with a
+    // top-level name, so it's a method called on a value.
+    fn function_named(l: *Lowerer, node: ts.Node) Allocator.Error!?Named {
+        if (kind(node) != .identifier and kind(node) != .field_expression) return null;
+        if (kind(node) == .field_expression and !is_path(node.childByFieldName("value").?)) return null;
+        const found = try l.modules.resolve(l.arena, l.modules.of(node), l.text(node)) orelse return null;
+        return switch (found) {
+            .function => |name| .{ .name = name },
+            .problem => |p| .{ .problem = p },
+            .structure, .module => .{ .problem = try std.fmt.allocPrint(l.arena, "`{s}` isn't a function", .{l.text(node)}) },
+        };
+    }
+
+    const Named = union(enum) { name: []const u8, problem: []const u8 };
+
+    // A type as written where `node` is, with its structs named as they are across the program
+    fn typed(l: *Lowerer, node: ts.Node, written: []const u8) Allocator.Error![]const u8 {
+        var problem: ?[]const u8 = null;
+        const resolved = try l.modules.resolve_type(l.arena, l.modules.of(node), written, &problem);
+        if (problem) |p| try l.report(node, p);
+        return resolved;
+    }
+
     fn introduce(l: *Lowerer, node: ts.Node) Allocator.Error!void {
         const name = l.text(node);
-        if (l.in_scope.contains(name) or l.globals.contains(name)) {
+        const m = l.modules.of(node);
+        if (l.in_scope.contains(name) or m.decls.contains(name) or m.imports.contains(name)) {
             return l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` is already declared, and names can't be shadowed", .{name}));
         }
         try l.in_scope.put(l.arena, name, {});
@@ -188,11 +233,10 @@ const Lowerer = struct {
 
     // Before any body, so a method can be called above where its struct is declared
     fn collect_structs(l: *Lowerer, root: ts.Node) Allocator.Error!void {
-        try l.types.put(l.arena, syntax.allocator_type, {});
         var i: u32 = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
             if (kind(item) != .struct_declaration) continue;
-            const name = l.text(item.childByFieldName("name").?);
+            const name = try l.global(item);
             try l.types.put(l.arena, name, {});
             var fields: std.ArrayList(syntax.StructField) = .empty;
             var defaulted = true;
@@ -213,7 +257,7 @@ const Lowerer = struct {
         i = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
             if (kind(item) != .struct_declaration) continue;
-            const owner = l.text(item.childByFieldName("name").?);
+            const owner = try l.global(item);
             var j: u32 = 0;
             while (item.namedChild(j)) |member| : (j += 1) {
                 if (kind(member) != .function_declaration) continue;
@@ -234,7 +278,7 @@ const Lowerer = struct {
     // Methods are named after their struct: `deinit` in `Bar` is `Bar.deinit`
     fn function(l: *Lowerer, node: ts.Node, owner: ?[]const u8) Allocator.Error!FnDecl {
         var f = try l.signature(node);
-        if (owner) |o| f.name = try l.qualified(o, f.name);
+        f.name = if (owner) |o| try l.qualified(o, f.name) else try l.global(node);
         l.vars.clearRetainingCapacity();
         l.locals = .empty;
         l.uses = .empty;
@@ -854,55 +898,60 @@ const Lowerer = struct {
         const callee = node.childByFieldName("function").?;
         var args: std.ArrayList(Arg) = .empty;
         var func = l.text(callee);
-        switch (kind(callee)) {
+        if (try l.function_named(callee)) |named| switch (named) {
+            .name => |name| func = name,
+            .problem => |p| {
+                try l.report(callee, p);
+                return null;
+            },
+        } else switch (kind(callee)) {
             .identifier => {},
             .field_expression => {
                 const object = callee.childByFieldName("value").?;
                 const method = l.text(callee.childByFieldName("field").?);
                 const name = l.text(object);
-                if (kind(object) == .identifier and l.types.contains(name)) {
-                    func = try l.qualified(name, method);
-                } else {
-                    if (kind(object) != .identifier and kind(object) != .self and kind(object) != .field_expression) {
-                        try l.report(object, "methods can only be called on a name or a field for now");
-                        return null;
-                    }
-                    const v = l.var_of(object) orelse {
-                        try l.report(object, try std.fmt.allocPrint(l.arena, "can't tell the type of `{s}`", .{name}));
-                        return null;
-                    };
-                    if (eql(v.type, syntax.allocator_type)) return l.allocator_call(out, node, name, method);
-                    func = try l.qualified(v.type, method);
-                    const entry = l.receivers.get(func) orelse {
-                        try l.report(callee, try std.fmt.allocPrint(l.arena, "`{s}` has no method `{s}`", .{ v.type, method }));
-                        return null;
-                    };
-                    const receiver = entry orelse {
-                        try l.report(
-                            callee,
-                            try std.fmt.allocPrint(
-                                l.arena,
-                                "`{s}` takes no parameters, so it can't be called on `{s}`",
-                                .{ func, name },
-                            ),
-                        );
-                        return null;
-                    };
-                    if (!eql(receiver.type orelse "", v.type)) {
-                        try l.report(
-                            callee,
-                            try std.fmt.allocPrint(
-                                l.arena,
-                                "the first parameter of `{s}` isn't a `{s}`, so it can't be called on `{s}`",
-                                .{ func, v.type, name },
-                            ),
-                        );
-                        return null;
-                    }
-                    // A reference is passed on as it is; the checker compares its kind with the parameter's
-                    const path = (try l.path_of(object)).?;
-                    try args.append(l.arena, if (v.is_ref) .{ .value = path } else Arg.of(receiver.kind, path));
+                if (kind(object) != .identifier and kind(object) != .self and kind(object) != .field_expression) {
+                    try l.report(object, "methods can only be called on a name or a field for now");
+                    return null;
                 }
+                const v = l.var_of(object) orelse {
+                    try l.report(object, try std.fmt.allocPrint(l.arena, "can't tell the type of `{s}`", .{name}));
+                    return null;
+                };
+                if (eql(v.type, syntax.allocator_type)) return l.allocator_call(out, node, name, method);
+                func = try l.qualified(v.type, method);
+                const entry = l.receivers.get(func) orelse {
+                    try l.report(callee, try std.fmt.allocPrint(l.arena, "`{s}` has no method `{s}`", .{ v.type, method }));
+                    return null;
+                };
+                if (!l.modules.visible(l.modules.of(callee), func)) {
+                    const owner = l.modules.owners.get(func).?.module;
+                    try l.report(callee, try std.fmt.allocPrint(
+                        l.arena,
+                        "`{s}` isn't `pub` in `{s}`",
+                        .{ func[owner.id.len + 1 ..], owner.path },
+                    ));
+                    return null;
+                }
+                const receiver = entry orelse {
+                    try l.report(callee, try std.fmt.allocPrint(
+                        l.arena,
+                        "`{s}` takes no parameters, so it can't be called on `{s}`",
+                        .{ func, name },
+                    ));
+                    return null;
+                };
+                if (!eql(receiver.type orelse "", v.type)) {
+                    try l.report(callee, try std.fmt.allocPrint(
+                        l.arena,
+                        "the first parameter of `{s}` isn't a `{s}`, so it can't be called on `{s}`",
+                        .{ func, v.type, name },
+                    ));
+                    return null;
+                }
+                // A reference is passed on as it is; the checker compares its kind with the parameter's
+                const path = (try l.path_of(object)).?;
+                try args.append(l.arena, if (v.is_ref) .{ .value = path } else Arg.of(receiver.kind, path));
             },
             else => {
                 try l.report(callee, "only named functions can be called for now");
@@ -933,8 +982,9 @@ const Lowerer = struct {
             ),
         };
         if (eql(method, "create")) {
-            const t = if (args.items.len == 1) l.text(args.items[0]) else "";
-            if (args.items.len != 1 or kind(args.items[0]) != .identifier or !l.types.contains(t) or eql(t, syntax.allocator_type)) {
+            const named = if (args.items.len == 1) try l.struct_named(args.items[0]) else null;
+            const t = named orelse "";
+            if (named == null) {
                 try l.report(arguments, "`create` takes the type to allocate, such as `create(Bar)`");
                 return null;
             }
@@ -989,14 +1039,14 @@ const Lowerer = struct {
         }
         if (eql(method, "alloc") or eql(method, "dupe")) {
             const allocating = eql(method, "alloc");
-            if (args.items.len != 2 or !l.is_item_type(args.items[0])) {
+            const named = if (args.items.len == 2) try l.item_type(args.items[0]) else null;
+            const item = named orelse {
                 try l.report(arguments, if (allocating)
                     "`alloc` takes the item type and how many items, such as `alloc(i64, n)`"
                 else
                     "`dupe` takes the item type and the items to copy, such as `dupe(u8, \"text\")`");
                 return null;
-            }
-            const item = l.text(args.items[0]);
+            };
             const slice = try std.fmt.allocPrint(l.arena, "[]{s}", .{item});
             const name = (try l.allocator_fn(method, args.items)).?.name;
             const second: Param = if (allocating)
@@ -1056,8 +1106,9 @@ const Lowerer = struct {
     fn allocator_fn(l: *Lowerer, method: []const u8, args: []const ts.Node) Allocator.Error!?AllocatorFn {
         if (args.len == 0) return null;
         if (eql(method, "create") or eql(method, "alloc") or eql(method, "dupe")) {
+            const t = try l.item_type(args[0]) orelse l.text(args[0]);
             return .{
-                .name = try std.fmt.allocPrint(l.arena, "{s}.{s}({s})", .{ syntax.allocator_type, method, l.text(args[0]) }),
+                .name = try std.fmt.allocPrint(l.arena, "{s}.{s}({s})", .{ syntax.allocator_type, method, t }),
                 .typed = true,
             };
         }
@@ -1072,15 +1123,11 @@ const Lowerer = struct {
         return .{ .name = try std.fmt.allocPrint(l.arena, "{s}.free({s})", .{ syntax.allocator_type, item }), .item = item };
     }
 
-    // Owned items need cleanup, which owned slices don't do yet; the types system says so
-    fn is_item_type(l: *Lowerer, node: ts.Node) bool {
-        if (kind(node) != .identifier) return false;
-        const t = l.text(node);
-        if (eql(t, syntax.allocator_type)) return false;
+    fn item_type(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
         for ([_][]const u8{ "i64", "f64", "u8", "bool" }) |p| {
-            if (eql(t, p)) return true;
+            if (eql(l.text(node), p)) return p;
         }
-        return l.types.contains(t);
+        return l.struct_named(node);
     }
 
     // With `data: own<*Bytes>`, `buf.data` is a `Bytes`
@@ -1253,7 +1300,8 @@ const Lowerer = struct {
                 const callee = node.childByFieldName("function").?;
                 var receiver: ?*const Expr = null;
                 var func = try l.callee_name(callee);
-                if (kind(callee) == .field_expression and !l.types.contains(l.text(callee.childByFieldName("value").?))) {
+                const named = try l.function_named(callee);
+                if (kind(callee) == .field_expression and named == null) {
                     const object = try l.arena.create(Expr);
                     object.* = try l.expr(callee.childByFieldName("value").?);
                     receiver = object;
@@ -1349,12 +1397,14 @@ const Lowerer = struct {
     }
 
     fn callee_name(l: *Lowerer, callee: ts.Node) Allocator.Error!?[]const u8 {
+        if (try l.function_named(callee)) |named| return switch (named) {
+            .name => |name| name,
+            .problem => null,
+        };
         if (kind(callee) == .identifier) return l.text(callee);
         if (kind(callee) != .field_expression) return null;
         const object = callee.childByFieldName("value").?;
         const method = l.text(callee.childByFieldName("field").?);
-        const name = l.text(object);
-        if (kind(object) == .identifier and l.types.contains(name)) return try l.qualified(name, method);
         const v = l.var_of(object) orelse return null;
         return try l.qualified(v.type, method);
     }
@@ -1395,27 +1445,55 @@ const Lowerer = struct {
     // own<Bar> is `own` with argument "Bar"; &mut Bar is `refmut` with argument "Bar"
     fn effect(l: *Lowerer, node: ts.Node) Allocator.Error!Effect {
         // A pointer is a type of its own: `*Path`
-        if (node.childByFieldName("pointee") != null) return .{ .name = l.text(node) };
+        if (node.childByFieldName("pointee") != null) return .{ .name = try l.typed(node, l.text(node)) };
         // `[4]Point`, `[]Point`, `[2]~File`: the whole text names the type
         if (node.childByFieldName("element")) |element| {
             const length = if (node.childByFieldName("length")) |n| l.text(n) else "";
-            return .{ .name = try std.fmt.allocPrint(l.arena, "[{s}]{s}", .{ length, l.text(element) }) };
+            return .{
+                .name = try l.typed(node, try std.fmt.allocPrint(l.arena, "[{s}]{s}", .{ length, l.text(element) })),
+            };
         }
         if (node.childByFieldName("owned")) |owned| {
-            return .{ .name = "own", .args = try l.arena.dupe([]const u8, &.{l.text(owned)}) };
+            return .{
+                .name = "own",
+                .args = try l.arena.dupe([]const u8, &.{try l.typed(owned, l.text(owned))}),
+            };
         }
         if (node.childByFieldName("target")) |target| {
             const mutable = kind(node.namedChild(0).?) == .mutable;
-            return .{ .name = if (mutable) "refmut" else "ref", .args = try l.arena.dupe([]const u8, &.{l.text(target)}) };
+            return .{ .name = if (mutable) "refmut" else "ref", .args = try l.arena.dupe(
+                []const u8,
+                &.{try l.typed(target, l.text(target))},
+            ) };
         }
+        const name = l.text(node.childByFieldName("name").?);
         var args: std.ArrayList([]const u8) = .empty;
         if (node.namedChild(1)) |arguments| {
             var i: u32 = 0;
             while (arguments.namedChild(i)) |arg| : (i += 1) {
-                try args.append(l.arena, l.text(arg));
+                // `from<list>` names parameters, and `undo<remove>` a function
+                const written = l.text(arg);
+                try args.append(l.arena, if (eql(name, "from"))
+                    written
+                else if (eql(name, "undo"))
+                    try l.undo_named(arg)
+                else
+                    try l.typed(arg, written));
             }
         }
-        return .{ .name = l.text(node.childByFieldName("name").?), .args = args.items };
+        return .{ .name = try l.typed(node, name), .args = args.items };
+    }
+
+    fn undo_named(l: *Lowerer, node: ts.Node) Allocator.Error![]const u8 {
+        const found = try l.modules.resolve(l.arena, l.modules.of(node), l.text(node)) orelse return l.text(node);
+        return switch (found) {
+            .function => |name| name,
+            .problem => |p| {
+                try l.report(node, p);
+                return l.text(node);
+            },
+            else => l.text(node),
+        };
     }
 };
 
@@ -1456,6 +1534,14 @@ const conversions = std.StaticStringMap(Expr.Conversion.To).initComptime(.{
     .{ "@intFromFloat", .int_from_float },
     .{ "@intCast", .int_cast },
 });
+
+fn is_path(node: ts.Node) bool {
+    return switch (kind(node)) {
+        .identifier => true,
+        .field_expression => is_path(node.childByFieldName("value").?),
+        else => false,
+    };
+}
 
 fn breaks(node: ts.Node) bool {
     switch (kind(node)) {

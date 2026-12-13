@@ -28,23 +28,34 @@ module.exports = grammar({
 
   word: ($) => $.identifier,
 
-  // `Bar bar = ...` and `own<Bar> bar = ...` start like expressions; the parser
-  // keeps both readings until the token after the name settles it.
+  // `Bar bar = ...`, `own<Bar> bar = ...` and `shapes.Point p = ...` start like expressions; the
+  // parser keeps both readings until the token after the name settles it.
   conflicts: ($) => [
     [$.effect, $._expression],
+    [$.scoped_name, $._expression],
   ],
 
   rules: {
     source_file: ($) => repeat($._item),
 
-    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration),
+    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration, $.import_declaration),
+
+    // const shapes = @import("shapes.qu");   as in Zig, a file is a namespace of what it declares `pub`
+    import_declaration: ($) => seq(
+      optional(field('visibility', 'pub')),
+      'const',
+      field('name', $.identifier),
+      '=',
+      field('value', $.builtin_call),
+      ';',
+    ),
 
     comment: (_) => token(seq('//', /.*/)),
 
     // const Bar = struct { x: i64 = 0, fn init() -> Bar { ... } };
     // const File = struct: own { fd: i64 };   every File needs cleanup, so it's always `~File`
     struct_declaration: ($) => seq(
-      optional('pub'),
+      optional(field('visibility', 'pub')),
       'const',
       field('name', $.identifier),
       '=',
@@ -65,7 +76,7 @@ module.exports = grammar({
     ),
 
     function_declaration: ($) => seq(
-      optional('pub'),
+      optional(field('visibility', 'pub')),
       'fn',
       field('name', $.identifier),
       field('parameters', $.parameters),
@@ -75,6 +86,7 @@ module.exports = grammar({
 
     // extern fn alloc() -> !own<Bar>;
     extern_function: ($) => seq(
+      optional(field('visibility', 'pub')),
       'extern',
       'fn',
       field('name', $.identifier),
@@ -113,7 +125,7 @@ module.exports = grammar({
     effect_list: ($) => seq('[', commaSep1(seq(optional($.nullable_marker), $.effect)), ']'),
 
     effect: ($) => choice(
-      seq(field('name', $.identifier), optional($.effect_arguments)),
+      seq(field('name', choice($.identifier, $.scoped_name)), optional($.effect_arguments)),
       seq('&', optional($.mutable), field('target', $.effect)),
       seq('~', field('owned', $.effect)),
       seq('*', field('pointee', $.effect)),
@@ -121,6 +133,9 @@ module.exports = grammar({
     ),
 
     effect_arguments: ($) => seq('<', commaSep($.effect), '>'),
+
+    // shapes.Point: a name declared in another file
+    scoped_name: ($) => seq($.identifier, repeat1(seq('.', $.identifier))),
 
     mutable: (_) => 'mut',
 

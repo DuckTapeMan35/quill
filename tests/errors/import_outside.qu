@@ -1,0 +1,6 @@
+// error: `../valid/unwrapping.qu` is outside the directory of the file being built, which imports can't reach
+const other = @import("../valid/unwrapping.qu");
+
+fn main() -> i64 {
+    return 0;
+}

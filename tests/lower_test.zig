@@ -10,7 +10,8 @@ fn lower_src(arena: std.mem.Allocator, src: []const u8) !quill.lower.Program {
     const tree = try quill.parse.parse(src);
     defer tree.destroy();
     try std.testing.expectEqual(null, quill.parse.syntax_error(tree));
-    return quill.lower.lower(arena, src, tree.rootNode());
+    const ms = try quill.modules.Modules.single(arena, "test.qu", src, tree);
+    return quill.lower.lower(arena, &ms);
 }
 
 fn expect_lowered(src: []const u8, expected: FnDecl) !void {
@@ -19,7 +20,10 @@ fn expect_lowered(src: []const u8, expected: FnDecl) !void {
     const program = try lower_src(arena.allocator(), src);
     try std.testing.expectEqual(0, program.diagnostics.len);
     try std.testing.expectEqual(1, program.fns.len);
-    try std.testing.expectEqualDeep(expected, program.fns[0]);
+    // An extern is linked by the name it's declared with
+    var want = expected;
+    if (want.body == null) want.link_name = want.name;
+    try std.testing.expectEqualDeep(want, program.fns[0]);
 }
 
 fn expect_body(src: []const u8, expected: []const Stmt) !void {
@@ -103,7 +107,7 @@ test "nullable values" {
 }
 
 test "what isn't lowered yet says so, with its position" {
-    try expect_lowering_error("fn f() -> void {\n    make().deinit();\n}", "2:5: methods can only be called on a name or a field for now");
+    try expect_lowering_error("fn f() -> void {\n    make().deinit();\n}", "test.qu:2:5: methods can only be called on a name or a field for now");
 }
 
 test "a lowered signature is checked" {
@@ -179,11 +183,11 @@ test "range bounds are read before the loop" {
 }
 
 test "a for loop has one capture per range or array" {
-    try expect_lowering_error("fn f() -> void { for (0..3) |i, j| {} }", "1:18: a `for` needs one capture per range or array, but has 2 captures for 1");
+    try expect_lowering_error("fn f() -> void { for (0..3) |i, j| {} }", "test.qu:1:18: a `for` needs one capture per range or array, but has 2 captures for 1");
 }
 
 test "a for loop needs a range with an end, or items" {
-    try expect_lowering_error("fn f() -> void { for (0..) |i| {} }", "1:18: a `for` loop needs at least one range with an end, or items to loop over");
+    try expect_lowering_error("fn f() -> void { for (0..) |i| {} }", "test.qu:1:18: a `for` loop needs at least one range with an end, or items to loop over");
 }
 
 test "an item loop captures each item at the start of a pass" {
@@ -437,15 +441,15 @@ test "a reference receiver is passed on as it is" {
 }
 
 test "a method call needs the receiver's type" {
-    try expect_lowering_error("fn f() -> void { bar.deinit(); }", "1:18: can't tell the type of `bar`");
+    try expect_lowering_error("fn f() -> void { bar.deinit(); }", "test.qu:1:18: can't tell the type of `bar`");
 }
 
 test "a method must exist" {
-    try expect_lowering_error("fn f(b: &Bar) -> void { b.nope(); }\n" ++ bar_struct, "1:25: `Bar` has no method `nope`");
+    try expect_lowering_error("fn f(b: &Bar) -> void { b.nope(); }\n" ++ bar_struct, "test.qu:1:25: `Bar` has no method `nope`");
 }
 
 test "a function without parameters can't be called on a value" {
-    try expect_lowering_error("fn f(b: &Bar) -> void { b.init(); }\n" ++ bar_struct, "1:25: `Bar.init` takes no parameters, so it can't be called on `b`");
+    try expect_lowering_error("fn f(b: &Bar) -> void { b.init(); }\n" ++ bar_struct, "test.qu:1:25: `Bar.init` takes no parameters, so it can't be called on `b`");
 }
 
 test "the receiver is the first parameter, whatever its name" {
@@ -465,7 +469,7 @@ test "the first parameter must be the receiver's type" {
         \\const Bar = struct {
         \\    pub fn scale(by: i64) -> void {}
         \\};
-    , "1:25: the first parameter of `Bar.scale` isn't a `Bar`, so it can't be called on `r`");
+    , "test.qu:1:25: the first parameter of `Bar.scale` isn't a `Bar`, so it can't be called on `r`");
 }
 
 test "a field is passed and returned as itself, also when read through a reference" {

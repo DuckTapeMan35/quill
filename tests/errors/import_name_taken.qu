@@ -1,0 +1,6 @@
+// error: `shapes` is declared twice
+const shapes = @import("modules/shapes.qu");
+
+fn shapes() -> i64 {
+    return 0;
+}

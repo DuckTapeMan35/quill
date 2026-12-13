@@ -25,48 +25,58 @@ fn main_impl(init: std.process.Init) !void {
         return error.InvalidArgs;
     }
     const path = args[2];
-    if (command.? == .build) return build(init, alloc, path);
-    const src = try Io.Dir.cwd().readFileAlloc(init.io, path, alloc, .limited(16 * 1024 * 1024));
+    switch (command.?) {
+        .parse => return parse(init, alloc, path),
+        .check => return check(init, alloc, path),
+        .build => return build(init, alloc, path),
+    }
+}
 
+// The one file's syntax tree, without what it imports
+fn parse(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !void {
+    const src = try Io.Dir.cwd().readFileAlloc(init.io, path, alloc, .limited(16 * 1024 * 1024));
     const tree = try quill.parse.parse(src);
     defer tree.destroy();
     if (quill.parse.syntax_error(tree)) |e| {
         std.debug.print("{s}:{f}\n", .{ path, e });
         return error.Reported;
     }
-
-    switch (command.?) {
-        .parse => {
-            var stdout_buf: [4096]u8 = undefined;
-            var stdout_writer = Io.File.stdout().writer(init.io, &stdout_buf);
-            const out = &stdout_writer.interface;
-            try out.print("{s}\n", .{try tree.rootNode().toSexp(alloc)});
-            try out.flush();
-        },
-        .check => {
-            const program = try quill.lower.lower(alloc, src, tree.rootNode());
-            for (program.diagnostics) |d| std.debug.print("{s}:{f}\n", .{ path, d });
-            // Checking what was only partly lowered gives misleading errors
-            if (program.diagnostics.len > 0) return error.Reported;
-            const found = try quill.checker.check_program(alloc, program.structs, program.fns);
-            for (found) |d| std.debug.print("{f}\n\n", .{d});
-            if (found.len > 0) return error.Reported;
-        },
-        .build => unreachable,
-    }
+    var stdout_buf: [4096]u8 = undefined;
+    var stdout_writer = Io.File.stdout().writer(init.io, &stdout_buf);
+    const out = &stdout_writer.interface;
+    try out.print("{s}\n", .{try tree.rootNode().toSexp(alloc)});
+    try out.flush();
 }
 
+fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !void {
+    const ms = switch (try quill.modules.load(alloc, init.io, path)) {
+        .modules => |ms| ms,
+        .rejected => |problems| {
+            for (problems) |p| std.debug.print("{s}\n", .{p});
+            return error.Reported;
+        },
+    };
+    defer ms.deinit();
+    const program = try quill.lower.lower(alloc, &ms);
+    for (program.diagnostics) |d| std.debug.print("{f}\n", .{d});
+    // Checking what was only partly lowered gives misleading errors
+    if (program.diagnostics.len > 0) return error.Reported;
+    const found = try quill.checker.check_program(alloc, program.structs, program.fns);
+    for (found) |d| std.debug.print("{f}\n\n", .{d});
+    if (found.len > 0) return error.Reported;
+}
+
+// `quill build hello.qu` makes `hello`
 fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !void {
-    const src = try Io.Dir.cwd().readFileAlloc(init.io, path, alloc, .limited(16 * 1024 * 1024));
     const out = if (std.mem.endsWith(u8, path, ".qu")) path[0 .. path.len - 3] else try std.fmt.allocPrint(
         alloc,
         "{s}.out",
         .{path},
     );
-    switch (try quill.compile.compile(alloc, init.io, "zig", src, out, .{})) {
+    switch (try quill.compile.compile(alloc, init.io, "zig", path, out, .{})) {
         .built => {},
         .rejected => |found| {
-            for (found) |d| std.debug.print("{s}:{s}\n", .{ path, d });
+            for (found) |d| std.debug.print("{s}\n", .{d});
             return error.Reported;
         },
         .backend_failed => |message| {
@@ -74,12 +84,6 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
             return error.Reported;
         },
     }
-}
-
-fn cache_dir(init: std.process.Init, alloc: std.mem.Allocator) ![]const u8 {
-    if (init.environ_map.get("XDG_CACHE_HOME")) |dir| return std.fmt.allocPrint(alloc, "{s}/quill", .{dir});
-    if (init.environ_map.get("HOME")) |home| return std.fmt.allocPrint(alloc, "{s}/.cache/quill", .{home});
-    return ".quill-cache";
 }
 
 pub fn main(init: std.process.Init) !void {

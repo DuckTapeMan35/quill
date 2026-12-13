@@ -1,0 +1,25 @@
+// Imported by `imports.qu`: its `pub` declarations are what other files see
+pub const show = @import("show.qu");
+
+pub const Point = struct {
+    x: i64 = 0,
+    y: i64 = 0,
+
+    pub fn sum(self: &Point) -> i64 {
+        return self.x + self.y + doubled(1);
+    }
+};
+
+fn doubled(n: i64) -> i64 {
+    return n * 2;
+}
+
+pub fn area(p: &Point) -> i64 {
+    return p.x * p.y;
+}
+
+pub fn make(alloc: Allocator) -> !own<*Point> {
+    own<*Point> p = try alloc.create(Point);
+    p.x = 3;
+    return p;
+}

@@ -1,0 +1,28 @@
+// exit: 0
+// stdout: 6 7 3 5\n
+// Each file is a namespace: `shapes.Point` and this file's `Point` don't clash, and a file imported
+// twice, here once through `shapes.show`, is one file. Two files can declare the same C function.
+const shapes = @import("modules/shapes.qu");
+const show = @import("modules/show.qu");
+
+extern fn putchar(c: u8) -> [io]: void;
+
+const Point = struct {
+    z: i64 = 5,
+};
+
+fn main(alloc: Allocator) -> [io]: !i64 {
+    own<*shapes.Point> q = try shapes.make(alloc);
+    shapes.Point p = .{ .x = 2, .y = 3 };
+    show.digit(shapes.area(&p));
+    shapes.show.putchar(' ');
+    show.digit(p.sum());
+    show.putchar(' ');
+    show.digit(q.x);
+    alloc.destroy(q);
+    putchar(' ');
+    Point mine = .{};
+    show.digit(mine.z);
+    show.putchar('\n');
+    return 0;
+}

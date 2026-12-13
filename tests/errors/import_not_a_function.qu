@@ -1,0 +1,6 @@
+// error: `shapes.Point` isn't a function
+const shapes = @import("modules/shapes.qu");
+
+fn main() -> i64 {
+    return shapes.Point(1);
+}

@@ -1,0 +1,16 @@
+// Imported by `imports.qu`
+pub const Counter = struct {
+    n: i64 = 0,
+
+    pub fn bump(self: &mut Counter) -> void {
+        self.n += 1;
+    }
+};
+
+pub fn start(alloc: Allocator) -> !own<*Counter> {
+    return try alloc.create(Counter);
+}
+
+pub fn finish(alloc: Allocator, c: [own<*Counter>, frees]) -> void {
+    alloc.destroy(c);
+}

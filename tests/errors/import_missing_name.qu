@@ -1,0 +1,6 @@
+// error: `tests/errors/modules/shapes.qu` declares no `volume`
+const shapes = @import("modules/shapes.qu");
+
+fn main() -> i64 {
+    return shapes.volume(2);
+}
