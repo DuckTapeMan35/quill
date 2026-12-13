@@ -1,0 +1,6 @@
+// error: `Allocator.alloc(i64)` takes `i64` as `len`, but it's given `bool`
+fn main(alloc: Allocator) -> !i64 {
+    own<[]i64> xs = try alloc.alloc(i64, true);
+    alloc.free(xs);
+    return 0;
+}

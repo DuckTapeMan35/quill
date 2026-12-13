@@ -44,6 +44,7 @@ pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower
 }
 
 const runtime_decls =
+    \\declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
     \\declare i1 @quill_logging()
     \\declare i64 @quill_begin()
     \\declare void @quill_save(ptr, i64)
@@ -369,25 +370,15 @@ const Gen = struct {
 
     fn builtin_fn(g: *Gen, f: *const FnDecl) Allocator.Error!void {
         g.begin_function(f);
-        const st = g.find_struct(switch (f.builtin.?) {
+        const t = try g.named_ty(switch (f.builtin.?) {
             inline else => |name| name,
-        });
-        const t: Ty = .{ .structure = st.name };
+        }) orelse return;
         const size = try g.size_of(t);
         const alignment = try g.align_of(t);
         switch (f.builtin.?) {
             .create => {
-                const p = try g.fresh("t");
-                try g.emit("{s} = call ptr @quill_create(ptr %p.self, i64 {s}, i64 {s})", .{ p, size, alignment });
-                const failed = try g.fresh("t");
-                try g.emit("{s} = icmp eq ptr {s}, null", .{ failed, p });
-                const made = try g.fresh("made");
-                const out_of_memory = try g.fresh("oom");
-                try g.terminate("br i1 {s}, label {s}, label {s}", .{ failed, out_of_memory, made });
-                try g.label(out_of_memory);
-                try g.terminate("ret {{ ptr, i16 }} {{ ptr null, i16 {d} }}", .{try g.error_code("OutOfMemory")});
-                try g.label(made);
-                try g.store_fields(null, st, p);
+                const p = try g.allocate(size, alignment, "{ ptr, i16 }", "ptr null");
+                try g.store_fields(null, g.find_struct(t.structure), p);
                 const r = try g.fresh("t");
                 try g.emit("{s} = insertvalue {{ ptr, i16 }} zeroinitializer, ptr {s}, 0", .{ r, p });
                 try g.terminate("ret {{ ptr, i16 }} {s}", .{r});
@@ -396,10 +387,67 @@ const Gen = struct {
                 try g.emit("call void @quill_destroy(ptr %p.self, ptr %p.value, i64 {s}, i64 {s})", .{ size, alignment });
                 try g.terminate("ret void", .{});
             },
+            // Items start undefined, and the checker makes sure each is written before it's read
+            .alloc => try g.return_slice(try g.allocate_items(size, alignment, "%p.len"), "%p.len"),
+            .dupe => {
+                const from: Place = .{
+                    .ptr = try g.slot("from", .{ .slice = try g.boxed(t) }),
+                    .ty = .{ .slice = try g.boxed(t) },
+                    .shared = false,
+                };
+                try g.emit("store {{ ptr, i64 }} %p.items, ptr {s}", .{from.ptr});
+                const len = try g.slice_part(from, 1);
+                const p = try g.allocate_items(size, alignment, len);
+                const bytes = try g.fresh("t");
+                try g.emit("{s} = mul i64 {s}, {s}", .{ bytes, len, size });
+                try g.emit("call void @llvm.memcpy.p0.p0.i64(ptr {s}, ptr {s}, i64 {s}, i1 false)", .{ p, try g.slice_part(from, 0), bytes });
+                try g.return_slice(p, len);
+            },
+            .free => {
+                const items: Place = .{
+                    .ptr = try g.slot("items", .{ .slice = try g.boxed(t) }),
+                    .ty = .{ .slice = try g.boxed(t) },
+                    .shared = false,
+                };
+                try g.emit("store {{ ptr, i64 }} %p.value, ptr {s}", .{items.ptr});
+                const bytes = try g.fresh("t");
+                try g.emit("{s} = mul i64 {s}, {s}", .{ bytes, try g.slice_part(items, 1), size });
+                try g.emit("call void @quill_destroy(ptr %p.self, ptr {s}, i64 {s}, i64 {s})", .{ try g.slice_part(items, 0), bytes, alignment });
+                try g.terminate("ret void", .{});
+            },
         }
         try g.out.appendSlice(g.arena, try g.print("define {s} {s}({s}) {{\nentry:\n{s}{s}}}\n\n", .{
             try g.return_llvm(f), try g.symbol(f), try g.param_list(f, true), g.allocas.items, g.body.items,
         }));
+    }
+
+    // Fails with `OutOfMemory`, returning `failed` beside the error
+    fn allocate(g: *Gen, size: []const u8, alignment: []const u8, ret: []const u8, failed: []const u8) Allocator.Error![]const u8 {
+        const p = try g.fresh("t");
+        try g.emit("{s} = call ptr @quill_create(ptr %p.self, i64 {s}, i64 {s})", .{ p, size, alignment });
+        const missing = try g.fresh("t");
+        try g.emit("{s} = icmp eq ptr {s}, null", .{ missing, p });
+        const made = try g.fresh("made");
+        const out_of_memory = try g.fresh("oom");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ missing, out_of_memory, made });
+        try g.label(out_of_memory);
+        try g.terminate("ret {s} {{ {s}, i16 {d} }}", .{ ret, failed, try g.error_code("OutOfMemory") });
+        try g.label(made);
+        return p;
+    }
+
+    fn allocate_items(g: *Gen, size: []const u8, alignment: []const u8, len: []const u8) Allocator.Error![]const u8 {
+        const bytes = try g.fresh("t");
+        try g.emit("{s} = mul i64 {s}, {s}", .{ bytes, len, size });
+        return g.allocate(bytes, alignment, "{ { ptr, i64 }, i16 }", "{ ptr, i64 } zeroinitializer");
+    }
+
+    fn return_slice(g: *Gen, items: []const u8, len: []const u8) Allocator.Error!void {
+        const with_ptr = try g.fresh("t");
+        try g.emit("{s} = insertvalue {{ {{ ptr, i64 }}, i16 }} zeroinitializer, ptr {s}, 0, 0", .{ with_ptr, items });
+        const r = try g.fresh("t");
+        try g.emit("{s} = insertvalue {{ {{ ptr, i64 }}, i16 }} {s}, i64 {s}, 0, 1", .{ r, with_ptr, len });
+        try g.terminate("ret {{ {{ ptr, i64 }}, i16 }} {s}", .{r});
     }
 
     fn function(g: *Gen, node: ts.Node, owner: ?[]const u8) Allocator.Error!void {
@@ -1348,7 +1396,10 @@ const Gen = struct {
                 if (g.struct_nodes.contains(g.text(object))) break :blk try g.print("{s}.{s}", .{ g.text(object), method });
                 const p = try g.through_refs(try g.place(object) orelse return null);
                 receiver = object;
-                if (p.ty == .allocator) break :blk try g.allocator_method(node, method) orelse return null;
+                if (p.ty == .allocator) break :blk try g.allocator_method(node, method) orelse {
+                    try g.unsupported(callee_node, "this allocator call");
+                    return null;
+                };
                 if (p.ty != .structure) {
                     try g.unsupported(callee_node, "calling a method on this");
                     return null;
@@ -1366,7 +1417,8 @@ const Gen = struct {
         };
         const arg_nodes = node.childByFieldName("arguments").?;
         var values: std.ArrayList(Value) = .empty;
-        var n: u32 = 0;
+        // `alloc.alloc(i64, n)`: the type is part of the name, not an argument
+        var n: u32 = if (f.builtin != null and takes_type(@tagName(f.builtin.?))) first_index(arg_nodes) + 1 else 0;
         for (f.params, 0..) |p, i| {
             const pt = try g.param_ty(p) orelse return null;
             const given = if (i == 0 and receiver != null) try g.receiver_arg(receiver.?, pt) else blk: {
@@ -1413,10 +1465,24 @@ const Gen = struct {
     // Lowering made a signature for each type allocated
     fn allocator_method(g: *Gen, node: ts.Node, method: []const u8) Allocator.Error!?[]const u8 {
         const arg = first_argument(node) orelse return null;
-        if (eql(method, "create")) return try g.print("{s}.create({s})", .{ syntax.allocator_type, g.text(arg) });
+        if (takes_type(method)) return try g.print("{s}.{s}({s})", .{ syntax.allocator_type, method, g.text(arg) });
         const p = try g.place(arg) orelse return null;
+        if (eql(method, "free") and p.ty == .slice) return try g.print("{s}.free({s})", .{ syntax.allocator_type, g.text_of(p.ty.slice.*) });
         if (p.ty != .ref) return null;
         return try g.print("{s}.destroy({s})", .{ syntax.allocator_type, p.ty.ref.structure });
+    }
+
+    // How a type is written, for the names lowering gives allocator methods
+    fn text_of(g: *Gen, t: Ty) []const u8 {
+        _ = g;
+        return switch (t) {
+            .int => "i64",
+            .float => "f64",
+            .byte => "u8",
+            .boolean => "bool",
+            .structure => |name| name,
+            else => "",
+        };
     }
 
     // A `keeps` parameter passed on is already where the caller holds it
@@ -1535,11 +1601,15 @@ const Gen = struct {
     }
 };
 
-// What an own pointer or a `&mut` points at can be changed through it
+// What an own pointer, an owned slice or a `&mut` points at can be changed through it
 fn writable_through(effects: []const Effect) bool {
     for (effects) |e| {
         if (eql(e.name, "refmut")) return true;
-        if (eql(e.name, "own") and e.args.len == 1 and std.mem.startsWith(u8, e.args[0], "*")) return true;
+        if (eql(e.name, "own") and e.args.len == 1 and (std.mem.startsWith(u8, e.args[0], "*") or std.mem.startsWith(
+            u8,
+            e.args[0],
+            "[]",
+        ))) return true;
     }
     return false;
 }
@@ -1583,6 +1653,18 @@ fn comparison(op: []const u8, t: Ty) []const u8 {
     if (eql(op, ">")) return if (float) "ogt" else if (unsigned) "ugt" else "sgt";
     if (eql(op, "<=")) return if (float) "ole" else if (unsigned) "ule" else "sle";
     return if (float) "oge" else if (unsigned) "uge" else "sge";
+}
+
+fn takes_type(method: []const u8) bool {
+    return eql(method, "create") or eql(method, "alloc") or eql(method, "dupe");
+}
+
+fn first_index(arguments: ts.Node) u32 {
+    var i: u32 = 0;
+    while (arguments.namedChild(i)) |a| : (i += 1) {
+        if (kind(a) != .comment) return i;
+    }
+    return 0;
 }
 
 fn first_argument(call: ts.Node) ?ts.Node {

@@ -1,0 +1,11 @@
+// error: `holders` is an owned slice of `Holder`s, which need cleanup, and slices of those aren't built yet
+const Bar = struct {
+    x: i64 = 0,
+};
+
+const Holder = struct {
+    bar: own<*Bar>,
+};
+
+fn close(holders: [own<[]Holder>, frees]) -> void {
+}

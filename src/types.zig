@@ -323,12 +323,9 @@ const System = struct {
                 try s.print("write `&{s}`, or `[N]{s}` for an array in place", .{ t.name, parts.element }),
             );
         }
-        if (parts.length.len == 0 and t.wrapper == .own) {
+        if (parts.length.len == 0 and t.wrapper == .own and s.needs_cleanup(item, &.{})) {
             try s.report(
-                try s.print(
-                    "{s} is an owned slice, which needs allocators that make arrays, and those aren't built yet",
-                    .{what},
-                ),
+                try s.print("{s} is an owned slice of `{f}`s, which need cleanup, and slices of those aren't built yet", .{ what, item }),
                 null,
             );
         }
@@ -341,6 +338,21 @@ const System = struct {
                 try s.print("write `[{s}]~{s}`", .{ parts.length, item.name }),
             );
         };
+    }
+
+    // `inside`: the structs already being looked into, so a struct that holds another of itself ends
+    fn needs_cleanup(s: *System, t: Type, inside: []const []const u8) bool {
+        if (t.wrapper == .own) return true;
+        if (t.wrapper != .none) return false;
+        if (s.items_of(t.name)) |item| return s.needs_cleanup(item, inside);
+        const st = s.find_struct(t.name) orelse return false;
+        if (st.is_owned()) return true;
+        if (contains(inside, st.name)) return false;
+        const deeper = std.mem.concat(s.arena, []const u8, &.{ inside, &.{st.name} }) catch return true;
+        for (st.fields) |f| {
+            if (s.needs_cleanup(s.declared_type(f.effects) orelse continue, deeper)) return true;
+        }
+        return false;
     }
 
     fn report_unknown(s: *System, e: Effect) Allocator.Error!void {

@@ -1,0 +1,21 @@
+// A slice can be freed before its items are written; anything else needs them written first
+fn release(alloc: Allocator, xs: [own<[]i64>, frees]) -> void {
+    alloc.free(xs);
+}
+
+fn main(alloc: Allocator) -> !void {
+    own<[]i64> unused = try alloc.alloc(i64, 2);
+    alloc.free(unused);
+    // Writing one item is allowed, though it leaves the rest undefined
+    own<[]i64> one = try alloc.alloc(i64, 2);
+    one[0] = 5;
+    alloc.free(one);
+    own<[]i64> xs = try alloc.alloc(i64, 2);
+    for (xs) |&mut x| {
+        x.* = 1;
+        // The item is written, so it can be read
+        x.* += x.*;
+    }
+    own<[]i64> ys = xs;
+    release(alloc, ys);
+}

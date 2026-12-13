@@ -1,0 +1,12 @@
+// error: lending its items needs every item of `xs` to be written, but some may not be yet
+// The first write is to `y`, so nothing writes the items of `xs`
+fn main(alloc: Allocator) -> !i64 {
+    own<[]i64> xs = try alloc.alloc(i64, 2);
+    [2]i64 ys = .{ 0, 0 };
+    for (xs, ys) |&mut x, &mut y| {
+        y.* = 1;
+    }
+    i64 first = xs[0];
+    alloc.free(xs);
+    return first;
+}

@@ -505,8 +505,47 @@ const Lowerer = struct {
         }
         l.loop_depth += 1;
         defer l.loop_depth -= 1;
-        try start.appendSlice(l.arena, try l.block(node.childByFieldName("body").?));
+        const body = node.childByFieldName("body").?;
+        try start.appendSlice(l.arena, try l.block(body));
+        for (iterables.items, captures.items) |iterable, capture| {
+            if (l.fills(iterable, capture, body)) try out.append(l.arena, .{ .fill = (try l.path_of(iterable)).? });
+        }
         try out.append(l.arena, .{ .loop = .{ .body = start.items, .takes = takes.items } });
+    }
+
+    // `for (xs) |&mut x| { x.* = ...; ... }` writes every item before anything can read one, as long as
+    // what's written doesn't read `x`, nothing else in the body mentions `xs`, and no `break` stops it early
+    fn fills(l: *Lowerer, iterable: ts.Node, capture: ts.Node, body: ts.Node) bool {
+        if (kind(iterable) == .range or kind_of_capture(capture) != .ref_mut) return false;
+        const source = root_name(l, iterable) orelse return false;
+        const item = l.text(capture.childByFieldName("name").?);
+        var statements: std.ArrayList(ts.Node) = .empty;
+        var i: u32 = 0;
+        while (body.namedChild(i)) |s| : (i += 1) {
+            if (kind(s) != .comment) statements.append(l.arena, s) catch return false;
+        }
+        if (statements.items.len == 0) return false;
+        const first = statements.items[0];
+        if (kind(first) != .assignment or !eql(l.text(first.childByFieldName("operator").?), "=")) return false;
+        const target = first.childByFieldName("target").?;
+        if (kind(target) != .dereference_expression) return false;
+        const pointer = target.childByFieldName("value").?;
+        if (kind(pointer) != .identifier or !eql(l.text(pointer), item)) return false;
+        const value = first.childByFieldName("value").?;
+        if (l.names(value, item) or l.names(value, source)) return false;
+        for (statements.items[1..]) |s| {
+            if (l.names(s, source) or breaks(s)) return false;
+        }
+        return true;
+    }
+
+    fn names(l: *Lowerer, node: ts.Node, name: []const u8) bool {
+        if (kind(node) == .identifier and eql(l.text(node), name)) return true;
+        var i: u32 = 0;
+        while (node.namedChild(i)) |child| : (i += 1) {
+            if (l.names(child, name)) return true;
+        }
+        return false;
     }
 
     fn declaration(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
@@ -946,15 +985,100 @@ const Lowerer = struct {
             const freed = try l.operand(out, args.items[0]) orelse return null;
             return .{ .func = name, .args = try l.arena.dupe(Arg, &.{ .{ .value = allocator }, freed }) };
         }
-        try l.report(
-            node.childByFieldName("function").?,
-            try std.fmt.allocPrint(
-                l.arena,
-                "`{s}` has no method `{s}`",
-                .{ syntax.allocator_type, method },
-            ),
-        );
+        if (eql(method, "alloc") or eql(method, "dupe")) {
+            const allocating = eql(method, "alloc");
+            if (args.items.len != 2 or !l.is_item_type(args.items[0])) {
+                try l.report(arguments, if (allocating)
+                    "`alloc` takes the item type and how many items, such as `alloc(i64, n)`"
+                else
+                    "`dupe` takes the item type and the items to copy, such as `dupe(u8, \"text\")`");
+                return null;
+            }
+            const item = l.text(args.items[0]);
+            const slice = try std.fmt.allocPrint(l.arena, "[]{s}", .{item});
+            const name = (try l.allocator_fn(method, args.items)).?.name;
+            const second: Param = if (allocating)
+                .{ .name = "len", .effects = try l.arena.dupe(Effect, &.{.{ .name = "i64" }}) }
+            else
+                .{ .name = "items", .effects = try l.arena.dupe(
+                    Effect,
+                    &.{.{ .name = "ref", .args = try l.arena.dupe([]const u8, &.{slice}) }},
+                ) };
+            try l.builtin(.{
+                .name = name,
+                .params = try l.arena.dupe(Param, &.{ self, second }),
+                .returns = try l.arena.dupe(
+                    Effect,
+                    &.{.{ .name = "own", .args = try l.arena.dupe([]const u8, &.{slice}) }},
+                ),
+                .effects = try l.arena.dupe(Effect, &.{.{ .name = "fails" }}),
+                .builtin = if (allocating) .{ .alloc = item } else .{ .dupe = item },
+            });
+            const arg = try l.operand(out, args.items[1]) orelse return null;
+            return .{ .func = name, .args = try l.arena.dupe(Arg, &.{ .{ .value = allocator }, arg }) };
+        }
+        if (eql(method, "free")) {
+            const found = if (args.items.len == 1) try l.allocator_fn(method, args.items) else null;
+            const f = found orelse {
+                try l.report(arguments, "`free` takes the owned slice to free, such as `free(xs)`");
+                return null;
+            };
+            const value: Param = .{ .name = "value", .effects = try l.arena.dupe(Effect, &.{
+                .{
+                    .name = "own",
+                    .args = try l.arena.dupe([]const u8, &.{try std.fmt.allocPrint(l.arena, "[]{s}", .{f.item})}),
+                },
+                .{ .name = "frees" },
+            }) };
+            try l.builtin(.{
+                .name = f.name,
+                .params = try l.arena.dupe(Param, &.{ self, value }),
+                .builtin = .{ .free = f.item },
+            });
+            const freed = try l.operand(out, args.items[0]) orelse return null;
+            return .{ .func = f.name, .args = try l.arena.dupe(Arg, &.{ .{ .value = allocator }, freed }) };
+        }
+        try l.report(node.childByFieldName("function").?, try std.fmt.allocPrint(
+            l.arena,
+            "`{s}` has no method `{s}`",
+            .{ syntax.allocator_type, method },
+        ));
         return null;
+    }
+
+    const AllocatorFn = struct { name: []const u8, item: []const u8 = "", typed: bool = false };
+
+    // Until there are generics, the type an allocator works with is part of its method's name:
+    // `alloc.create(Bar)` calls `Allocator.create(Bar)`, and `alloc.free(xs)` calls `Allocator.free(i64)`.
+    // `typed`: the first argument is that type, not a value.
+    fn allocator_fn(l: *Lowerer, method: []const u8, args: []const ts.Node) Allocator.Error!?AllocatorFn {
+        if (args.len == 0) return null;
+        if (eql(method, "create") or eql(method, "alloc") or eql(method, "dupe")) {
+            return .{
+                .name = try std.fmt.allocPrint(l.arena, "{s}.{s}({s})", .{ syntax.allocator_type, method, l.text(args[0]) }),
+                .typed = true,
+            };
+        }
+        const v = l.var_of(args[0]) orelse return null;
+        if (eql(method, "destroy")) return .{ .name = try std.fmt.allocPrint(
+            l.arena,
+            "{s}.destroy({s})",
+            .{ syntax.allocator_type, v.type },
+        ) };
+        if (!eql(method, "free") or !std.mem.startsWith(u8, v.type, "[]")) return null;
+        const item = v.type[2..];
+        return .{ .name = try std.fmt.allocPrint(l.arena, "{s}.free({s})", .{ syntax.allocator_type, item }), .item = item };
+    }
+
+    // Owned items need cleanup, which owned slices don't do yet; the types system says so
+    fn is_item_type(l: *Lowerer, node: ts.Node) bool {
+        if (kind(node) != .identifier) return false;
+        const t = l.text(node);
+        if (eql(t, syntax.allocator_type)) return false;
+        for ([_][]const u8{ "i64", "f64", "u8", "bool" }) |p| {
+            if (eql(t, p)) return true;
+        }
+        return l.types.contains(t);
     }
 
     // With `data: own<*Bytes>`, `buf.data` is a `Bytes`
@@ -1095,23 +1219,30 @@ const Lowerer = struct {
             },
             .call_expression => {
                 var args: std.ArrayList(Expr) = .empty;
+                var nodes: std.ArrayList(ts.Node) = .empty;
                 const arguments = node.childByFieldName("arguments").?;
                 var i: u32 = 0;
                 while (arguments.namedChild(i)) |a| : (i += 1) {
-                    if (kind(a) != .comment) try args.append(l.arena, try l.expr(a));
+                    if (kind(a) == .comment) continue;
+                    try args.append(l.arena, try l.expr(a));
+                    try nodes.append(l.arena, a);
                 }
                 const callee = node.childByFieldName("function").?;
                 var receiver: ?*const Expr = null;
+                var func = try l.callee_name(callee);
                 if (kind(callee) == .field_expression and !l.types.contains(l.text(callee.childByFieldName("value").?))) {
                     const object = try l.arena.create(Expr);
                     object.* = try l.expr(callee.childByFieldName("value").?);
                     receiver = object;
+                    const v = l.var_of(callee.childByFieldName("value").?);
+                    if (v != null and eql(v.?.type, syntax.allocator_type)) {
+                        if (try l.allocator_fn(l.text(callee.childByFieldName("field").?), nodes.items)) |f| {
+                            func = f.name;
+                            if (f.typed) args.items = args.items[1..];
+                        }
+                    }
                 }
-                return .{ .call = .{
-                    .func = try l.callee_name(callee),
-                    .args = args.items,
-                    .receiver = receiver,
-                } };
+                return .{ .call = .{ .func = func, .args = args.items, .receiver = receiver } };
             },
             .try_expression, .catch_expression => return l.expr(node.childByFieldName("value").?),
             .orelse_expression => {
@@ -1295,6 +1426,19 @@ pub fn part_bounds(node: ts.Node) ?ts.Node {
     if (kind(node) != .index_expression) return null;
     const index = node.childByFieldName("index").?;
     return if (kind(index) == .range) index else null;
+}
+
+fn breaks(node: ts.Node) bool {
+    switch (kind(node)) {
+        .break_statement => return true,
+        .while_statement, .for_statement => return false,
+        else => {},
+    }
+    var i: u32 = 0;
+    while (node.namedChild(i)) |child| : (i += 1) {
+        if (breaks(child)) return true;
+    }
+    return false;
 }
 
 fn is_call_form(node: ts.Node) bool {

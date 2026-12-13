@@ -1,0 +1,7 @@
+// error: `Allocator.dupe(u8)` takes `[]u8` as `items`, but it's given `[3]i64`
+fn main(alloc: Allocator) -> !i64 {
+    [3]i64 nums = .{ 1, 2, 3 };
+    own<[]u8> s = try alloc.dupe(u8, &nums);
+    alloc.free(s);
+    return 0;
+}

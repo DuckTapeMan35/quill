@@ -1,0 +1,5 @@
+// error: `s` may still be Live at exit, so it leaks
+fn main(alloc: Allocator) -> !i64 {
+    own<[]u8> s = try alloc.dupe(u8, "hi");
+    return s.len;
+}

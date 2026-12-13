@@ -75,6 +75,7 @@ pub const Stmt = union(enum) {
     ret_computed,
     ret_error: []const u8, // return error.Name;
     ret_caught: Caught, // return e;   passes on the error a `catch` caught
+    fill: []const u8, // for (xs) |&mut x| { x.* = 0; ... }   writes every item of `xs` before anything reads it
 
     pub const Borrow = struct { ref: []const u8, target: []const u8, exclusive: bool = false };
     pub const Caught = struct { func: []const u8, errors: []const []const u8 = &.{}, rest: bool = false };
@@ -189,10 +190,14 @@ pub fn unescape(arena: std.mem.Allocator, quoted: []const u8) std.mem.Allocator.
 // Like Zig's `std.mem.Allocator`; `main` is given one
 pub const allocator_type = "Allocator";
 
-// Until there are generics, `alloc.create(Bar)` and `alloc.destroy(p)` get a signature for each type
+// Until there are generics, `alloc.create(Bar)` and `alloc.destroy(p)` get a signature for each type,
+// and `alloc.alloc(i64, n)`, `alloc.dupe(u8, s)` and `alloc.free(xs)` one for each item type
 pub const Builtin = union(enum) {
-    create: []const u8,
+    create: []const u8, // the type allocated
     destroy: []const u8,
+    alloc: []const u8,
+    dupe: []const u8,
+    free: []const u8,
 };
 
 pub const FnDecl = struct {

@@ -1,0 +1,40 @@
+// exit: 42
+// `alloc.alloc(i64, n)` makes `n` items that start undefined; a loop that writes each one first fills
+// them. `alloc.dupe` copies items, so a string literal becomes a string that can be written.
+fn sum(items: &[]i64) -> i64 {
+    i64 total = 0;
+    for (items) |x| {
+        total += x;
+    }
+    return total;
+}
+
+fn squares(alloc: Allocator, n: i64) -> !own<[]i64> {
+    own<[]i64> xs = try alloc.alloc(i64, n);
+    for (xs, 0..) |&mut x, i| {
+        x.* = i * i;
+    }
+    return xs;
+}
+
+fn shout(s: &mut []u8) -> void {
+    for (s) |&mut c| {
+        if (c.* >= 'a' && c.* <= 'z') {
+            c.* -= 32;
+        }
+    }
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    own<[]i64> xs = try squares(alloc, 4);
+    xs[0] = 10;
+    i64 total = sum(&xs) + xs.len + sum(&xs[2..]);
+    alloc.free(xs);
+    own<[]u8> word = try alloc.dupe(u8, "quill");
+    shout(&mut word);
+    if (word[0] == 'Q' && word[4] == 'L') {
+        total += 1;
+    }
+    alloc.free(word);
+    return total;
+}

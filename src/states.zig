@@ -1,8 +1,8 @@
 const std = @import("std");
 
-// Changed: a value sharing this one was written to, so this one can't be used any more.
 // Null: a value that may be null is, so there's nothing in it to consume.
-pub const State = enum { live, freed, moved, changed, null };
+// Undefined: the items of a new slice, which can't be read until they're written.
+pub const State = enum { live, freed, moved, changed, null, undefined };
 
 pub const StateSet = struct {
     set: std.EnumSet(State),
@@ -32,6 +32,7 @@ pub const StateSet = struct {
                 .moved => "Moved",
                 .changed => "Changed",
                 .null => "Null",
+                .undefined => "Undefined",
             });
         }
         try w.writeAll("}");

@@ -1,0 +1,11 @@
+// error: borrowing it for `sum` needs every item of `xs` to be written, but some may not be yet
+fn sum(items: &[]i64) -> i64 {
+    return items.len;
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    own<[]i64> xs = try alloc.alloc(i64, 3);
+    i64 total = sum(&xs);
+    alloc.free(xs);
+    return total;
+}

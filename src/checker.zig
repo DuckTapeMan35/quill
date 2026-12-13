@@ -59,8 +59,16 @@ const Env = struct {
         try e.states.put(arena, x, s);
     }
 
+    fn drop(e: *Env, x: []const u8) void {
+        _ = e.states.orderedRemove(x);
+    }
+
     fn clone(e: Env, arena: Allocator) Allocator.Error!Env {
-        return .{ .states = try e.states.clone(arena), .shares = e.shares, .rebinding = e.rebinding };
+        return .{
+            .states = try e.states.clone(arena),
+            .shares = e.shares,
+            .rebinding = e.rebinding,
+        };
     }
 
     fn share(e: *Env, arena: Allocator, link: Link) Allocator.Error!void {
@@ -384,6 +392,8 @@ const Checker = struct {
                 if (c.ref_kind(x) == null) try c.require_live(env, x, "reading it");
             },
             .write => |x| try c.check_write(&env, x),
+            // The items are tracked only while they may not be written
+            .fill => |x| env.drop(try c.print("{s}[]", .{x})),
             .share => |sh| try c.check_share(&env, sh, "reading it"),
             // On the path where `maybe` holds a value, whatever it may own is there, and `p` gets it or
             // borrows it
@@ -523,6 +533,8 @@ const Checker = struct {
         if (c.ref_kind(sh.source) != null) return;
         try c.require_live(env.*, sh.source, action);
         for (try c.keys(env.*, sh.source, false)) |k| {
+            // Undefined items are tracked to be written, not owned, so there's nothing to share
+            if (env.get(k).?.set.contains(.undefined)) continue;
             const to = try c.print("{s}{s}", .{ sh.name, k[sh.source.len..] });
             try env.put(c.arena, to, env.get(k).?);
             // `.{ a, b }` gives both to `x[]`, which then holds them together
@@ -609,7 +621,8 @@ const Checker = struct {
                 try c.make_mut_help(r),
             );
         } else if (c.ref_kind(x) == null) {
-            try c.require_live(env.*, x, "writing it");
+            // Writing an item that isn't written yet is how it gets written
+            try c.require_state(env.*, x, "writing it", true);
             try c.change(env, x);
         }
     }
@@ -698,6 +711,11 @@ const Checker = struct {
         }
         if (declares) |x| {
             if (callee) |f| for (try c.leaves(f.returns, x)) |k| try env.put(c.arena, k, .just(.live));
+            if (callee) |f| if (f.builtin) |b| if (b == .alloc) try env.put(
+                c.arena,
+                try c.print("{s}[]", .{x}),
+                .just(.undefined),
+            );
             if (callee) |f| if (from_index(f)) |i| if (i < call.args.len) {
                 for (try c.ref_fields(f.returns, x)) |r| try c.bind(env, r.path, r.kind, call.args[i].name());
             };
@@ -1035,6 +1053,10 @@ const Checker = struct {
 
     fn collect_leaves(c: *Checker, out: *std.ArrayList([]const u8), effects: []const Effect, x: []const u8, inside: []const []const u8) Allocator.Error!void {
         if (has_effect(effects, "ref") or has_effect(effects, "refmut")) return;
+        // An owned slice is one block of memory; its items need no cleanup, which the type system makes sure of
+        if (find_effect(effects, "own")) |e| if (e.args.len == 1 and std.mem.startsWith(u8, e.args[0], "[]")) {
+            return out.append(c.arena, x);
+        };
         if (try c.element_effects(effects)) |items| return c.collect_leaves(
             out,
             items,
@@ -1260,10 +1282,24 @@ const Checker = struct {
     }
 
     fn require_live(c: *Checker, env: Env, x: []const u8, action: []const u8) Allocator.Error!void {
+        try c.require_state(env, x, action, false);
+    }
+
+    fn require_state(c: *Checker, env: Env, x: []const u8, action: []const u8, writing: bool) Allocator.Error!void {
         for (try c.keys(env, x, true)) |k| {
-            const s = env.get(k).?;
-            if (s.is_exactly(.live)) continue;
+            var s = env.get(k).?;
+            if (writing and std.mem.eql(u8, k, x)) s.set.remove(.undefined);
+            if (s.is_exactly(.live) or s.set.count() == 0) continue;
+            // Null only reaches where it's allowed, which the type system makes sure of
             if (live_or_null(s)) continue;
+            if (s.set.contains(.undefined)) {
+                const items = k[0 .. k.len - 2];
+                try c.report(
+                    try c.print("{s} needs every item of `{s}` to be written, but some may not be yet", .{ action, items }),
+                    try c.print("a new slice's items start undefined; write them all first, e.g. `for ({s}) |&mut x| {{ x.* = 0; }}`", .{items}),
+                );
+                continue;
+            }
             try c.report(
                 try c.print("{s} needs `{s}` to be Live, but it may be {f}", .{ action, k, c.on_any_path(k, s) }),
                 if (s.set.contains(.changed)) try c.print("a value sharing `{s}` was written to, and after that only it can be used", .{k}) else null,
@@ -1366,7 +1402,7 @@ const Checker = struct {
 
 fn mentions(s: Stmt, x: []const u8) bool {
     return switch (s) {
-        .read, .write, .reassign, .build, .ret_value, .none => |y| overlaps(x, y),
+        .read, .write, .reassign, .build, .ret_value, .none, .fill => |y| overlaps(x, y),
         .capture, .unwrap => |cp| overlaps(x, cp.source),
         .share => |sh| overlaps(x, sh.name) or overlaps(x, sh.source),
         .borrow => |b| overlaps(x, b.target),
