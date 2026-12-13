@@ -24,10 +24,6 @@
         {
           "type": "SYMBOL",
           "name": "struct_declaration"
-        },
-        {
-          "type": "SYMBOL",
-          "name": "undo_declaration"
         }
       ]
     },
@@ -241,39 +237,6 @@
           "content": {
             "type": "SYMBOL",
             "name": "return_spec"
-          }
-        },
-        {
-          "type": "FIELD",
-          "name": "body",
-          "content": {
-            "type": "SYMBOL",
-            "name": "block"
-          }
-        }
-      ]
-    },
-    "undo_declaration": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "undo"
-        },
-        {
-          "type": "FIELD",
-          "name": "name",
-          "content": {
-            "type": "SYMBOL",
-            "name": "identifier"
-          }
-        },
-        {
-          "type": "FIELD",
-          "name": "parameters",
-          "content": {
-            "type": "SYMBOL",
-            "name": "parameters"
           }
         },
         {

@@ -5,10 +5,10 @@ const File = struct: own {
     fd: i64 = 0,
 };
 
-fn close(f: [~File, frees]) -> [io]: void {
+fn close(f: [~File, frees]) -> [io, undo<unclose>]: void {
     putchar('c');
 }
 
-undo close(f: [~File, frees]) {
+fn unclose(f: [~File, frees]) -> [io]: void {
     putchar('-');
 }

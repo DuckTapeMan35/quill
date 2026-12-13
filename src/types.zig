@@ -12,7 +12,7 @@ const primitives = [_][]const u8{ "i64", "f64", "u8", "bool", "void" };
 
 // Effects the other systems claim. Anything that is neither one of these nor a type is unknown.
 const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from" };
-const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot" };
+const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot", "undo" };
 
 // `name` is "Bar", "*Bar", "i64", or "[4]Bar" and "[]Bar" for arrays and slices; `null` is the type of the
 // `null` literal
@@ -125,11 +125,11 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
             if (!contains(&call_effects, e.name)) {
                 try s.report(
                     try s.print("unknown call effect `{s}`", .{e.name}),
-                    "call effects are `fails`, `io`, `irrevocable` and `snapshot`",
+                    "call effects are `fails`, `io`, `irrevocable`, `snapshot` and `undo`",
                 );
             }
         }
-        if (f.undoes) |name| if (s.find_fn(name)) |undone| try s.check_undo(f, undone);
+        try s.check_undo_effect(f);
         for (f.locals) |local| {
             const declared = try s.value(try s.print("`{s}`", .{local.name}), local.effects);
             const given = try s.type_of(local.value, declared);
@@ -377,6 +377,34 @@ const System = struct {
         };
     }
 
+    // `undo<remove>`: `remove` puts back what a call that succeeded did, if something fails later. Any
+    // function can be one, for as many functions as it fits. An extern can't have one, since nothing
+    // could check that it really undoes the extern.
+    fn check_undo_effect(s: *System, f: *const FnDecl) Allocator.Error!void {
+        var found = false;
+        for (f.effects) |e| {
+            if (!std.mem.eql(u8, e.name, "undo")) continue;
+            if (found) return s.report(try s.print("`{s}` has more than one undo", .{f.name}), null);
+            found = true;
+            if (e.args.len != 1) return s.report("`undo` names the one function that undoes this one", "e.g. `undo<remove>`");
+        }
+        const name = f.undo() orelse return;
+        const u = s.find_fn(name) orelse {
+            return s.report(try s.print("`undo<{s}>` names `{s}`, which isn't declared", .{ name, name }), null);
+        };
+        if (f.body == null and f.builtin == null) {
+            return s.report(try s.print("`{s}` is an extern, and nothing could check that `{s}` really undoes it", .{ f.name, name }), null);
+        }
+        if (u.can_fail()) try s.report(
+            try s.print("`{s}` undoes `{s}`, so it can't fail: it runs while a failure is being put back", .{ name, f.name }),
+            "handle its errors inside it",
+        );
+        if (s.declared_type(u.returns)) |t| if (!t.is("void")) {
+            try s.report(try s.print("`{s}` undoes `{s}`, so there's nothing to return to, but it returns `{f}`", .{ name, f.name, t }), null);
+        };
+        try s.check_undo(u, f);
+    }
+
     // An undo gets what the call was given, then what it returned. It may run long after the call, when
     // what a reference pointed at is gone, so it's given copies of that taken when the call returned,
     // and copies are only sound of plain values. It can't change memory: the log puts that back already.
@@ -385,8 +413,8 @@ const System = struct {
         const expected = f.params.len + @intFromBool(result != null);
         if (u.params.len != expected) {
             return s.report(
-                try s.print("`undo {s}` takes what `{s}` is given{s}: {d} parameters, but it has {d}", .{
-                    f.name, f.name, if (result != null) ", then what it returns" else "", expected, u.params.len,
+                try s.print("`{s}` undoes `{s}`, so it takes what `{s}` is given{s}: {d} parameters, but it has {d}", .{
+                    u.name, f.name, f.name, if (result != null) ", then what it returns" else "", expected, u.params.len,
                 }),
                 null,
             );
@@ -420,7 +448,13 @@ const System = struct {
         const taken = s.declared_type(last.effects) orelse return;
         if (!r.eql(taken)) try s.report(try s.print("`{s}` is `{f}`, but `{s}` returns `{f}`", .{ last.name, taken, f.name, r }), null);
         if (r.wrapper == .ref or r.wrapper == .refmut or s.holds_heap(r, &.{})) {
-            try s.report(try s.print("`{s}` returns `{f}`, and undos of results that hold references or own memory aren't built yet", .{ f.name, r }), null);
+            try s.report(
+                try s.print(
+                    "`{s}` returns `{f}`, and undos of results that hold references or own memory aren't built yet",
+                    .{ f.name, r },
+                ),
+                null,
+            );
         }
         if (has(last.effects, "keeps")) try s.report(
             try s.print("an undo takes what `{s}` returned, so `{s}` can't be `keeps`", .{ f.name, last.name }),

@@ -522,22 +522,24 @@
 
 
 ** Undos
-   - Where the outside world has to be put back, the programmer writes an undo for the function that
-     changes it. An undo is checked like any Quill code.
+   - Where the outside world has to be put back, a function names its undo as a call effect,
+     `undo<remove>`. The undo is an ordinary function, checked like any other, and one undo can serve
+     as many functions as it fits.
 
    @code quill
-   fn mark(c: u8) -> [io]: !u8 {
-       putchar(c);
-       return c;
+   fn create(dir: &Dir, name: &[]u8) -> [io, undo<remove>]: !~File {
+       ...
    }
 
-   undo mark(c: u8, given: u8) {
-       putchar('-');
-       putchar(given);
+   // Gets what `create` was given, and what it returned
+   fn remove(dir: &Dir, name: &[]u8, made: [~File, frees]) -> [io]: void {
+       ...
    }
    @end
 
    - An undo gets what the call was given, then what it returned, if anything. A `&mut` is taken as `&`.
+   - It can't fail and returns `void`, since it runs while a failure is being put back. It can't change
+     memory either: by the time it runs, the log has put memory back.
    - It does `io`, can't fail, and can't change memory: by the time it runs, the log has put memory back.
    - When a call with an undo succeeds inside a transaction, the log keeps what the undo will be
      given. What references point at is copied then, since it may be gone by the time the undo runs;
@@ -548,7 +550,7 @@
      from such calls. Failing after it needs no `$`.
    - A function with an undo must leave nothing behind when it fails itself, so it can't be `$`. An undo
      only puts back calls that succeeded.
-   - Only Quill functions can have one. An extern can't, since nothing could check that it really undoes
+   - Only Quill functions can name one. An extern can't, since nothing could check that it really undoes
      the extern. A function that only changes memory needs none.
    - Not built yet: undos of functions that take owned values, or that return references or heap memory.
 ** Extern functions (designed, not built)

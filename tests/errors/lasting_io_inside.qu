@@ -2,11 +2,11 @@
 // `both` does `io` that no undo puts back, so a failure after it would leave it behind
 extern fn putchar(c: u8) -> [io]: void;
 
-fn say(c: u8) -> [io]: void {
+fn say(c: u8) -> [io, undo<unsay>]: void {
     putchar(c);
 }
 
-undo say(c: u8) {
+fn unsay(c: u8) -> [io]: void {
     putchar('-');
 }
 

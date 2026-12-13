@@ -5,11 +5,11 @@ const File = struct: own {
     fd: i64 = 0,
 };
 
-fn open() -> [io]: ~File {
+fn open() -> [io, undo<unopen>]: ~File {
     putchar('o');
     return .{ .fd = 3 };
 }
 
-undo open(f: [~File, keeps]) {
+fn unopen(f: [~File, keeps]) -> [io]: void {
     putchar('-');
 }

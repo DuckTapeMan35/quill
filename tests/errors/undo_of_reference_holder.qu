@@ -9,10 +9,10 @@ const View = struct {
     bar: &Bar,
 };
 
-fn show(v: &View) -> [io]: void {
+fn show(v: &View) -> [io, undo<unshow>]: void {
     putchar('v');
 }
 
-undo show(v: &View) {
+fn unshow(v: &View) -> [io]: void {
     putchar('-');
 }

@@ -37,7 +37,7 @@ module.exports = grammar({
   rules: {
     source_file: ($) => repeat($._item),
 
-    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration, $.undo_declaration),
+    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration),
 
     comment: (_) => token(seq('//', /.*/)),
 
@@ -70,16 +70,6 @@ module.exports = grammar({
       field('name', $.identifier),
       field('parameters', $.parameters),
       field('return', $.return_spec),
-      field('body', $.block),
-    ),
-
-    // undo create(dir: &Dir, name: &[]u8, made: [~File, frees]) { ... }
-    // What undoes a call to `create` that succeeded, if something fails later: it gets what the call was
-    // given, then what it returned
-    undo_declaration: ($) => seq(
-      'undo',
-      field('name', $.identifier),
-      field('parameters', $.parameters),
       field('body', $.block),
     ),
 

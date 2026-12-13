@@ -1,6 +1,6 @@
-// error: `undo missing` undoes `missing`, which isn't declared
+// error: `undo<missing>` names `missing`, which isn't declared
 extern fn putchar(c: u8) -> [io]: void;
 
-undo missing(c: u8) {
+fn say(c: u8) -> [io, undo<missing>]: void {
     putchar(c);
 }

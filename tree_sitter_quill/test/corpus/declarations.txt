@@ -203,32 +203,3 @@ fn f() -> void {
               (identifier))
             (arguments
               (identifier))))))))
-
-================================================================================
-Undo
-================================================================================
-
-undo mark(c: u8, given: u8) {
-    putchar(given);
-}
-
---------------------------------------------------------------------------------
-
-(source_file
-  (undo_declaration
-    name: (identifier)
-    parameters: (parameters
-      (parameter
-        name: (identifier)
-        effects: (effect
-          name: (identifier)))
-      (parameter
-        name: (identifier)
-        effects: (effect
-          name: (identifier))))
-    body: (block
-      (expression_statement
-        (call_expression
-          function: (identifier)
-          arguments: (arguments
-            (identifier)))))))

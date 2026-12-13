@@ -1,11 +1,11 @@
-// error: `undo mark` takes what `mark` is given, then what it returns: 2 parameters, but it has 1
+// error: `unmark` undoes `mark`, so it takes what `mark` is given, then what it returns: 2 parameters, but it has 1
 extern fn putchar(c: u8) -> [io]: void;
 
-fn mark(c: u8) -> [io]: u8 {
+fn mark(c: u8) -> [io, undo<unmark>]: u8 {
     putchar(c);
     return c;
 }
 
-undo mark(c: u8) {
+fn unmark(c: u8) -> [io]: void {
     putchar('-');
 }

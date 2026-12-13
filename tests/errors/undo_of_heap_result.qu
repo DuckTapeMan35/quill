@@ -5,12 +5,12 @@ const Bar = struct {
     x: i64 = 0,
 };
 
-fn make(alloc: Allocator) -> [io]: !own<*Bar> {
+fn make(alloc: Allocator) -> [io, undo<unmake>]: !own<*Bar> {
     own<*Bar> b = try alloc.create(Bar);
     putchar('m');
     return b;
 }
 
-undo make(alloc: Allocator, b: [own<*Bar>, frees]) {
+fn unmake(alloc: Allocator, b: [own<*Bar>, frees]) -> [io]: void {
     alloc.destroy(b);
 }

@@ -3635,10 +3635,6 @@
         {
           "type": "struct_declaration",
           "named": true
-        },
-        {
-          "type": "undo_declaration",
-          "named": true
         }
       ]
     }
@@ -4187,42 +4183,6 @@
     }
   },
   {
-    "type": "undo_declaration",
-    "named": true,
-    "fields": {
-      "body": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "block",
-            "named": true
-          }
-        ]
-      },
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      },
-      "parameters": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "parameters",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
     "type": "while_statement",
     "named": true,
     "fields": {
@@ -4579,10 +4539,6 @@
   },
   {
     "type": "try",
-    "named": false
-  },
-  {
-    "type": "undo",
     "named": false
   },
   {

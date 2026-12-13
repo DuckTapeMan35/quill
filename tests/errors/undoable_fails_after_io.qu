@@ -1,13 +1,13 @@
 // error: `say` can fail after `putchar` has done `io`, and its undo only puts back calls that succeeded
 extern fn putchar(c: u8) -> [io]: void;
 
-fn say(c: u8) -> [io]: !void {
+fn say(c: u8) -> [io, undo<unsay>]: !void {
     putchar(c);
     if (c == 'x') {
         return error.Bad;
     }
 }
 
-undo say(c: u8) {
+fn unsay(c: u8) -> [io]: void {
     putchar('-');
 }

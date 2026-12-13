@@ -5,11 +5,11 @@ const Counter = struct {
     n: i64 = 0,
 };
 
-fn count(c: &mut Counter) -> [io]: void {
+fn count(c: &mut Counter) -> [io, undo<uncount>]: void {
     c.n += 1;
     putchar('+');
 }
 
-undo count(c: &mut Counter) {
+fn uncount(c: &mut Counter) -> [io]: void {
     putchar('-');
 }

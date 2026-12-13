@@ -11,11 +11,11 @@ const FnDecl = syntax.FnDecl;
 // does `io` itself, and one that may fail after `io` that nothing undoes has happened must be `irrevocable`.
 pub fn check(arena: Allocator, fns: []const FnDecl, f: *const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
     var s: System = .{ .arena = arena, .fns = fns, .self = f, .diagnostics = diagnostics };
-    if (f.undoes) |name| if (s.find_fn(name)) |undone| if (!undone.does_io()) try s.report(
-        try s.print("`{s}` doesn't do `io`, and the memory it changes is put back already, so it needs no undo", .{name}),
+    if (f.undo() != null and !f.does_io()) try s.report(
+        try s.print("`{s}` doesn't do `io`, and the memory it changes is put back already, so it needs no undo", .{f.name}),
         null,
     );
-    if (f.undo != null and f.is_irrevocable()) try s.report(
+    if (f.undo() != null and f.is_irrevocable()) try s.report(
         try s.print("`{s}` has an undo, so it can't be irrevocable: it must leave nothing behind when it fails itself", .{f.name}),
         "an undo only puts back what a call that succeeded did",
     );
@@ -119,7 +119,7 @@ const System = struct {
         const done = path.done orelse return;
         if (s.self.is_irrevocable() or s.reported) return;
         s.reported = true;
-        if (s.self.undo != null) return s.report(
+        if (s.self.undo() != null) return s.report(
             try s.print("`{s}` can fail after `{s}` has done `io`, and its undo only puts back calls that succeeded", .{ s.self.name, done }),
             "do the `io` after the last thing that can fail",
         );
@@ -132,7 +132,7 @@ const System = struct {
     // Whether a call to `f` that succeeded leaves `io` behind that nothing undoes. Its own undo puts all
     // of it back, and so do the undos of what it calls. `depth` bounds the search through recursion.
     fn lasting_io(s: *System, f: *const FnDecl, depth: usize) bool {
-        if (!f.does_io() or f.undo != null) return false;
+        if (!f.does_io() or f.undo() != null) return false;
         const body = f.body orelse return true;
         if (depth == 0) return true;
         return s.lasting_in(body, depth - 1);

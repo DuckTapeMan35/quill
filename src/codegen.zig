@@ -24,11 +24,6 @@ pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower
     while (root.namedChild(i)) |item| : (i += 1) {
         switch (kind(item)) {
             .function_declaration => try g.function(item, null),
-            .undo_declaration => {
-                const name = try lower.undo_name(arena, g.text(item.childByFieldName("name").?));
-                try g.function_named(item, name);
-                try g.undo_runner(g.find_fn(name).?);
-            },
             .struct_declaration => {
                 const owner = g.text(item.childByFieldName("name").?);
                 var j: u32 = 0;
@@ -39,6 +34,12 @@ pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower
             else => {},
         }
     }
+    // One runner for each function used as an undo, however many functions it undoes
+    var runners: std.StringHashMapUnmanaged(void) = .empty;
+    for (program.fns) |f| if (f.undo()) |name| if (!runners.contains(name)) {
+        try runners.put(arena, name, {});
+        try g.undo_runner(g.find_fn(name).?);
+    };
     if (g.find_fn("main")) |main| {
         const takes_allocator = main.params.len == 1 and if (try g.ty_of_effects(main.params[0].effects)) |t| t == .allocator else false;
         if (main.params.len > 0 and !takes_allocator) try g.report(root, "`main` takes an `Allocator` or nothing", .{});
@@ -73,7 +74,6 @@ const runtime_decls =
 
 const Kind = enum {
     function_declaration,
-    undo_declaration,
     struct_declaration,
     field_declaration,
     declaration,
@@ -1508,13 +1508,13 @@ const Gen = struct {
             if (f.snapshots() and !g.in_snapshot()) try g.copy_if_logging(f, values.items);
             if (ret_ty == .void) {
                 try g.emit("call void {s}({s})", .{ try g.symbol(f), args.items });
-                if (f.undo != null) try g.record_undo(f, values.items, null);
+                if (f.undo() != null) try g.record_undo(f, values.items, null);
                 return .{ .text = "", .ty = .void };
             }
             const r = try g.fresh("t");
             try g.emit("{s} = call {s} {s}({s})", .{ r, ret, try g.symbol(f), args.items });
             const v: Value = .{ .text = r, .ty = ret_ty };
-            if (f.undo != null) try g.record_undo(f, values.items, v);
+            if (f.undo() != null) try g.record_undo(f, values.items, v);
             return v;
         }
         return g.fallible_call(f, args.items, values.items, ret_ty, on_error, want);
@@ -1554,7 +1554,7 @@ const Gen = struct {
     // After a call with an undo succeeds, the log keeps what the undo will be given. What a reference
     // points at is copied, since it may be gone by the time the undo runs; static data never goes.
     fn record_undo(g: *Gen, f: *const FnDecl, args: []const Value, result: ?Value) Allocator.Error!void {
-        const u = g.find_fn(f.undo.?).?;
+        const u = g.find_fn(f.undo().?).?;
         const on = try g.fresh("t");
         try g.emit("{s} = call i1 @quill_logging()", .{on});
         const keep = try g.fresh("keep");
@@ -1694,7 +1694,7 @@ const Gen = struct {
             try g.emit("{s} = extractvalue {s} {s}, 0", .{ v, ret, r });
             value = .{ .text = v, .ty = ret_ty };
         }
-        if (f.undo != null) try g.record_undo(f, given, if (ret_ty == .void) null else value);
+        if (f.undo() != null) try g.record_undo(f, given, if (ret_ty == .void) null else value);
         const from_ok = g.block;
         try g.terminate("br label {s}", .{join});
         try g.label(join);

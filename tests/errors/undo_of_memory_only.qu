@@ -1,10 +1,10 @@
 // error: `double` doesn't do `io`, and the memory it changes is put back already, so it needs no undo
 extern fn putchar(c: u8) -> [io]: void;
 
-fn double(n: i64) -> i64 {
+fn double(n: i64) -> [undo<undouble>]: i64 {
     return n * 2;
 }
 
-undo double(n: i64, result: i64) {
+fn undouble(n: i64, result: i64) -> [io]: void {
     putchar('-');
 }

@@ -1,0 +1,6 @@
+// error: `undo` names the one function that undoes this one
+extern fn putchar(c: u8) -> [io]: void;
+
+fn say(c: u8) -> [io, undo]: void {
+    putchar(c);
+}
