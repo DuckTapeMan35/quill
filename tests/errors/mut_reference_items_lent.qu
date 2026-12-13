@@ -1,0 +1,10 @@
+// error: the items of `items` are references, so they're taken as they are
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn bump(items: &mut []&mut Bar) -> void {
+    for (items) |&mut r| {
+        r.x += 1;
+    }
+}

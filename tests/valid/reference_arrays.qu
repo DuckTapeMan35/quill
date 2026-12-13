@@ -1,0 +1,25 @@
+// An array's loans end at its last use, as a single reference's do
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn largest(items: &[]&Bar) -> i64 {
+    i64 best = 0;
+    for (items) |r| {
+        if (r.x > best) {
+            best = r.x;
+        }
+    }
+    return best;
+}
+
+fn main() -> i64 {
+    Bar a = .{ .x = 1 };
+    Bar b = .{ .x = 2 };
+    [2]&Bar pair = .{ &a, &b };
+    i64 n = largest(&pair);
+    a.x = n;
+    [1]&mut Bar one = .{ &mut b };
+    one[0].x += a.x;
+    return b.x;
+}

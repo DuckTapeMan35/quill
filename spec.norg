@@ -289,7 +289,18 @@
     statement writes the item, with a value that doesn't read it, where nothing else in the body
     mentions `xs` and no `break` can stop it early.
   - An owned string is an `own<[]u8>`.
-  - Not built yet: arrays of references, and owned slices of items that need cleanup.
+  - Not built yet: owned slices of items that need cleanup.
+  - Items can be references: `[2]&Bar pair = .{ &a, &b };`, passed as `&[]&Bar`, or as
+    `&mut []&mut Bar` to write through them.
+  - As with any array, every item is the one path `pair[]`. It may point at everything any item was
+    given, and its loans last until its last use. `pair[i] = &c;` adds `c` rather than replacing what
+    was there, since another item may still point at it.
+  - A write through a path needs every reference on the way to be `&mut`, as with Rust's `&&mut T`.
+    Through a `&`, items that are `&mut` can only be read through.
+  - A borrowed array's items can't be pointed elsewhere: its owner wouldn't see where they now point.
+  - `for (pair) |r|` copies each item's reference, loans included. `|&r|` and `|&mut r|` are errors.
+  - Not built yet: struct fields holding arrays of references, passing one by value, returning one,
+    and owned slices of references.
 
 * Errors and rollback
   - A function returns an error like Zig: `return error.TooBig;`. `error` is a keyword, so an error return is

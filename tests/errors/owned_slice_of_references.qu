@@ -1,0 +1,8 @@
+// error: `items` is an owned slice of references, which isn't built yet
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn close(alloc: Allocator, items: [own<[]&Bar>, frees]) -> void {
+    alloc.free(items);
+}

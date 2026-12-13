@@ -1,0 +1,15 @@
+// error: can't write `a` while `pair[]` borrows it
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn main() -> i64 {
+    Bar a = .{ .x = 1 };
+    [1]&Bar pair = .{ &a };
+    i64 t = 0;
+    for (pair) |r| {
+        a.x += 1;
+        t += r.x;
+    }
+    return t;
+}

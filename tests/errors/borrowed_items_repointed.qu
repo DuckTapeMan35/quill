@@ -1,0 +1,9 @@
+// error: the items of `items` are references it borrows, so they can't be pointed somewhere else
+// The caller holds the array, and wouldn't know its item now points at `other`
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn point(items: &mut []&Bar, other: &Bar) -> void {
+    items[0] = other;
+}

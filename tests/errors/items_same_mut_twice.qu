@@ -1,0 +1,11 @@
+// error: can't take `&mut a` while `both[]` borrows it with `&mut`
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn main() -> i64 {
+    Bar a = .{ .x = 1 };
+    [2]&mut Bar both = .{ &mut a, &mut a };
+    both[0].x = 2;
+    return both[1].x;
+}

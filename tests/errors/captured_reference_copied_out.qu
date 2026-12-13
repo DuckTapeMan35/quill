@@ -1,0 +1,17 @@
+// error: can't write `a` while `last` borrows it
+// `r` points where its item does, and so does `last` once it's given `r`
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn main() -> i64 {
+    Bar a = .{ .x = 1 };
+    Bar c = .{ .x = 3 };
+    [1]&Bar pair = .{ &a };
+    &Bar last = &c;
+    for (pair) |r| {
+        last = r;
+    }
+    a.x = 5;
+    return last.x;
+}

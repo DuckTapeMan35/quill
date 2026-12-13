@@ -428,6 +428,14 @@ const Checker = struct {
             .reassign => |x| {
                 // Inside a branch or a loop, the paths that skip this still hold what they did
                 const keeps = c.remaining.items.len > 1;
+                // A borrowed array's references are its owner's, who doesn't see what they're pointed at here
+                if (std.mem.endsWith(u8, x, "[]") and c.kind_at(x) != null and !c.local_refs.contains(x)) {
+                    try c.report(
+                        try c.print("the items of `{s}` are references it borrows, so they can't be pointed somewhere else", .{x[0 .. x.len - 2]}),
+                        "only an array of references declared here can have its items pointed elsewhere",
+                    );
+                    return c.one(env);
+                }
                 if (c.ref_name(x)) |r| if (std.mem.eql(u8, r, x)) {
                     if (is_param(c.self, x)) try c.report(
                         try c.print("`{s}` is a parameter, so it can't be pointed somewhere else", .{x}),
@@ -547,6 +555,14 @@ const Checker = struct {
     fn check_capture(c: *Checker, env: *Env, cp: Stmt.Capture) Allocator.Error!void {
         c.forget_refs(env.*, cp.name);
         const items = try c.print("{s}[]", .{cp.source});
+        // `|r|` copies a reference, which points where the item does
+        if (c.kind_at(items) != null) {
+            if (cp.kind != .value) return c.report(
+                try c.print("the items of `{s}` are references, so they're taken as they are", .{cp.source}),
+                try c.print("write `|{s}|`", .{cp.name}),
+            );
+            return c.bind(env.*, cp.name, c.ref_kind(items).?, items);
+        }
         if (cp.kind == .value) {
             try c.require_live(env.*, items, try c.print("taking an item of `{s}`", .{cp.source}));
             const owned = try c.keys(env.*, items, false);
@@ -577,6 +593,8 @@ const Checker = struct {
     // it elsewhere on only some paths doesn't: on the others it still points there.
     fn forget_refs(c: *Checker, env: Env, x: []const u8) void {
         if (rebinds(env, x)) |r| if (r.keeps) return;
+        // Each item of `.{ &a, &b }` adds to what `x[]` may point at
+        if (std.mem.endsWith(u8, x, "[]")) return;
         var i: usize = 0;
         while (i < c.local_refs.count()) {
             if (is_under(c.local_refs.keys()[i], x)) c.local_refs.swapRemoveAt(i) else i += 1;
@@ -584,7 +602,8 @@ const Checker = struct {
     }
 
     fn bind(c: *Checker, env: Env, name: []const u8, kind: Arg.Kind, target: []const u8) Allocator.Error!void {
-        if (rebinds(env, name)) |r| if (r.keeps) if (c.local_refs.getPtr(name)) |old| {
+        const adds = std.mem.endsWith(u8, name, "[]") or if (rebinds(env, name)) |r| r.keeps else false;
+        if (adds) if (c.local_refs.getPtr(name)) |old| {
             if (!contains(old.targets, target)) old.targets = try std.mem.concat(c.arena, []const u8, &.{ old.targets, &.{target} });
             if (kind == .ref_mut) old.kind = .ref_mut;
             return;
@@ -614,8 +633,12 @@ const Checker = struct {
     fn check_write(c: *Checker, env: *Env, x: []const u8) Allocator.Error!void {
         try c.check_loans(x, true, try c.print("write `{s}`", .{root(x)}));
         if (c.ref_kind(x) == .ref) {
-            const r = c.ref_name(x).?;
+            const r = c.shared_ref(x).?;
             if (c.lasts(r)) return c.report(try c.print("`{s}` points at static data, which never changes", .{r}), null);
+            if (std.mem.endsWith(u8, r, "[]")) return c.report(
+                try c.print("the items of `{s}` are `&` references, so they can't be written through", .{r[0 .. r.len - 2]}),
+                try c.print("make them `&mut`, and every reference on the way to them", .{}),
+            );
             try c.report(
                 try c.print("`{s}` is a `&` reference, so it can't be written through", .{r}),
                 try c.make_mut_help(r),
@@ -1123,6 +1146,7 @@ const Checker = struct {
         return out;
     }
 
+    // `[2]~File` holds `own<File>`s; `&[]Point` lends `Point`s; `[2]&mut Bar` holds `&mut Bar`s
     fn element_effects(c: *Checker, effects: []const Effect) Allocator.Error!?[]const Effect {
         for (effects) |e| {
             const name = if (e.args.len == 1) e.args[0] else e.name;
@@ -1130,6 +1154,10 @@ const Checker = struct {
             const item = name[(std.mem.indexOfScalar(u8, name, ']') orelse continue) + 1 ..];
             const effect: Effect = if (std.mem.startsWith(u8, item, "~"))
                 .{ .name = "own", .args = try c.arena.dupe([]const u8, &.{item[1..]}) }
+            else if (std.mem.startsWith(u8, item, "&mut "))
+                .{ .name = "refmut", .args = try c.arena.dupe([]const u8, &.{item[5..]}) }
+            else if (std.mem.startsWith(u8, item, "&"))
+                .{ .name = "ref", .args = try c.arena.dupe([]const u8, &.{item[1..]}) }
             else
                 .{ .name = item };
             return try c.arena.dupe(Effect, &.{effect});
@@ -1165,13 +1193,44 @@ const Checker = struct {
     }
 
     fn ref_kind(c: *Checker, path: []const u8) ?Arg.Kind {
-        const r = c.ref_name(path) orelse return null;
-        if (c.local_refs.get(r)) |l| return l.kind;
-        for (c.self.params) |p| {
-            if (std.mem.eql(u8, p.name, r)) return param_kind(p);
+        if (c.shared_ref(path) != null) return .ref;
+        for (c.refs_along(path)) |r| {
+            if (c.kind_at(r) != null) return .ref_mut;
         }
-        // Declared `static<&T>`
-        return .ref;
+        return null;
+    }
+
+    // The first `&` reference a path goes through
+    fn shared_ref(c: *Checker, path: []const u8) ?[]const u8 {
+        for (c.refs_along(path)) |r| {
+            if (c.kind_at(r) == .ref) return r;
+        }
+        return null;
+    }
+
+    // `items`, `items[]` and `items[].x` for `items[].x`: where a reference could be on the way
+    fn refs_along(c: *Checker, path: []const u8) []const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        var end = root(path).len;
+        while (true) {
+            out.append(c.arena, path[0..end]) catch return out.items;
+            if (end == path.len) return out.items;
+            end = std.mem.indexOfAnyPos(u8, path, end + 1, ".[") orelse path.len;
+            if (end < path.len and path[end] == '[') end += 2;
+        }
+    }
+
+    fn kind_at(c: *Checker, x: []const u8) ?Arg.Kind {
+        if (c.local_refs.get(x)) |l| return l.kind;
+        for (c.self.params) |p| {
+            if (std.mem.eql(u8, p.name, x)) return if (param_kind(p) == .value) null else param_kind(p);
+        }
+        if (c.is_static(x)) return .ref;
+        if (!std.mem.endsWith(u8, x, "[]")) return null;
+        const effects = (c.effects_of(x) catch return null) orelse return null;
+        if (has_effect(effects, "refmut")) return .ref_mut;
+        if (has_effect(effects, "ref")) return .ref;
+        return null;
     }
 
     // The reference a path goes through: `r` for `r.x`, `c.list` for `c.list.len` when `list` is a reference

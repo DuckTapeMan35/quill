@@ -1,0 +1,14 @@
+// error: can't write `a` while `pair[]` borrows it
+// Repointing an item adds where the array may point; it may still point at `a`
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn main() -> i64 {
+    Bar a = .{ .x = 1 };
+    Bar b = .{ .x = 2 };
+    [1]&Bar pair = .{ &a };
+    pair[0] = &b;
+    a.x = 5;
+    return pair[0].x;
+}

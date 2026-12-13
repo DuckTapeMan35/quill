@@ -1,0 +1,31 @@
+// exit: 9
+// Items that are references are read and written through, and can be pointed elsewhere
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn total(items: &[]&Bar) -> i64 {
+    i64 t = 0;
+    for (items) |r| {
+        t += r.x;
+    }
+    return t + items[0].x;
+}
+
+fn bump(items: &mut []&mut Bar) -> void {
+    for (items) |r| {
+        r.x += 1;
+    }
+    items[1].x += 10;
+}
+
+fn main() -> i64 {
+    Bar a = .{ .x = 1 };
+    Bar b = .{ .x = 2 };
+    Bar c = .{ .x = 3 };
+    [2]&mut Bar both = .{ &mut a, &mut b };
+    bump(&mut both);
+    [2]&Bar pair = .{ &a, &b };
+    pair[1] = &c;
+    return total(&pair) + pair[0].x;
+}

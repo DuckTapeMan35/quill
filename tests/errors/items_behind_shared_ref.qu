@@ -1,0 +1,9 @@
+// error: `items` is a `&` reference, so it can't be written through
+// Like Rust's `&&mut T`: a `&mut` reached through a `&` can only be read through
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn bump(items: &[]&mut Bar) -> void {
+    items[0].x += 1;
+}

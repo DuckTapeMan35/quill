@@ -95,7 +95,10 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
                 try s.report(try s.print("unknown struct effect `{s}`", .{e.name}), "the only struct effect is `own`");
             }
         }
-        for (st.fields) |field| _ = try s.value(try s.print("`{s}`", .{field.name}), field.effects);
+        for (st.fields) |field| {
+            const t = try s.value(try s.print("`{s}`", .{field.name}), field.effects) orelse continue;
+            if (s.holds_refs(t)) try s.report(try s.print("`{s}` holds references, and fields that do aren't built yet", .{field.name}), null);
+        }
     }
     for (fns) |*f| {
         s.where = try s.print("fn {s}", .{f.name});
@@ -107,7 +110,16 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
             try s.note_changes(of);
             if (c.kind == .ref_mut) if (root(of)) |r| try s.changed.put(s.arena, r, {});
         };
-        for (f.params) |p| _ = try s.value(try s.print("`{s}`", .{p.name}), p.effects);
+        for (f.params) |p| {
+            const t = try s.value(try s.print("`{s}`", .{p.name}), p.effects) orelse continue;
+            if (t.wrapper == .none and s.holds_refs(t)) try s.report(
+                try s.print("`{s}` is an array of references passed by value, which isn't built yet", .{p.name}),
+                try s.print("borrow it: `&[]{s}`", .{array_parts(t.name).?.element}),
+            );
+        }
+        if (try s.value("the return value", f.returns)) |t| if (s.holds_refs(t)) {
+            try s.report("the return value holds references, and returning arrays of references isn't built yet", null);
+        };
         _ = try s.value("the return value", f.returns);
         for (f.effects) |e| {
             if (!contains(&call_effects, e.name)) {
@@ -329,8 +341,8 @@ const System = struct {
                 null,
             );
         }
-        if (item.wrapper == .ref or item.wrapper == .refmut) {
-            try s.report(try s.print("{s} holds references, and arrays of references aren't built yet", .{what}), null);
+        if (t.wrapper == .own and (item.wrapper == .ref or item.wrapper == .refmut)) {
+            try s.report(try s.print("{s} is an owned slice of references, which isn't built yet", .{what}), null);
         }
         if (item.wrapper == .none) if (s.find_struct(item.name)) |st| if (st.is_owned()) {
             try s.report(
@@ -338,6 +350,11 @@ const System = struct {
                 try s.print("write `[{s}]~{s}`", .{ parts.length, item.name }),
             );
         };
+    }
+
+    fn holds_refs(s: *System, t: Type) bool {
+        const item = s.items_of(t.name) orelse return false;
+        return item.wrapper == .ref or item.wrapper == .refmut;
     }
 
     // `inside`: the structs already being looked into, so a struct that holds another of itself ends

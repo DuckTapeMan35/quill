@@ -1,0 +1,8 @@
+// error: the return value holds references, and returning arrays of references isn't built yet
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn both(a: &Bar) -> [1]&Bar from<a> {
+    return .{ a };
+}

@@ -271,7 +271,7 @@ const Gen = struct {
     fn named_ty(g: *Gen, name: []const u8) Allocator.Error!?Ty {
         if (std.mem.startsWith(u8, name, "[")) {
             const close = std.mem.indexOfScalar(u8, name, ']') orelse return null;
-            const item = try g.boxed(try g.named_ty(std.mem.trimStart(u8, name[close + 1 ..], "~")) orelse return null);
+            const item = try g.boxed(try g.item_ty(name[close + 1 ..]) orelse return null);
             if (close == 1) return .{ .slice = item };
             const len = std.fmt.parseInt(u64, name[1..close], 10) catch return null;
             return .{ .array = .{ .len = len, .item = item } };
@@ -286,6 +286,13 @@ const Gen = struct {
             if (eql(st.name, name)) return .{ .structure = st.name };
         }
         return null;
+    }
+
+    // "Point", "~File", "&Point" or "&mut Point"
+    fn item_ty(g: *Gen, written: []const u8) Allocator.Error!?Ty {
+        if (std.mem.startsWith(u8, written, "&mut ")) return g.pointer_to(written[5..]);
+        if (std.mem.startsWith(u8, written, "&")) return g.pointer_to(written[1..]);
+        return g.named_ty(std.mem.trimStart(u8, written, "~"));
     }
 
     fn find_struct(g: *Gen, name: []const u8) StructDecl {

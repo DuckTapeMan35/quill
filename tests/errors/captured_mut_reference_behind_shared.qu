@@ -1,0 +1,11 @@
+// error: `r` is a `&` reference, so it can't be written through
+// Taken through a `&`, an item that's a `&mut` can only be read through
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn bump(items: &[]&mut Bar) -> void {
+    for (items) |r| {
+        r.x += 1;
+    }
+}

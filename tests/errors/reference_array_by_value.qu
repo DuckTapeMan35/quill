@@ -1,0 +1,8 @@
+// error: `items` is an array of references passed by value, which isn't built yet
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn first(items: [2]&Bar) -> i64 {
+    return items[0].x;
+}
