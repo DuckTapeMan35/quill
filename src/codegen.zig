@@ -24,6 +24,11 @@ pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower
     while (root.namedChild(i)) |item| : (i += 1) {
         switch (kind(item)) {
             .function_declaration => try g.function(item, null),
+            .undo_declaration => {
+                const name = try lower.undo_name(arena, g.text(item.childByFieldName("name").?));
+                try g.function_named(item, name);
+                try g.undo_runner(g.find_fn(name).?);
+            },
             .struct_declaration => {
                 const owner = g.text(item.childByFieldName("name").?);
                 var j: u32 = 0;
@@ -46,6 +51,8 @@ pub fn generate(arena: Allocator, src: []const u8, root: ts.Node, program: lower
 const runtime_decls =
     \\declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
     \\declare i1 @quill_logging()
+    \\declare ptr @quill_undo_record(ptr, i64)
+    \\declare ptr @quill_keep(ptr, i64)
     \\declare i64 @quill_begin()
     \\declare void @quill_save(ptr, i64)
     \\declare void @quill_end()
@@ -64,6 +71,7 @@ const runtime_decls =
 
 const Kind = enum {
     function_declaration,
+    undo_declaration,
     struct_declaration,
     field_declaration,
     declaration,
@@ -459,7 +467,10 @@ const Gen = struct {
 
     fn function(g: *Gen, node: ts.Node, owner: ?[]const u8) Allocator.Error!void {
         const name = g.text(node.childByFieldName("name").?);
-        const qualified = if (owner) |o| try g.print("{s}.{s}", .{ o, name }) else name;
+        try g.function_named(node, if (owner) |o| try g.print("{s}.{s}", .{ o, name }) else name);
+    }
+
+    fn function_named(g: *Gen, node: ts.Node, qualified: []const u8) Allocator.Error!void {
         const f = g.find_fn(qualified).?;
         g.begin_function(f);
         const ret = try g.return_llvm(f);
@@ -1447,13 +1458,100 @@ const Gen = struct {
             if (f.snapshots() and !g.in_snapshot()) try g.copy_if_logging(f, values.items);
             if (ret_ty == .void) {
                 try g.emit("call void {s}({s})", .{ try g.symbol(f), args.items });
+                if (f.undo != null) try g.record_undo(f, values.items, null);
                 return .{ .text = "", .ty = .void };
             }
             const r = try g.fresh("t");
             try g.emit("{s} = call {s} {s}({s})", .{ r, ret, try g.symbol(f), args.items });
-            return .{ .text = r, .ty = ret_ty };
+            const v: Value = .{ .text = r, .ty = ret_ty };
+            if (f.undo != null) try g.record_undo(f, values.items, v);
+            return v;
         }
         return g.fallible_call(f, args.items, values.items, ret_ty, on_error, want);
+    }
+
+    // What an undo is given, laid out one after another
+    fn record_ty(g: *Gen, u: *const FnDecl) Allocator.Error![]const u8 {
+        var fields: std.ArrayList(u8) = .empty;
+        for (u.params, 0..) |p, i| {
+            if (i > 0) try fields.appendSlice(g.arena, ", ");
+            try fields.appendSlice(g.arena, try g.llvm(try g.param_ty(p) orelse .int));
+        }
+        return g.print("{{ {s} }}", .{fields.items});
+    }
+
+    // Calls the undo with what's in a record
+    fn undo_runner(g: *Gen, u: *const FnDecl) Allocator.Error!void {
+        g.begin_function(null);
+        const record = try g.record_ty(u);
+        var args: std.ArrayList(u8) = .empty;
+        for (u.params, 0..) |p, i| {
+            const t = try g.llvm(try g.param_ty(p) orelse .int);
+            const at = try g.fresh("t");
+            try g.emit("{s} = getelementptr inbounds {s}, ptr %record, i32 0, i32 {d}", .{ at, record, i });
+            const v = try g.fresh("t");
+            try g.emit("{s} = load {s}, ptr {s}", .{ v, t, at });
+            if (i > 0) try args.appendSlice(g.arena, ", ");
+            try args.appendSlice(g.arena, try g.print("{s} {s}", .{ t, v }));
+        }
+        try g.emit("call void {s}({s})", .{ try g.symbol(u), args.items });
+        try g.terminate("ret void", .{});
+        try g.out.appendSlice(g.arena, try g.print("define void @\"run.{s}\"(ptr %record) {{\nentry:\n{s}{s}}}\n\n", .{
+            u.name, g.allocas.items, g.body.items,
+        }));
+    }
+
+    // After a call with an undo succeeds, the log keeps what the undo will be given. What a reference
+    // points at is copied, since it may be gone by the time the undo runs; static data never goes.
+    fn record_undo(g: *Gen, f: *const FnDecl, args: []const Value, result: ?Value) Allocator.Error!void {
+        const u = g.find_fn(f.undo.?).?;
+        const on = try g.fresh("t");
+        try g.emit("{s} = call i1 @quill_logging()", .{on});
+        const keep = try g.fresh("keep");
+        const done = try g.fresh("kept");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ on, keep, done });
+        try g.label(keep);
+        const record_type = try g.record_ty(u);
+        const end = try g.fresh("t");
+        try g.emit("{s} = getelementptr {s}, ptr null, i32 1", .{ end, record_type });
+        const size = try g.fresh("t");
+        try g.emit("{s} = ptrtoint ptr {s} to i64", .{ size, end });
+        const record = try g.fresh("t");
+        try g.emit("{s} = call ptr @quill_undo_record(ptr @\"run.{s}\", i64 {s})", .{ record, u.name, size });
+        var given: std.ArrayList(Value) = .empty;
+        for (f.params, args) |p, v| try given.append(g.arena, if (is_static(p)) v else try g.kept(v));
+        if (result) |r| try given.append(g.arena, r);
+        for (given.items, 0..) |v, i| {
+            const at = try g.fresh("t");
+            try g.emit("{s} = getelementptr inbounds {s}, ptr {s}, i32 0, i32 {d}", .{ at, record_type, record, i });
+            try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(v.ty), v.text, at });
+        }
+        try g.label(done);
+    }
+
+    fn kept(g: *Gen, v: Value) Allocator.Error!Value {
+        switch (v.ty) {
+            .ref => |t| {
+                const copy = try g.fresh("t");
+                try g.emit("{s} = call ptr @quill_keep(ptr {s}, i64 {s})", .{ copy, v.text, try g.size_of(t.*) });
+                return .{ .text = copy, .ty = v.ty };
+            },
+            .slice => |item| {
+                const s: Place = .{ .ptr = try g.slot("slice", v.ty), .ty = v.ty, .shared = false };
+                try g.emit("store {{ ptr, i64 }} {s}, ptr {s}", .{ v.text, s.ptr });
+                const len = try g.slice_part(s, 1);
+                const bytes = try g.fresh("t");
+                try g.emit("{s} = mul i64 {s}, {s}", .{ bytes, len, try g.size_of(item.*) });
+                const copy = try g.fresh("t");
+                try g.emit("{s} = call ptr @quill_keep(ptr {s}, i64 {s})", .{ copy, try g.slice_part(s, 0), bytes });
+                const with_ptr = try g.fresh("t");
+                try g.emit("{s} = insertvalue {{ ptr, i64 }} poison, ptr {s}, 0", .{ with_ptr, copy });
+                const r = try g.fresh("t");
+                try g.emit("{s} = insertvalue {{ ptr, i64 }} {s}, i64 {s}, 1", .{ r, with_ptr, len });
+                return .{ .text = r, .ty = v.ty };
+            },
+            else => return v,
+        }
     }
 
     // Outside any transaction nothing can be undone. Inside a `snapshot` function the copy made for it
@@ -1546,6 +1644,7 @@ const Gen = struct {
             try g.emit("{s} = extractvalue {s} {s}, 0", .{ v, ret, r });
             value = .{ .text = v, .ty = ret_ty };
         }
+        if (f.undo != null) try g.record_undo(f, given, if (ret_ty == .void) null else value);
         const from_ok = g.block;
         try g.terminate("br label {s}", .{join});
         try g.label(join);
@@ -1617,6 +1716,13 @@ fn writable_through(effects: []const Effect) bool {
             e.args[0],
             "[]",
         ))) return true;
+    }
+    return false;
+}
+
+fn is_static(p: syntax.Param) bool {
+    for (p.effects) |e| {
+        if (eql(e.name, "static")) return true;
     }
     return false;
 }

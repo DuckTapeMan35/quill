@@ -43,6 +43,7 @@ pub fn lower(arena: Allocator, src: []const u8, root: ts.Node) Allocator.Error!P
         switch (kind(item)) {
             .extern_function => try fns.append(arena, try l.signature(item)),
             .function_declaration => try fns.append(arena, try l.function(item, null)),
+            .undo_declaration => try fns.append(arena, try l.undo(item)),
             .struct_declaration => {
                 const owner = l.text(item.childByFieldName("name").?);
                 var fields: std.ArrayList(syntax.StructField) = .empty;
@@ -67,6 +68,10 @@ pub fn lower(arena: Allocator, src: []const u8, root: ts.Node) Allocator.Error!P
             else => {},
         }
     }
+    i = 0;
+    while (root.namedChild(i)) |item| : (i += 1) {
+        if (kind(item) == .undo_declaration) try l.link_undo(fns.items, item);
+    }
     try structs.append(arena, .{ .name = syntax.allocator_type, .fields = &.{} });
     try fns.appendSlice(arena, l.builtins.values());
     return .{ .structs = structs.items, .fns = fns.items, .diagnostics = l.diagnostics.items };
@@ -76,6 +81,7 @@ pub fn lower(arena: Allocator, src: []const u8, root: ts.Node) Allocator.Error!P
 const Kind = enum {
     extern_function,
     function_declaration,
+    undo_declaration,
     struct_declaration,
     field_declaration,
     declaration,
@@ -233,6 +239,40 @@ const Lowerer = struct {
     fn function(l: *Lowerer, node: ts.Node, owner: ?[]const u8) Allocator.Error!FnDecl {
         var f = try l.signature(node);
         if (owner) |o| f.name = try l.qualified(o, f.name);
+        try l.lower_body(&f, node);
+        return f;
+    }
+
+    // An undo can't fail, and does `io`: putting the outside world back is all it's for
+    fn undo(l: *Lowerer, node: ts.Node) Allocator.Error!FnDecl {
+        const undoes = l.text(node.childByFieldName("name").?);
+        var f: FnDecl = .{
+            .name = try undo_name(l.arena, undoes),
+            .params = try l.params(node.childByFieldName("parameters").?),
+            .effects = try l.arena.dupe(Effect, &.{.{ .name = "io" }}),
+            .undoes = undoes,
+        };
+        try l.lower_body(&f, node);
+        return f;
+    }
+
+    fn link_undo(l: *Lowerer, fns: []FnDecl, node: ts.Node) Allocator.Error!void {
+        const name = node.childByFieldName("name").?;
+        const undoes = l.text(name);
+        for (fns) |*f| {
+            if (!eql(f.name, undoes)) continue;
+            if (f.body == null) return l.report(
+                name,
+                try std.fmt.allocPrint(l.arena, "`{s}` is an extern, and nothing could check that an undo really undoes it", .{undoes}),
+            );
+            if (f.undo != null) return l.report(name, try std.fmt.allocPrint(l.arena, "`{s}` already has an undo", .{undoes}));
+            f.undo = try undo_name(l.arena, undoes);
+            return;
+        }
+        try l.report(name, try std.fmt.allocPrint(l.arena, "`undo {s}` undoes `{s}`, which isn't declared", .{ undoes, undoes }));
+    }
+
+    fn lower_body(l: *Lowerer, f: *FnDecl, node: ts.Node) Allocator.Error!void {
         l.vars.clearRetainingCapacity();
         l.locals = .empty;
         l.uses = .empty;
@@ -248,7 +288,6 @@ const Lowerer = struct {
         f.locals = l.locals.items;
         f.uses = l.uses.items;
         f.captures = l.captures.items;
-        return f;
     }
 
     fn declare(l: *Lowerer, name: []const u8, effects: []const Effect) Allocator.Error!void {
@@ -1426,6 +1465,10 @@ pub fn part_bounds(node: ts.Node) ?ts.Node {
     if (kind(node) != .index_expression) return null;
     const index = node.childByFieldName("index").?;
     return if (kind(index) == .range) index else null;
+}
+
+pub fn undo_name(arena: Allocator, undoes: []const u8) Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(arena, "undo {s}", .{undoes});
 }
 
 fn breaks(node: ts.Node) bool {

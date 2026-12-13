@@ -7,8 +7,18 @@ const Call = syntax.Call;
 const Stmt = syntax.Stmt;
 const FnDecl = syntax.FnDecl;
 
+// Changes to the outside world are only rolled back by an undo. A function that calls an `io` function
+// does `io` itself, and one that may fail after `io` that nothing undoes has happened must be `irrevocable`.
 pub fn check(arena: Allocator, fns: []const FnDecl, f: *const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
     var s: System = .{ .arena = arena, .fns = fns, .self = f, .diagnostics = diagnostics };
+    if (f.undoes) |name| if (s.find_fn(name)) |undone| if (!undone.does_io()) try s.report(
+        try s.print("`{s}` doesn't do `io`, and the memory it changes is put back already, so it needs no undo", .{name}),
+        null,
+    );
+    if (f.undo != null and f.is_irrevocable()) try s.report(
+        try s.print("`{s}` has an undo, so it can't be irrevocable: it must leave nothing behind when it fails itself", .{f.name}),
+        "an undo only puts back what a call that succeeded did",
+    );
     if (s.first_io(f.body.?)) |callee| if (!f.does_io()) {
         try s.report(
             try s.print("`{s}` calls `{s}`, which does `io`, so `{s}` does `io` too", .{ f.name, callee, f.name }),
@@ -83,7 +93,7 @@ const System = struct {
 
     fn call(s: *System, c: Call, path: Path) Allocator.Error!Path {
         const callee = s.find_fn(c.func) orelse return path;
-        const after: Path = .{ .done = path.done orelse if (callee.does_io()) callee.name else null };
+        const after: Path = .{ .done = path.done orelse if (s.lasting_io(callee, s.fns.len)) callee.name else null };
         // An irrevocable callee may have done its `io` before failing
         const failed: Path = .{ .done = path.done orelse if (callee.is_irrevocable()) callee.name else null };
         switch (c.on_error) {
@@ -109,10 +119,49 @@ const System = struct {
         const done = path.done orelse return;
         if (s.self.is_irrevocable() or s.reported) return;
         s.reported = true;
+        if (s.self.undo != null) return s.report(
+            try s.print("`{s}` can fail after `{s}` has done `io`, and its undo only puts back calls that succeeded", .{ s.self.name, done }),
+            "do the `io` after the last thing that can fail",
+        );
         try s.report(
             try s.print("`{s}` can fail after `{s}` has done `io`, which can't be rolled back", .{ s.self.name, done }),
             "do the `io` after the last thing that can fail, or mark the function irrevocable with `$`, e.g. `-> $void`",
         );
+    }
+
+    // Whether a call to `f` that succeeded leaves `io` behind that nothing undoes. Its own undo puts all
+    // of it back, and so do the undos of what it calls. `depth` bounds the search through recursion.
+    fn lasting_io(s: *System, f: *const FnDecl, depth: usize) bool {
+        if (!f.does_io() or f.undo != null) return false;
+        const body = f.body orelse return true;
+        if (depth == 0) return true;
+        return s.lasting_in(body, depth - 1);
+    }
+
+    fn lasting_in(s: *System, stmts: []const Stmt, depth: usize) bool {
+        for (stmts) |st| {
+            const lasting = switch (st) {
+                .call => |c| s.lasting_call(c, depth),
+                .let_call => |let| s.lasting_call(let.call, depth),
+                .if_else => |b| s.lasting_in(b.then_body, depth) or s.lasting_in(b.else_body, depth),
+                .loop => |l| s.lasting_in(l.body, depth),
+                else => false,
+            };
+            if (lasting) return true;
+        }
+        return false;
+    }
+
+    fn lasting_call(s: *System, c: Call, depth: usize) bool {
+        if (s.find_fn(c.func)) |callee| if (s.lasting_io(callee, depth)) return true;
+        return switch (c.on_error) {
+            .cannot_fail, .propagate => false,
+            .handle => |handler| s.lasting_in(handler, depth),
+            .replace => |replacement| if (replacement) |r| s.lasting_call(r.*, depth) else false,
+            .cases => |cases| for (cases) |case| {
+                if (s.lasting_in(case.body, depth)) break true;
+            } else false,
+        };
     }
 
     fn first_io(s: *System, stmts: []const Stmt) ?[]const u8 {

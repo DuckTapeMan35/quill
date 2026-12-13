@@ -1,0 +1,11 @@
+// error: `undo mark` takes what `mark` is given, then what it returns: 2 parameters, but it has 1
+extern fn putchar(c: u8) -> [io]: void;
+
+fn mark(c: u8) -> [io]: u8 {
+    putchar(c);
+    return c;
+}
+
+undo mark(c: u8) {
+    putchar('-');
+}

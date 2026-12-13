@@ -1,0 +1,18 @@
+// error: `show` has an undo, which is given a copy of `v`, so `v` must be a plain value or a reference to one
+extern fn putchar(c: u8) -> [io]: void;
+
+const Bar = struct {
+    x: i64 = 0,
+};
+
+const View = struct {
+    bar: &Bar,
+};
+
+fn show(v: &View) -> [io]: void {
+    putchar('v');
+}
+
+undo show(v: &View) {
+    putchar('-');
+}

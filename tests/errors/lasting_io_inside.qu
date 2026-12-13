@@ -1,0 +1,21 @@
+// error: `fails` can fail after `both` has done `io`, which can't be rolled back
+// `both` does `io` that no undo puts back, so a failure after it would leave it behind
+extern fn putchar(c: u8) -> [io]: void;
+
+fn say(c: u8) -> [io]: void {
+    putchar(c);
+}
+
+undo say(c: u8) {
+    putchar('-');
+}
+
+fn both() -> [io]: void {
+    say('a');
+    putchar('b');
+}
+
+fn fails() -> [io]: !void {
+    both();
+    return error.Late;
+}

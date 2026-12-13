@@ -1,0 +1,6 @@
+// error: `undo missing` undoes `missing`, which isn't declared
+extern fn putchar(c: u8) -> [io]: void;
+
+undo missing(c: u8) {
+    putchar(c);
+}

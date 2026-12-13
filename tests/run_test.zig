@@ -38,6 +38,15 @@ const Expected = union(enum) {
     }
 };
 
+// The second line may be `// stdout: text`, with `\n` for a newline: what the program must print
+fn stdout_of(alloc: std.mem.Allocator, src: []const u8) !?[]const u8 {
+    var lines = std.mem.splitScalar(u8, src, '\n');
+    _ = lines.next();
+    const line = std.mem.trimEnd(u8, lines.next() orelse return null, "\r");
+    if (!std.mem.startsWith(u8, line, "// stdout: ")) return null;
+    return try std.mem.replaceOwned(u8, alloc, line["// stdout: ".len..], "\\n", "\n");
+}
+
 test "each run program exits as its first line says" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -60,6 +69,7 @@ test "each run program exits as its first line says" {
             failures += 1;
             continue;
         };
+        const printed = try stdout_of(alloc, src);
         // Inlining can hide a write to a returned call's frame, so each program also runs unoptimized
         for ([_]bool{ true, false }) |debug| {
             const mode = if (debug) "debug" else "release";
@@ -95,6 +105,10 @@ test "each run program exits as its first line says" {
                 std.debug.print("FAIL run/{s} ({s}): ended with {any}, expected {f}\n{s}", .{ name, mode, result.term, expected, result.stderr });
                 failures += 1;
             }
+            if (printed) |want| if (!std.mem.eql(u8, want, result.stdout)) {
+                std.debug.print("FAIL run/{s} ({s}): printed \"{s}\", expected \"{s}\"\n", .{ name, mode, result.stdout, want });
+                failures += 1;
+            };
         }
     }
     try std.testing.expect(count > 0);

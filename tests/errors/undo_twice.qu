@@ -1,0 +1,14 @@
+// error: `say` already has an undo
+extern fn putchar(c: u8) -> [io]: void;
+
+fn say(c: u8) -> [io]: void {
+    putchar(c);
+}
+
+undo say(c: u8) {
+    putchar('-');
+}
+
+undo say(c: u8) {
+    putchar('-');
+}

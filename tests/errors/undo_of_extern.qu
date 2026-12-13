@@ -1,0 +1,6 @@
+// error: `putchar` is an extern, and nothing could check that an undo really undoes it
+extern fn putchar(c: u8) -> [io]: void;
+
+undo putchar(c: u8) {
+    putchar(c);
+}

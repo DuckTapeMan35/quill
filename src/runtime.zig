@@ -31,6 +31,21 @@ const Entry = union(enum) {
     },
     created: Block, // undone by freeing it
     destroyed: Block, // freed once nothing can undo it
+    undo: Undo, // a call that succeeded, whose undo runs if a call around it fails
+};
+
+const Copy = []align(16) u8;
+
+const Undo = struct {
+    run: *const fn ([*]u8) callconv(.c) void,
+    record: Copy, // what the call was given and returned, laid out for `run`
+    kept: std.ArrayList(Copy) = .empty, // what references given to the call pointed at
+
+    fn discard(u: *Undo) void {
+        for (u.kept.items) |copy| gpa.free(copy);
+        u.kept.deinit(gpa);
+        gpa.free(u.record);
+    }
 };
 
 const gpa = std.heap.smp_allocator;
@@ -135,6 +150,7 @@ const Cancel = struct {
             .created => i == c.made,
             .destroyed => |b| @intFromPtr(b.memory) == c.start,
             .write => |w| @intFromPtr(w.addr) >= c.start and @intFromPtr(w.addr) < c.end,
+            .undo => false,
         };
     }
 };
@@ -152,8 +168,9 @@ fn release(block: Block) void {
 fn close_call() void {
     const mark = marks.pop().?;
     if (marks.items.len > 0) return hand_over(mark, marks.items[marks.items.len - 1]);
-    for (entries.items) |e| switch (e) {
+    for (entries.items) |*e| switch (e.*) {
         .destroyed => |block| release(block),
+        .undo => |*u| u.discard(),
         else => {},
     };
     entries.clearRetainingCapacity();
@@ -235,9 +252,14 @@ export fn quill_end() void {
     close_call();
 }
 
+// Undos only read their copies, so they can wait until memory is back. They run latest first, outside
+// the call being undone, so a call they make is a transaction of its own.
 export fn quill_undo(mark: usize) void {
+    var undos: std.ArrayList(Undo) = .empty;
+    defer undos.deinit(gpa);
     while (entries.items.len > mark) {
         switch (entries.pop().?) {
+            .undo => |u| undos.append(gpa, u) catch out_of_memory(),
             .write => |w| {
                 if (w.size > 0) {
                     if (checks) check_live(w.addr, @frameAddress());
@@ -252,6 +274,26 @@ export fn quill_undo(mark: usize) void {
         }
     }
     close_call();
+    for (undos.items) |*u| {
+        u.run(u.record.ptr);
+        u.discard();
+    }
+}
+
+// After a call with an undo succeeds: room for what the undo will be given
+export fn quill_undo_record(run: *const fn ([*]u8) callconv(.c) void, size: usize) [*]u8 {
+    const record = gpa.alignedAlloc(u8, .@"16", @max(size, 1)) catch out_of_memory();
+    log(.{ .undo = .{ .run = run, .record = record } });
+    return record.ptr;
+}
+
+// What a reference given to that call points at, as it is now, for its undo
+export fn quill_keep(from: [*]const u8, size: usize) [*]u8 {
+    const copy = gpa.alignedAlloc(u8, .@"16", @max(size, 1)) catch out_of_memory();
+    @memcpy(copy[0..size], from[0..size]);
+    const u = &entries.items[entries.items.len - 1].undo;
+    u.kept.append(gpa, copy) catch out_of_memory();
+    return copy.ptr;
 }
 
 // A returning function's locals are gone, so nothing may write them back
@@ -442,5 +484,38 @@ test "a save that moves down is still found where it went" {
     save(&b);
     try testing.expectEqual(2, entries.items.len);
     quill_undo(outer);
+    try expect_closed();
+}
+
+var undone: [8]u8 = undefined;
+var undone_count: usize = 0;
+
+fn note_undone(record: [*]u8) callconv(.c) void {
+    undone[undone_count] = record[0];
+    undone_count += 1;
+}
+
+test "undos run when a call around them fails, latest first, with the copies kept for them" {
+    undone_count = 0;
+    var given: u8 = 'a';
+    const outer = quill_begin();
+    for ([_]u8{ 'a', 'b' }) |c| {
+        given = c;
+        const record = quill_undo_record(note_undone, 8);
+        const copy = quill_keep(@ptrCast(&given), 1);
+        record[0] = copy[0];
+    }
+    given = 'z';
+    quill_undo(outer);
+    try testing.expectEqualSlices(u8, "ba", undone[0..undone_count]);
+    try expect_closed();
+}
+
+test "undos of calls that end up final never run" {
+    undone_count = 0;
+    _ = quill_begin();
+    _ = quill_undo_record(note_undone, 8);
+    quill_end();
+    try testing.expectEqual(0, undone_count);
     try expect_closed();
 }

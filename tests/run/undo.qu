@@ -1,0 +1,55 @@
+// exit: 0
+// stdout: ahib-b-hi-a\nahib\n
+// When `both` fails, the undos of the calls in it that succeeded run, latest first. `undo shout` is
+// given a copy of `hi` taken when `shout` returned, since `greet` has returned and changed it by then.
+extern fn putchar(c: u8) -> [io]: void;
+
+fn mark(c: u8) -> [io]: !u8 {
+    putchar(c);
+    return c;
+}
+
+undo mark(c: u8, given: u8) {
+    putchar('-');
+    putchar(given);
+}
+
+fn shout(word: &[]u8) -> [io]: void {
+    for (word) |c| {
+        putchar(c);
+    }
+}
+
+undo shout(word: &[]u8) {
+    putchar('-');
+    for (word) |c| {
+        putchar(c);
+    }
+}
+
+// All its `io` is undone by `undo shout`, so failing after calling it needs no `$`
+fn greet() -> [io]: void {
+    [2]u8 hi = .{ 'h', 'i' };
+    shout(&hi);
+    hi[0] = 'x';
+}
+
+fn both(fail: bool) -> [io]: !void {
+    u8 x = try mark('a');
+    greet();
+    u8 y = try mark('b');
+    if (fail) {
+        return error.Nope;
+    }
+}
+
+fn main() -> [io]: i64 {
+    both(true) catch |e| {
+        putchar('\n');
+    };
+    both(false) catch |e| {
+        return 1;
+    };
+    putchar('\n');
+    return 0;
+}

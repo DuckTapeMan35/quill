@@ -1,0 +1,16 @@
+// error: `make` returns `own<*Bar>`, and undos of results that hold references or own memory aren't built yet
+extern fn putchar(c: u8) -> [io]: void;
+
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn make(alloc: Allocator) -> [io]: !own<*Bar> {
+    own<*Bar> b = try alloc.create(Bar);
+    putchar('m');
+    return b;
+}
+
+undo make(alloc: Allocator, b: [own<*Bar>, frees]) {
+    alloc.destroy(b);
+}

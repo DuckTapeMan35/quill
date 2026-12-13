@@ -129,6 +129,7 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
                 );
             }
         }
+        if (f.undoes) |name| if (s.find_fn(name)) |undone| try s.check_undo(f, undone);
         for (f.locals) |local| {
             const declared = try s.value(try s.print("`{s}`", .{local.name}), local.effects);
             const given = try s.type_of(local.value, declared);
@@ -350,6 +351,93 @@ const System = struct {
                 try s.print("write `[{s}]~{s}`", .{ parts.length, item.name }),
             );
         };
+    }
+
+    // An undo gets what the call was given, then what it returned. It may run long after the call, when
+    // what a reference pointed at is gone, so it's given copies of that taken when the call returned,
+    // and copies are only sound of plain values. It can't change memory: the log puts that back already.
+    fn check_undo(s: *System, u: *const FnDecl, f: *const FnDecl) Allocator.Error!void {
+        const result = if (s.declared_type(f.returns)) |t| if (t.is("void")) null else t else null;
+        const expected = f.params.len + @intFromBool(result != null);
+        if (u.params.len != expected) {
+            return s.report(
+                try s.print("`undo {s}` takes what `{s}` is given{s}: {d} parameters, but it has {d}", .{
+                    f.name, f.name, if (result != null) ", then what it returns" else "", expected, u.params.len,
+                }),
+                null,
+            );
+        }
+        for (f.params, u.params[0..f.params.len]) |fp, up| {
+            const given = s.declared_type(fp.effects) orelse continue;
+            const taken = s.declared_type(up.effects) orelse continue;
+            var want = given;
+            if (want.wrapper == .refmut) want.wrapper = .ref;
+            if (taken.wrapper == .refmut) {
+                try s.report(
+                    try s.print("an undo can't change memory, which is put back already, so `{s}` is taken as `{f}`", .{ up.name, want }),
+                    null,
+                );
+            } else if (!want.eql(taken)) {
+                try s.report(
+                    try s.print("`{s}` is `{f}`, but `{s}` is given `{s}` as `{f}`", .{ up.name, taken, f.name, fp.name, want }),
+                    null,
+                );
+            }
+            if (!s.copyable(given)) try s.report(
+                try s.print(
+                    "`{s}` has an undo, which is given a copy of `{s}`, so `{s}` must be a plain value or a reference to one",
+                    .{ f.name, fp.name, fp.name },
+                ),
+                "owned values, and values that hold references or own memory, can't be copied for an undo yet",
+            );
+        }
+        const r = result orelse return;
+        const last = u.params[u.params.len - 1];
+        const taken = s.declared_type(last.effects) orelse return;
+        if (!r.eql(taken)) try s.report(try s.print("`{s}` is `{f}`, but `{s}` returns `{f}`", .{ last.name, taken, f.name, r }), null);
+        if (r.wrapper == .ref or r.wrapper == .refmut or s.holds_heap(r, &.{})) {
+            try s.report(try s.print("`{s}` returns `{f}`, and undos of results that hold references or own memory aren't built yet", .{ f.name, r }), null);
+        }
+        if (has(last.effects, "keeps")) try s.report(
+            try s.print("an undo takes what `{s}` returned, so `{s}` can't be `keeps`", .{ f.name, last.name }),
+            "free it, or give it away",
+        );
+    }
+
+    fn copyable(s: *System, t: Type) bool {
+        if (t.nullable or t.wrapper == .own) return false;
+        if (t.wrapper == .none) return s.is_plain(t.name, &.{});
+        return s.is_plain(t.base(), &.{});
+    }
+
+    // Copying it copies all of it: no references, nothing owned
+    fn is_plain(s: *System, name: []const u8, inside: []const []const u8) bool {
+        if (contains(&primitives, name) or std.mem.eql(u8, name, syntax.allocator_type)) return true;
+        if (array_parts(name)) |parts| {
+            const item = s.element_type(parts.element) orelse return false;
+            return item.wrapper == .none and s.is_plain(item.name, inside);
+        }
+        const st = s.find_struct(name) orelse return false;
+        if (st.is_owned()) return false;
+        if (contains(inside, st.name)) return true;
+        const deeper = std.mem.concat(s.arena, []const u8, &.{ inside, &.{st.name} }) catch return false;
+        for (st.fields) |field| {
+            const t = s.declared_type(field.effects) orelse return false;
+            if (t.wrapper != .none or t.nullable or !s.is_plain(t.name, deeper)) return false;
+        }
+        return true;
+    }
+
+    fn holds_heap(s: *System, t: Type, inside: []const []const u8) bool {
+        if (t.wrapper == .own and (std.mem.startsWith(u8, t.name, "*") or std.mem.startsWith(u8, t.name, "[]"))) return true;
+        if (s.items_of(t.name)) |item| return s.holds_heap(item, inside);
+        const st = s.find_struct(t.base()) orelse return false;
+        if (contains(inside, st.name)) return false;
+        const deeper = std.mem.concat(s.arena, []const u8, &.{ inside, &.{st.name} }) catch return true;
+        for (st.fields) |field| {
+            if (s.holds_heap(s.declared_type(field.effects) orelse continue, deeper)) return true;
+        }
+        return false;
     }
 
     fn holds_refs(s: *System, t: Type) bool {

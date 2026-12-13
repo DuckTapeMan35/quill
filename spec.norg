@@ -448,7 +448,7 @@
   There are three ways a function's changes get undone:
   ~ Derived: the compiler works out how to undo each operation, and on failure undoes them in reverse.
   ~ Snapshot: the caller's state before the call is restored instead.
-  ~ A rollback function written by the programmer, where the compiler can't derive one.
+  ~ An undo written by the programmer, where the compiler can't derive one.
 
   @code quill
   fn rename(b: &mut Bar, name: own<Name>) -> !void {
@@ -513,13 +513,37 @@
    }
    @end
 
-** Rollback functions (designed, not built)
-   - Where the compiler can't derive how to undo a function, the programmer can write a rollback
-     function for it. It is checked like any other Quill code.
-   - Only Quill functions can have one. An extern can't, since nothing could check that it really undoes
-     the extern.
-   - The syntax is not settled; it will likely look like trait syntax.
 
+** Undos
+   - Where the outside world has to be put back, the programmer writes an undo for the function that
+     changes it. An undo is checked like any Quill code.
+
+   @code quill
+   fn mark(c: u8) -> [io]: !u8 {
+       putchar(c);
+       return c;
+   }
+
+   undo mark(c: u8, given: u8) {
+       putchar('-');
+       putchar(given);
+   }
+   @end
+
+   - An undo gets what the call was given, then what it returned, if anything. A `&mut` is taken as `&`.
+   - It does `io`, can't fail, and can't change memory: by the time it runs, the log has put memory back.
+   - When a call with an undo succeeds inside a transaction, the log keeps what the undo will be
+     given. What references point at is copied then, since it may be gone by the time the undo runs;
+     static data isn't. So those parameters must be plain values, or references to them.
+   - If a call around it fails, its undo runs once memory is back, latest first. A call that ends up
+     final drops it.
+   - `io` counts as undone when every bit of it is: a function with an undo, or one whose `io` all comes
+     from such calls. Failing after it needs no `$`.
+   - A function with an undo must leave nothing behind when it fails itself, so it can't be `$`. An undo
+     only puts back calls that succeeded.
+   - Only Quill functions can have one. An extern can't, since nothing could check that it really undoes
+     the extern. A function that only changes memory needs none.
+   - Not built yet: undos of functions that take owned values, or that return references or heap memory.
 ** Extern functions (designed, not built)
    - Quill can't check what an extern does, so it never trusts one to be atomic. An extern that fails may
      leave changes behind, and one that succeeds can't be undone if something fails later.

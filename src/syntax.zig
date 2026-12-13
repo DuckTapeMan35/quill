@@ -210,6 +210,8 @@ pub const FnDecl = struct {
     uses: []const Use = &.{},
     captures: []const Captured = &.{}, // every capture: `i` of a range, an item, or what `if (maybe) |p|` holds
     builtin: ?Builtin = null,
+    undo: ?[]const u8 = null, // the undo that puts the outside world back after a call that succeeded
+    undoes: ?[]const u8 = null, // for an undo, the function it undoes
 
     // `of`: null for a range
     pub const Captured = struct { name: []const u8, kind: Arg.Kind = .value, of: ?Expr = null, unwraps: bool = false };

@@ -1,0 +1,18 @@
+// error: `check` can fail, but its error is not handled
+// An undo runs while memory is being put back, so it may not fail: it must handle its errors
+extern fn putchar(c: u8) -> [io]: void;
+
+fn check(c: u8) -> !void {
+    if (c == 'x') {
+        return error.Bad;
+    }
+}
+
+fn say(c: u8) -> [io]: void {
+    putchar(c);
+}
+
+undo say(c: u8) {
+    check(c);
+    putchar('-');
+}
