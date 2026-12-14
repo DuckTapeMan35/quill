@@ -254,3 +254,83 @@ extern fn strchr(s: [*c]const u8, c: c_int) -> [*c]u8;
       (effect
         (effect
           (identifier))))))
+
+================================================================================
+Effect definitions and their values
+================================================================================
+
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+    switch (n) {
+        0, -1 => {},
+        else => x * n,
+    }
+}
+
+fn by_100(y: [i64, mul<100>, flag<-2, true>]) -> i64 {
+    return y * 100;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect
+          (identifier)
+          (effect_arguments
+            (effect
+              (identifier)))))
+      (parameter
+        (identifier)
+        (effect
+          (identifier))))
+    (return_spec
+      (effect
+        (identifier)
+        (effect_arguments
+          (effect
+            (identifier))))
+      (effect
+        (identifier)))
+    (block
+      (switch_statement
+        (switch_expression
+          (identifier)
+          (switch_arm
+            (integer)
+            (negative
+              (integer))
+            (block))
+          (switch_arm
+            (binary_expression
+              (identifier)
+              (identifier)))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect_list
+          (effect
+            (identifier))
+          (effect
+            (identifier)
+            (effect_arguments
+              (integer)))
+          (effect
+            (identifier)
+            (effect_arguments
+              (negative
+                (integer))
+              (boolean))))))
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (return_statement
+        (binary_expression
+          (identifier)
+          (integer))))))

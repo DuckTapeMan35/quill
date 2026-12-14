@@ -1,0 +1,115 @@
+// Effects a program defines. A definition shows what doing the effect to its symbol means, and runs at
+// compile time with the effect's values; a value with the effect must have that done to it on every
+// path that succeeds.
+const std = @import("std");
+
+fn to_stdout(msg: symbol<&[]u8>) -> [effect<log>, io]: void {
+    std.io.print(msg);
+}
+
+// A second way to `log`: either one counts
+fn to_stderr(msg: symbol<&[]u8>) -> [effect<log>, io]: void {
+    std.io.print("error: ");
+    eprint(msg);
+}
+
+extern fn eprint(text: &[]u8) -> [io]: void;
+
+fn is_logged(msg: [&[]u8, log]) -> [io]: void {
+    std.io.print(msg);
+}
+
+fn logged_either_way(msg: [&[]u8, log], failing: bool) -> [io]: void {
+    if (failing) {
+        eprint(msg);
+        return;
+    }
+    std.io.print(msg);
+}
+
+// Passed on to a parameter with the same effect, which promises to do it
+fn passes_it_on(msg: [&[]u8, log]) -> [io]: void {
+    is_logged(msg);
+}
+
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+    x * n;
+}
+
+fn multiply_by_100(y: [i64, mul<100>]) -> i64 {
+    return y * 100;
+}
+
+// Both sides are worked out before they're compared, and `y *= 100` works out `y * 100`
+fn folded(y: [i64, mul<100>]) -> i64 {
+    return y * (50 + 50);
+}
+
+fn in_place(y: [i64, mul<100>]) -> i64 {
+    y *= 100;
+    return y;
+}
+
+// The definition's branches and locals are worked out at compile time
+fn scaled(x: symbol<i64>, n: i64, twice: bool) -> effect<scale>: void {
+    switch (n) {
+        0 => {},
+        -1 => -x,
+        else => {
+            i64 m = n * 2;
+            if (twice) {
+                x * m;
+            } else {
+                x * n;
+            }
+        },
+    }
+}
+
+fn by_100(y: [i64, scale<50, true>]) -> i64 {
+    return y * 100;
+}
+
+fn by_50(y: [i64, scale<50, false>]) -> i64 {
+    return y * 50;
+}
+
+fn untouched(y: [i64, scale<0, true>]) -> i64 {
+    return y;
+}
+
+fn negated(y: [i64, scale<-1, false>]) -> i64 {
+    return -y;
+}
+
+// A loop's passes may not run, but what's done before it counts
+fn before_loop(y: [i64, mul<2>], times: i64) -> i64 {
+    i64 total = y * 2;
+    i64 i = 0;
+    while (i < times) {
+        total += 1;
+        i += 1;
+    }
+    return total;
+}
+
+// A local's effect starts with its value
+fn with_local() -> i64 {
+    [i64, mul<3>] n = 7;
+    return n * 3;
+}
+
+// `fn name(...) -> [effect]` defines an effect named after the function
+fn shout(msg: symbol<&[]u8>) -> [effect, io]: void {
+    std.io.print(msg);
+    std.io.print("!");
+}
+
+fn shouted(msg: [&[]u8, shout]) -> [io]: void {
+    std.io.print(msg);
+}
+
+fn main() -> [io]: i64 {
+    is_logged("hi\n");
+    return multiply_by_100(1) + by_100(1) + untouched(1);
+}

@@ -1,0 +1,3 @@
+fn whispered(msg: symbol<&[]u8>) -> effect<hush>: void {
+    msg.len;
+}

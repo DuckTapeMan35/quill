@@ -1,0 +1,18 @@
+// error: `saved` says `y` is `mul<2>`, but it can return without doing it
+// A `catch` handler is a path of its own
+extern fn save(n: i64) -> [io]: !void;
+
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+    x * n;
+}
+
+fn saved(y: [i64, mul<2>]) -> [io]: i64 {
+    save(1) catch {
+        return 0;
+    };
+    return y * 2;
+}
+
+fn main() -> i64 {
+    return 0;
+}

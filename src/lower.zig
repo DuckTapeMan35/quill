@@ -130,7 +130,9 @@ const Kind = enum {
     catch_expression,
     orelse_expression,
     switch_expression,
+    switch_statement,
     switch_arm,
+    negative,
     arm_return,
     range,
     effect,
@@ -166,6 +168,7 @@ const Lowerer = struct {
     fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
     in_scope: std.array_hash_map.String(void) = .empty,
     catching: std.ArrayList(Catching) = .empty,
+    defining: bool = false, // lowering an effect definition, which only runs at compile time
 
     fn text(l: *Lowerer, node: ts.Node) []const u8 {
         return l.modules.text(node);
@@ -208,7 +211,7 @@ const Lowerer = struct {
         return switch (found) {
             .function => |name| .{ .name = name },
             .problem => |p| .{ .problem = p },
-            .structure, .module => .{ .problem = try std.fmt.allocPrint(l.arena, "`{s}` isn't a function", .{l.text(node)}) },
+            .structure, .module, .effect => .{ .problem = try std.fmt.allocPrint(l.arena, "`{s}` isn't a function", .{l.text(node)}) },
         };
     }
 
@@ -290,6 +293,7 @@ const Lowerer = struct {
             if (p.childByFieldName("name")) |name| try l.introduce(name);
         }
         for (f.params) |p| try l.declare(p.name, p.effects);
+        l.defining = f.defines() != null;
         f.body = try l.block(node.childByFieldName("body").?);
         f.locals = l.locals.items;
         f.uses = l.uses.items;
@@ -358,7 +362,9 @@ const Lowerer = struct {
             .declaration => return l.declaration(out, node),
             .expression_statement => {
                 const e = node.namedChild(0).?;
+                if (kind(e) == .switch_expression) return l.choose(out, e);
                 try l.uses.append(l.arena, .{ .statement = try l.expr(e) });
+                try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(e) } });
                 if (!is_call_form(e)) return l.reads(out, e);
                 if (try l.call_form(out, e, null)) |c| try out.append(l.arena, .{ .call = c });
             },
@@ -372,6 +378,10 @@ const Lowerer = struct {
                 const x = try l.path_of(target) orelse return l.report(target, "only names and their fields can be assigned to for now");
                 try l.index_reads(out, target);
                 const whole = kind(target) == .identifier or kind(target) == .self;
+                try out.append(l.arena, .{ .evaluate = .{
+                    .value = try l.assigned(node),
+                    .into = if (whole) x else null,
+                } });
                 // `n += 1` reads `n` and computes the new value from it
                 if (!eql(l.text(node.childByFieldName("operator").?), "=")) {
                     try out.append(l.arena, .{ .read = x });
@@ -384,11 +394,14 @@ const Lowerer = struct {
             },
             .if_statement => {
                 if (node.childByFieldName("capture")) |capture| return l.if_unwrap(out, node, capture);
-                try l.uses.append(l.arena, .{ .condition = try l.expr(node.childByFieldName("condition").?) });
+                const condition = try l.expr(node.childByFieldName("condition").?);
+                try l.uses.append(l.arena, .{ .condition = condition });
+                try out.append(l.arena, .{ .evaluate = .{ .value = condition } });
                 try l.reads(out, node.childByFieldName("condition").?);
                 var else_body: std.ArrayList(Stmt) = .empty;
                 if (node.childByFieldName("alternative")) |alternative| try l.statement(&else_body, alternative);
                 try out.append(l.arena, .{ .if_else = .{
+                    .condition = condition,
                     .then_body = try l.block(node.childByFieldName("consequence").?),
                     .else_body = else_body.items,
                 } });
@@ -397,6 +410,7 @@ const Lowerer = struct {
                 try l.uses.append(l.arena, .{ .condition = try l.expr(node.childByFieldName("condition").?) });
                 var condition: std.ArrayList(Stmt) = .empty;
                 try l.reads(&condition, node.childByFieldName("condition").?);
+                try condition.append(l.arena, .{ .evaluate = .{ .value = try l.expr(node.childByFieldName("condition").?) } });
                 l.loop_depth += 1;
                 defer l.loop_depth -= 1;
                 try out.append(l.arena, .{ .loop = .{
@@ -415,13 +429,50 @@ const Lowerer = struct {
             },
             .return_statement => return l.return_statement(out, node),
             .block => try out.appendSlice(l.arena, try l.block(node)),
+            .switch_statement => return l.choose(out, node.namedChild(0).?),
             else => {},
         }
+    }
+
+    // `x = v` works out `v`, and `x *= v` works out `x * v`
+    fn assigned(l: *Lowerer, node: ts.Node) Allocator.Error!Expr {
+        const value = try l.expr(node.childByFieldName("value").?);
+        const operator = l.text(node.childByFieldName("operator").?);
+        if (eql(operator, "=")) return value;
+        const binary = try l.arena.create(Expr.Binary);
+        binary.* = .{ .op = operator[0..1], .left = try l.expr(node.childByFieldName("target").?), .right = value };
+        return .{ .binary = binary };
+    }
+
+    // `switch (n) { 0 => ..., 1, 2 => ..., else => ... }` on a value. Only effect definitions have it
+    // for now, since their branches are taken at compile time.
+    fn choose(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        if (!l.defining) return l.report(node, "a `switch` on values is only built in effect definitions for now");
+        const value = try l.expr(node.childByFieldName("value").?);
+        try l.uses.append(l.arena, .{ .statement = value });
+        var arms: std.ArrayList(Stmt.Arm) = .empty;
+        var i: u32 = 0;
+        while (node.namedChild(i)) |arm| : (i += 1) {
+            if (kind(arm) != .switch_arm) continue;
+            var patterns: std.ArrayList(Expr) = .empty;
+            var j: u32 = 0;
+            while (arm.namedChild(j)) |pattern| : (j += 1) {
+                if (!eql(arm.fieldNameForNamedChild(j) orelse "", "pattern")) continue;
+                if (kind(pattern) == .error_value) return l.report(pattern, "an error is only matched by a `switch` in a `catch`");
+                try patterns.append(l.arena, try l.expr(pattern));
+            }
+            try arms.append(l.arena, .{
+                .patterns = patterns.items,
+                .body = try l.arm_body(arm.childByFieldName("body").?, null),
+            });
+        }
+        try out.append(l.arena, .{ .choose = .{ .value = value, .arms = arms.items } });
     }
 
     fn if_unwrap(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, capture: ts.Node) Allocator.Error!void {
         const condition = node.childByFieldName("condition").?;
         try l.uses.append(l.arena, .{ .unwrap = try l.expr(condition) });
+        try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(condition) } });
         const source = try l.unwrapped(out, condition) orelse return;
         const name = l.text(capture.childByFieldName("name").?);
         const role = kind_of_capture(capture);
@@ -515,6 +566,10 @@ const Lowerer = struct {
             .end = if (iterable.childByFieldName("end")) |end| try l.expr(end) else null,
         } } else .{ .items = try l.expr(iterable) });
         try l.uses.append(l.arena, .{ .walk = walked.items });
+        for (iterables.items) |iterable| if (kind(iterable) != .range) try out.append(
+            l.arena,
+            .{ .evaluate = .{ .value = try l.expr(iterable) } },
+        );
         var start: std.ArrayList(Stmt) = .empty;
         var takes: std.ArrayList([]const u8) = .empty;
         const outer = l.in_scope.count();
@@ -601,6 +656,7 @@ const Lowerer = struct {
         const value = node.childByFieldName("value").?;
         try l.locals.append(l.arena, .{ .name = name, .effects = effects, .value = try l.expr(value) });
         try l.declare(name, effects);
+        try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(value), .into = name, .declares = true } });
         if (kind(value) == .borrow_expression) {
             const target = value.childByFieldName("value").?;
             if (kind(target) != .identifier and part_bounds(target) == null) return l.report(target, "only names can be borrowed for now");
@@ -715,7 +771,10 @@ const Lowerer = struct {
 
     fn return_statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         const value = node.namedChild(0) orelse return out.append(l.arena, .ret);
-        if (kind(value) != .error_value) try l.uses.append(l.arena, .{ .ret = try l.expr(value) });
+        if (kind(value) != .error_value) {
+            try l.uses.append(l.arena, .{ .ret = try l.expr(value) });
+            try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(value) } });
+        }
         switch (kind(value)) {
             .error_value => return out.append(l.arena, .{ .ret_error = l.text(value.childByFieldName("name").?) }),
             .identifier, .self => {
@@ -875,6 +934,7 @@ const Lowerer = struct {
             .arm_return => try l.return_statement(&out, body),
             else => {
                 try l.uses.append(l.arena, .{ .statement = try l.expr(body) });
+                try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(body), .into = target } });
                 if (target) |x| {
                     if (!try l.given(&out, x, body, null)) try l.reads(&out, body);
                 } else if (is_call_form(body)) {
@@ -1247,22 +1307,24 @@ const Lowerer = struct {
             },
             .string => {
                 _ = try l.bytes_of(node);
-                return .{ .literal = .string };
+                return .{ .literal = .{ .string = l.text(node) } };
             },
             .char => {
                 if (try l.bytes_of(node)) |bytes| if (bytes.len != 1) {
-                    try l.report(
-                        node,
-                        try std.fmt.allocPrint(
-                            l.arena,
-                            "`{s}` is {d} bytes, but a character literal is one",
-                            .{ l.text(node), bytes.len },
-                        ),
-                    );
+                    try l.report(node, try std.fmt.allocPrint(
+                        l.arena,
+                        "`{s}` is {d} bytes, but a character literal is one",
+                        .{ l.text(node), bytes.len },
+                    ));
                 };
-                return .{ .literal = .char };
+                return .{ .literal = .{ .char = l.text(node) } };
             },
-            .boolean => return .{ .literal = .boolean },
+            .boolean => return .{ .literal = .{ .boolean = eql(l.text(node), "true") } },
+            .negative => {
+                const negated = try l.arena.create(Expr.Unary);
+                negated.* = .{ .op = "-", .value = .{ .literal = .{ .integer = l.text(node.namedChild(0).?) } } };
+                return .{ .unary = negated };
+            },
             .null => return .{ .literal = .null },
             .parenthesized_expression => return l.expr(node.namedChild(0).?),
             .field_expression => {
@@ -1314,7 +1376,12 @@ const Lowerer = struct {
                 }
                 return .{ .call = .{ .func = func, .args = args.items, .receiver = receiver } };
             },
-            .try_expression, .catch_expression => return l.expr(node.childByFieldName("value").?),
+            .try_expression => return l.expr(node.childByFieldName("value").?),
+            .catch_expression => {
+                var e = try l.expr(node.childByFieldName("value").?);
+                if (e == .call) e.call.handled = true;
+                return e;
+            },
             .orelse_expression => {
                 const either = try l.arena.create(Expr.Fallback);
                 either.* = .{
@@ -1478,16 +1545,25 @@ const Lowerer = struct {
         if (node.namedChild(1)) |arguments| {
             var i: u32 = 0;
             while (arguments.namedChild(i)) |arg| : (i += 1) {
-                // `from<list>` names parameters, and `undo<remove>` a function
+                // `from<list>` names parameters, `undo<remove>` a function, `effect<log>` the effect a
+                // definition defines, and `mul<100>` gives a value
                 const written = l.text(arg);
-                try args.append(l.arena, if (eql(name, "from"))
+                try args.append(l.arena, if (eql(name, "from") or kind(arg) != .effect)
                     written
                 else if (eql(name, "undo"))
                     try l.undo_named(arg)
+                else if (eql(name, "effect"))
+                    try l.modules.of(arg).qualify(l.arena, written)
                 else
                     try l.typed(arg, written));
             }
         }
+        // `log` and `telemetry.log`, named as they are across the program
+        if (try l.modules.resolve(l.arena, l.modules.of(node), name)) |found| switch (found) {
+            .effect, .function => |effect_name| return .{ .name = effect_name, .args = args.items },
+            .problem => |p| try l.report(node, p),
+            else => {},
+        };
         return .{ .name = try l.typed(node, name), .args = args.items };
     }
 

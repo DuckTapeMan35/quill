@@ -32,7 +32,45 @@ fn expect_body(src: []const u8, expected: []const Stmt) !void {
     const program = try lower_src(arena.allocator(), src);
     for (program.diagnostics) |d| std.debug.print("{f}\n", .{d});
     try std.testing.expectEqual(0, program.diagnostics.len);
-    try std.testing.expectEqualDeep(expected, program.fns[0].body.?);
+    try std.testing.expectEqualDeep(expected, try for_the_checker(arena.allocator(), program.fns[0].body.?));
+}
+
+// What the expressions are is for the effects system, which has tests of its own
+fn for_the_checker(arena: std.mem.Allocator, stmts: []const Stmt) std.mem.Allocator.Error![]const Stmt {
+    var out: std.ArrayList(Stmt) = .empty;
+    for (stmts) |stmt| switch (stmt) {
+        .evaluate => {},
+        .if_else => |b| try out.append(arena, .{ .if_else = .{
+            .then_body = try for_the_checker(arena, b.then_body),
+            .else_body = try for_the_checker(arena, b.else_body),
+        } }),
+        .loop => |l| try out.append(arena, .{ .loop = .{
+            .condition = try for_the_checker(arena, l.condition),
+            .body = try for_the_checker(arena, l.body),
+            .takes = l.takes,
+        } }),
+        .call => |c| try out.append(arena, .{ .call = try handled_for_the_checker(arena, c) }),
+        .let_call => |l| try out.append(arena, .{ .let_call = .{ .name = l.name, .call = try handled_for_the_checker(arena, l.call) } }),
+        else => try out.append(arena, stmt),
+    };
+    return out.items;
+}
+
+fn handled_for_the_checker(arena: std.mem.Allocator, c: syntax.Call) std.mem.Allocator.Error!syntax.Call {
+    var out = c;
+    switch (c.on_error) {
+        .handle => |body| out.on_error = .{ .handle = try for_the_checker(arena, body) },
+        .cases => |cases| {
+            const arms = try arena.alloc(syntax.OnError.Case, cases.len);
+            for (cases, arms) |case, *arm| {
+                arm.* = case;
+                arm.body = try for_the_checker(arena, case.body);
+            }
+            out.on_error = .{ .cases = arms };
+        },
+        else => {},
+    }
+    return out;
 }
 
 fn expect_lowering_error(src: []const u8, expected: []const u8) !void {
@@ -41,6 +79,57 @@ fn expect_lowering_error(src: []const u8, expected: []const u8) !void {
     const program = try lower_src(arena.allocator(), src);
     try std.testing.expectEqual(1, program.diagnostics.len);
     try std.testing.expectFmt(expected, "{f}", .{program.diagnostics[0]});
+}
+
+test "every expression is evaluated where the body works it out" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(),
+        \\fn f(y: i64) -> i64 {
+        \\    i64 z = y * 2;
+        \\    z += 1;
+        \\    if (z > 3) {
+        \\        return z;
+        \\    }
+        \\    return 0;
+        \\}
+    );
+    try std.testing.expectEqual(0, program.diagnostics.len);
+    const body = program.fns[0].body.?;
+    try std.testing.expectEqualStrings("z", body[0].evaluate.into.?);
+    try std.testing.expect(body[0].evaluate.declares);
+    try std.testing.expectEqualStrings("*", body[0].evaluate.value.binary.op);
+    // `z += 1` works out `z + 1` into `z`
+    const bumped = for (body) |stmt| {
+        if (stmt == .evaluate and !stmt.evaluate.declares and stmt.evaluate.into != null) break stmt.evaluate;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("+", bumped.value.binary.op);
+    try std.testing.expectEqualStrings("z", bumped.value.binary.left.name);
+    const branch = for (body) |stmt| {
+        if (stmt == .if_else) break stmt.if_else;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(">", branch.condition.?.binary.op);
+}
+
+test "a switch on values is lowered only in an effect definition" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(),
+        \\fn scaled(x: symbol<i64>, n: i64) -> effect<scale>: void {
+        \\    switch (n) {
+        \\        0 => {},
+        \\        1, -2 => x * n,
+        \\        else => {},
+        \\    }
+        \\}
+    );
+    try std.testing.expectEqual(0, program.diagnostics.len);
+    try std.testing.expectEqualStrings("scale", program.fns[0].defines().?);
+    const choose = program.fns[0].body.?[0].choose;
+    try std.testing.expectEqual(3, choose.arms.len);
+    try std.testing.expectEqual(2, choose.arms[1].patterns.len);
+    try std.testing.expectEqualStrings("-", choose.arms[1].patterns[1].unary.op);
+    try std.testing.expectEqual(0, choose.arms[2].patterns.len);
 }
 
 test "an owned parameter" {

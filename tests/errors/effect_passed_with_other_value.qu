@@ -1,0 +1,17 @@
+// error: `passes` says `y` is `mul<100>`, but it can return without doing it
+// Passing a value on only counts where the parameter has the same effect with the same values
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+    x * n;
+}
+
+fn by_two(y: [i64, mul<2>]) -> i64 {
+    return y * 2;
+}
+
+fn passes(y: [i64, mul<100>]) -> i64 {
+    return by_two(y);
+}
+
+fn main() -> i64 {
+    return 0;
+}

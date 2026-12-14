@@ -858,8 +858,25 @@
               "type": "SEQ",
               "members": [
                 {
-                  "type": "SYMBOL",
-                  "name": "effect"
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "SYMBOL",
+                      "name": "effect"
+                    },
+                    {
+                      "type": "SYMBOL",
+                      "name": "integer"
+                    },
+                    {
+                      "type": "SYMBOL",
+                      "name": "negative"
+                    },
+                    {
+                      "type": "SYMBOL",
+                      "name": "boolean"
+                    }
+                  ]
                 },
                 {
                   "type": "REPEAT",
@@ -871,8 +888,25 @@
                         "value": ","
                       },
                       {
-                        "type": "SYMBOL",
-                        "name": "effect"
+                        "type": "CHOICE",
+                        "members": [
+                          {
+                            "type": "SYMBOL",
+                            "name": "effect"
+                          },
+                          {
+                            "type": "SYMBOL",
+                            "name": "integer"
+                          },
+                          {
+                            "type": "SYMBOL",
+                            "name": "negative"
+                          },
+                          {
+                            "type": "SYMBOL",
+                            "name": "boolean"
+                          }
+                        ]
                       }
                     ]
                   }
@@ -899,6 +933,19 @@
         {
           "type": "STRING",
           "value": ">"
+        }
+      ]
+    },
+    "negative": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "-"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "integer"
         }
       ]
     },
@@ -992,9 +1039,21 @@
         },
         {
           "type": "SYMBOL",
+          "name": "switch_statement"
+        },
+        {
+          "type": "SYMBOL",
           "name": "for_statement"
         }
       ]
+    },
+    "switch_statement": {
+      "type": "PREC",
+      "value": 1,
+      "content": {
+        "type": "SYMBOL",
+        "name": "switch_expression"
+      }
     },
     "declaration": {
       "type": "PREC_DYNAMIC",
@@ -2309,8 +2368,29 @@
                   "type": "FIELD",
                   "name": "pattern",
                   "content": {
-                    "type": "SYMBOL",
-                    "name": "error_value"
+                    "type": "CHOICE",
+                    "members": [
+                      {
+                        "type": "SYMBOL",
+                        "name": "error_value"
+                      },
+                      {
+                        "type": "SYMBOL",
+                        "name": "integer"
+                      },
+                      {
+                        "type": "SYMBOL",
+                        "name": "negative"
+                      },
+                      {
+                        "type": "SYMBOL",
+                        "name": "boolean"
+                      },
+                      {
+                        "type": "SYMBOL",
+                        "name": "char"
+                      }
+                    ]
                   }
                 },
                 {
@@ -2326,8 +2406,29 @@
                         "type": "FIELD",
                         "name": "pattern",
                         "content": {
-                          "type": "SYMBOL",
-                          "name": "error_value"
+                          "type": "CHOICE",
+                          "members": [
+                            {
+                              "type": "SYMBOL",
+                              "name": "error_value"
+                            },
+                            {
+                              "type": "SYMBOL",
+                              "name": "integer"
+                            },
+                            {
+                              "type": "SYMBOL",
+                              "name": "negative"
+                            },
+                            {
+                              "type": "SYMBOL",
+                              "name": "boolean"
+                            },
+                            {
+                              "type": "SYMBOL",
+                              "name": "char"
+                            }
+                          ]
                         }
                       }
                     ]

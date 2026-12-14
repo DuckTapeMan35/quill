@@ -1,0 +1,15 @@
+// error: `scale<7>` can't be worked out from `scaled`: its `switch` has no arm for `7`
+fn scaled(x: symbol<i64>, n: i64) -> effect<scale>: void {
+    switch (n) {
+        0 => {},
+        1, 2 => x * n,
+    }
+}
+
+fn sevens(y: [i64, scale<7>]) -> i64 {
+    return y * 7;
+}
+
+fn main() -> i64 {
+    return 0;
+}

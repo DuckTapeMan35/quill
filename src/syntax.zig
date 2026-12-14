@@ -76,14 +76,19 @@ pub const Stmt = union(enum) {
     ret_error: []const u8, // return error.Name;
     ret_caught: Caught, // return e;   passes on the error a `catch` caught
     fill: []const u8, // for (xs) |&mut x| { x.* = 0; ... }   writes every item of `xs` before anything reads it
+    evaluate: Evaluated, // every expression the body works out, where it does, for the effects system
+    choose: Choose, // switch (n) { 0 => ..., else => ... }   only in effect definitions for now
 
     pub const Borrow = struct { ref: []const u8, target: []const u8, exclusive: bool = false };
     pub const Caught = struct { func: []const u8, errors: []const []const u8 = &.{}, rest: bool = false };
     pub const LetCall = struct { name: []const u8, call: Call };
     pub const Share = struct { name: []const u8, source: []const u8 };
     pub const Capture = struct { name: []const u8, source: []const u8, kind: Arg.Kind };
-    pub const IfElse = struct { then_body: []const Stmt, else_body: []const Stmt = &.{} };
+    pub const IfElse = struct { then_body: []const Stmt, else_body: []const Stmt = &.{}, condition: ?Expr = null };
     pub const Loop = struct { condition: []const Stmt = &.{}, body: []const Stmt, takes: []const []const u8 = &.{} };
+    pub const Evaluated = struct { value: Expr, into: ?[]const u8 = null, declares: bool = false };
+    pub const Choose = struct { value: Expr, arms: []const Arm };
+    pub const Arm = struct { patterns: []const Expr, body: []const Stmt };
 };
 
 pub const Expr = union(enum) {
@@ -103,7 +108,7 @@ pub const Expr = union(enum) {
     fallback: *const Fallback, // maybe orelse other
     other: []const Expr,
 
-    pub const Literal = union(enum) { integer: []const u8, float: []const u8, string, char, boolean, null }; // numbers: their digits
+    pub const Literal = union(enum) { integer: []const u8, float: []const u8, string: []const u8, char: []const u8, boolean: bool, null }; // as written
     pub const Field = struct { value: Expr, name: []const u8 };
     pub const Borrowed = struct { value: Expr, exclusive: bool };
     pub const Binary = struct { op: []const u8, left: Expr, right: Expr };
@@ -116,6 +121,7 @@ pub const Expr = union(enum) {
         func: ?[]const u8, // null when it can't be named
         args: []const Expr,
         receiver: ?*const Expr = null, // `bar.deinit()`: `bar` goes to the first parameter, so `args` start at the second
+        handled: bool = false, // `f(x) catch ...`, whose work is undone where it fails
     };
     pub const Conversion = struct {
         to: To,
@@ -248,6 +254,16 @@ pub const FnDecl = struct {
 
     pub fn is_irrevocable(f: FnDecl) bool {
         return f.has_call_effect("irrevocable");
+    }
+
+    // `-> effect<log>: void` defines the effect `log`, and `-> [effect, io]: void` one named after the
+    // function. A definition only exists at compile time.
+    pub fn defines(f: FnDecl) ?[]const u8 {
+        for (f.effects) |e| {
+            if (!std.mem.eql(u8, e.name, "effect")) continue;
+            return if (e.args.len == 1) e.args[0] else f.name;
+        }
+        return null;
     }
 
     pub fn snapshots(f: FnDecl) bool {

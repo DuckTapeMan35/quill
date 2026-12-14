@@ -1,0 +1,15 @@
+// error: `sometimes` says `y` is `mul<3>`, but it can return without doing it
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+    x * n;
+}
+
+fn sometimes(y: [i64, mul<3>], b: bool) -> i64 {
+    if (b) {
+        return y * 3;
+    }
+    return 0;
+}
+
+fn main() -> i64 {
+    return 0;
+}

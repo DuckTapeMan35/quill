@@ -1,0 +1,14 @@
+// A call passed on with `try` either succeeds, having done what it does, or the whole function fails
+extern fn write_line(line: &[]u8) -> [io]: !void;
+
+fn written(line: symbol<&[]u8>) -> [effect<log>, io]: !void {
+    try write_line(line);
+}
+
+fn logged(line: [&[]u8, log]) -> [io]: !void {
+    try write_line(line);
+}
+
+fn main() -> i64 {
+    return 0;
+}

@@ -12,7 +12,7 @@ const primitives = [_][]const u8{ "i64", "f64", "u8", "bool", "void" };
 
 // Effects the other systems claim. Anything that is neither one of these nor a type is unknown.
 const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from" };
-const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot", "undo" };
+const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot", "undo", "effect" };
 
 // `name` is "Bar", "*Bar", "i64", or "[4]Bar" and "[]Bar" for arrays and slices; `null` is the type of the
 // `null` literal
@@ -102,6 +102,7 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         .fns = fns,
         .diagnostics = diagnostics,
     };
+    for (fns) |f| if (f.defines()) |name| try s.defined.put(arena, name, {});
     for (structs, 0..) |st, i| {
         s.where = try s.print("struct {s}", .{st.name});
         for (structs[0..i]) |earlier| {
@@ -142,7 +143,7 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
             if (!contains(&call_effects, e.name)) {
                 try s.report(
                     try s.print("unknown call effect `{s}`", .{e.name}),
-                    "call effects are `fails`, `io`, `irrevocable`, `snapshot` and `undo`",
+                    "call effects are `fails`, `io`, `irrevocable`, `snapshot`, `undo` and `effect`",
                 );
             }
         }
@@ -297,6 +298,7 @@ const System = struct {
     where: []const u8 = "",
     current: ?*const FnDecl = null,
     changed: std.StringHashMapUnmanaged(void) = .empty, // locals that are assigned or lent with `&mut`
+    defined: std.StringHashMapUnmanaged(void) = .empty, // effects the program defines, which the effects system claims
 
     fn print(s: *System, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(s.arena, fmt, args);
@@ -341,6 +343,8 @@ const System = struct {
     }
 
     fn type_from(s: *System, e: Effect) ?Type {
+        // `symbol<i64>` stands for any `i64` an effect is put on
+        if (std.mem.eql(u8, e.name, "symbol") and e.args.len == 1) return s.element_type(e.args[0]);
         if (std.mem.eql(u8, e.name, "static") and e.args.len == 1) {
             var t = s.element_type(e.args[0]) orelse return null;
             if (t.wrapper != .ref) return null;
@@ -586,7 +590,7 @@ const System = struct {
                 try s.print("write `own<{s}>`", .{e.name}),
             );
         }
-        if (!contains(&value_effects, e.name)) {
+        if (!contains(&value_effects, e.name) and !s.defined.contains(e.name)) {
             try s.report(try s.print("`{s}` is neither a type nor a known effect", .{e.name}), null);
         }
     }

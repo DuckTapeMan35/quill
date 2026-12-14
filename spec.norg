@@ -202,6 +202,9 @@
   - `break` leaves the loop and `continue` starts the next pass. After the loop, a value is in any state
     the condition or a `break` left it in. A value declared in the body leaks if it may still be Live
     at a `break` or `continue`, as at the end of the body.
+  - `switch` on a value, `switch (n) { 0 => ..., 1, 2 => ..., else => ... }`, needs no `;` as a
+    statement. It's only built in effect definitions for now.
+
 * Ownership
   - Every owned value is in one of five states: *Live*, *Freed*, *Moved* (returned to the caller),
     *Changed* (another holder of the same value wrote to it) or *Null* (a value that may be null is, so
@@ -747,15 +750,39 @@
   own<*Bar> bar = try alloc.create(Bar);
   @end
 
-* User-defined systems (designed, not built)
-  - The language lets users add systems, much like Zig comptime code: they declare facts (usually a finite
-    set of states), how operations change them, and requirements.
-  - A user system can only *add* errors. It can read built-in facts but never change them, so a wrong
-    system can reject correct code but can't make unsafe code compile.
-  - Systems see a small, stable set of events (call, assign, create, destroy, scope end, merge), not
-    compiler internals.
-  - The ownership checker should eventually be written as one of these systems, to test that the
-    interface is expressive enough.
+* Effects a program defines
+** Built: effects on values
+   A definition shows by example what doing an effect to a value means. It's a function whose call
+   effects include `effect<name>`, or a bare `effect` to name the effect after the function:
+   @code quill
+   fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+       x * n;
+   }
+
+   fn multiply_by_100(y: [i64, mul<100>]) -> i64 {
+       return y * 100;
+   }
+   @end
+   - The first parameter is `symbol<T>`: whatever value the effect is put on. The others are values
+     the effect is given, `mul<100>`, which must be integers or `bool`s known at compile time.
+   - A definition only exists at compile time: it's never compiled and can't be called.
+   - It runs at compile time with the effect's values. Locals, arithmetic, `if` and `switch` on those
+     values are worked out then; a branch on the symbol, or a loop, is an error.
+   - What's left, the operations on the symbol in order, is the requirement. Operations that don't
+     involve the symbol are the definition's own business.
+   - A parameter or local with the effect must have those operations done to it, in order, on every
+     path that succeeds, or be passed on to a parameter with the same effect and values.
+   - Both sides are worked out before they're compared: `y * (50 + 50)` meets `y * 100`, but `100 * y`
+     doesn't.
+   - What's done to a value after it's assigned a new one doesn't count, nor does a call that's caught,
+     since it may have been undone. A loop's body may not run.
+   - An effect can have several definitions; doing what any one requires meets it.
+   - Effects are named like other declarations: `telemetry.log`, and `pub` on a definition exports it.
+** Designed: effects on calls, with states
+   A definition without a symbol would define an effect on calls: `-> [audit]: T` must do what the
+   definition does. Effects that track states of values come with it.
+** Designed: bundles
+   `const storage = [db, log];`
 
 * Error messages
   Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering

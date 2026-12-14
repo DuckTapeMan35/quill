@@ -1,0 +1,8 @@
+// error: `x` is a `symbol<...>`, which only an effect definition has
+fn plain(x: symbol<i64>) -> i64 {
+    return x;
+}
+
+fn main() -> i64 {
+    return 0;
+}

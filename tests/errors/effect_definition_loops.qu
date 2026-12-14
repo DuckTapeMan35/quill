@@ -1,0 +1,12 @@
+// error: `repeated` loops, but what `rep` requires must be worked out at compile time
+fn repeated(x: symbol<i64>, n: i64) -> effect<rep>: void {
+    i64 i = 0;
+    while (i < n) {
+        x * 2;
+        i += 1;
+    }
+}
+
+fn main() -> i64 {
+    return 0;
+}

@@ -135,7 +135,10 @@ module.exports = grammar({
 
     constant: (_) => 'const',
 
-    effect_arguments: ($) => seq('<', commaSep($.effect), '>'),
+    // `mul<100>` gives an effect a value, which must be known at compile time
+    effect_arguments: ($) => seq('<', commaSep(choice($.effect, $.integer, $.negative, $.boolean)), '>'),
+
+    negative: ($) => seq('-', $.integer),
 
     // shapes.Point: a name declared in another file
     scoped_name: ($) => seq($.identifier, repeat1(seq('.', $.identifier))),
@@ -154,8 +157,12 @@ module.exports = grammar({
       $.continue_statement,
       $.return_statement,
       $.block,
+      $.switch_statement,
       $.for_statement,
     ),
+
+    // As in Zig, a `switch` on its own needs no `;`
+    switch_statement: ($) => prec(1, $.switch_expression),
 
     // Bar bar = Bar.init();
     declaration: ($) => prec.dynamic(1, seq(
@@ -320,7 +327,7 @@ module.exports = grammar({
     ),
 
     switch_arm: ($) => seq(
-      choice(field('default', 'else'), commaSep1(field('pattern', $.error_value))),
+      choice(field('default', 'else'), commaSep1(field('pattern', choice($.error_value, $.integer, $.negative, $.boolean, $.char)))),
       '=>',
       field('body', choice($.block, $.arm_return, $._expression)),
     ),

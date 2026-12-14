@@ -4,6 +4,7 @@ const states = @import("states.zig");
 const io = @import("io.zig");
 const errors = @import("errors.zig");
 const types = @import("types.zig");
+const defined_effects = @import("effects.zig");
 
 const Allocator = std.mem.Allocator;
 const Effect = syntax.Effect;
@@ -201,6 +202,8 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, fns: []const
     var diagnostics: std.ArrayList(Diagnostic) = .empty;
     try types.check(arena, structs, fns, &diagnostics);
     for (fns) |*f| {
+        // A definition never runs; the effects system reads it
+        if (f.defines() != null) continue;
         var c: Checker = .{
             .arena = arena,
             .structs = structs,
@@ -215,6 +218,7 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, fns: []const
         }
     }
     try errors.check(arena, fns, &diagnostics);
+    try defined_effects.check(arena, structs, fns, &diagnostics);
     return diagnostics.items;
 }
 
@@ -399,6 +403,8 @@ const Checker = struct {
             .write => |x| try c.check_write(&env, x),
             // The items are tracked only while they may not be written
             .fill => |x| env.drop(try c.print("{s}[]", .{x})),
+            // For the effects system; what an expression reads is in the statements around it
+            .evaluate, .choose => {},
             .share => |sh| try c.check_share(&env, sh, "reading it"),
             // On the path where `maybe` holds a value, whatever it may own is there, and `p` gets it or
             // borrows it
@@ -1476,7 +1482,7 @@ fn mentions(s: Stmt, x: []const u8) bool {
         .let_call => |let| call_mentions(let.call, x),
         .if_else => |b| block_mentions(b.then_body, x) or block_mentions(b.else_body, x),
         .loop => |l| block_mentions(l.condition, x) or block_mentions(l.body, x),
-        .ret, .ret_computed, .ret_error, .ret_caught, .loop_break, .loop_continue => false,
+        .ret, .ret_computed, .ret_error, .ret_caught, .loop_break, .loop_continue, .evaluate, .choose => false,
     };
 }
 

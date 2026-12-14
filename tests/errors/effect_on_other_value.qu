@@ -1,0 +1,13 @@
+// error: `other` says `y` is `mul<2>`, but it can return without doing it
+// The effect is on `y`, so doing it to another value doesn't count
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+    x * n;
+}
+
+fn other(y: [i64, mul<2>], z: i64) -> i64 {
+    return z * 2;
+}
+
+fn main() -> i64 {
+    return 0;
+}

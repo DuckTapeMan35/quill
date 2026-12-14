@@ -9,6 +9,7 @@ pub const errors = @import("errors.zig");
 pub const types = @import("types.zig");
 pub const codegen = @import("codegen.zig");
 pub const compile = @import("compile.zig");
+pub const effects = @import("effects.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

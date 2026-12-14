@@ -1,0 +1,15 @@
+// error: `handled` says `line` is `log`, but it can return without doing it
+// A call that's caught may have been undone, so what it does doesn't count
+extern fn write_line(line: &[]u8) -> [io]: !void;
+
+fn written(line: symbol<&[]u8>) -> [effect<log>, io]: !void {
+    try write_line(line);
+}
+
+fn handled(line: [&[]u8, log]) -> [io]: void {
+    write_line(line) catch {};
+}
+
+fn main() -> i64 {
+    return 0;
+}

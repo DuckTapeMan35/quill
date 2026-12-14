@@ -1,0 +1,10 @@
+// error: `hush` isn't `pub`
+const quiet = @import("modules/quiet.qu");
+
+fn soft(text: [&[]u8, quiet.hush]) -> void {
+    return;
+}
+
+fn main() -> i64 {
+    return 0;
+}

@@ -1,0 +1,10 @@
+// error: `audited` defines `audit`, so it needs one `symbol<...>` parameter: the value the effect is put on
+extern fn write_audit_line() -> [io]: void;
+
+fn audited() -> [effect<audit>, io]: void {
+    write_audit_line();
+}
+
+fn main() -> i64 {
+    return 0;
+}

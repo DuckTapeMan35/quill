@@ -1,0 +1,15 @@
+// error: `isnt_logged` says `msg` is `log`, but it can return without doing it
+// A parameter's effect must be done to it on every path that succeeds
+const std = @import("std");
+
+fn to_stdout(msg: symbol<&[]u8>) -> [effect<log>, io]: void {
+    std.io.print(msg);
+}
+
+fn isnt_logged(msg: [&[]u8, log]) -> [io]: void {
+    return;
+}
+
+fn main() -> i64 {
+    return 0;
+}

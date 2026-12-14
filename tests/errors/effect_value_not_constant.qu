@@ -1,0 +1,16 @@
+// error: `Point` in `mul<Point>` isn't known at compile time
+const Point = struct {
+    x: i64,
+};
+
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+    x * n;
+}
+
+fn typed(y: [i64, mul<Point>]) -> i64 {
+    return y;
+}
+
+fn main() -> i64 {
+    return 0;
+}
