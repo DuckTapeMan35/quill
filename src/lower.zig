@@ -29,6 +29,7 @@ pub const Diagnostic = struct {
 
 pub const Program = struct {
     structs: []const StructDecl,
+    machines: []const syntax.Machine,
     fns: []const FnDecl,
     diagnostics: []const Diagnostic,
 };
@@ -40,14 +41,26 @@ pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Progr
     try l.types.put(l.arena, syntax.allocator_type, {});
     for (ms.list) |m| try l.collect_structs(m.tree.rootNode());
     var structs: std.ArrayList(StructDecl) = .empty;
+    var machines: std.ArrayList(syntax.Machine) = .empty;
     var fns: std.ArrayList(FnDecl) = .empty;
-    for (ms.list) |m| try lower_file(&l, m.tree.rootNode(), &structs, &fns);
+    for (ms.list) |m| try lower_file(&l, m.tree.rootNode(), &structs, &machines, &fns);
     try structs.append(arena, .{ .name = syntax.allocator_type, .fields = &.{} });
     try fns.appendSlice(arena, l.builtins.values());
-    return .{ .structs = structs.items, .fns = fns.items, .diagnostics = l.diagnostics.items };
+    return .{
+        .structs = structs.items,
+        .machines = machines.items,
+        .fns = fns.items,
+        .diagnostics = l.diagnostics.items,
+    };
 }
 
-fn lower_file(l: *Lowerer, root: ts.Node, structs: *std.ArrayList(StructDecl), fns: *std.ArrayList(FnDecl)) Allocator.Error!void {
+fn lower_file(
+    l: *Lowerer,
+    root: ts.Node,
+    structs: *std.ArrayList(StructDecl),
+    machines: *std.ArrayList(syntax.Machine),
+    fns: *std.ArrayList(FnDecl),
+) Allocator.Error!void {
     const arena = l.arena;
     var i: u32 = 0;
     while (root.namedChild(i)) |item| : (i += 1) {
@@ -81,6 +94,18 @@ fn lower_file(l: *Lowerer, root: ts.Node, structs: *std.ArrayList(StructDecl), f
                     .effects = try l.field_effects(item, "effects"),
                 });
             },
+            .states_declaration => {
+                var states: std.ArrayList(syntax.Machine.State) = .empty;
+                var j: u32 = 0;
+                while (item.namedChild(j)) |member| : (j += 1) {
+                    if (kind(member) != .state) continue;
+                    try states.append(arena, .{
+                        .name = l.text(member.childByFieldName("name").?),
+                        .effects = try l.field_effects(member, "effects"),
+                    });
+                }
+                try machines.append(arena, .{ .name = try l.global(item), .states = states.items });
+            },
             else => {},
         }
     }
@@ -92,6 +117,8 @@ const Kind = enum {
     import_declaration,
     function_declaration,
     struct_declaration,
+    states_declaration,
+    state,
     field_declaration,
     declaration,
     expression_statement,
@@ -133,6 +160,8 @@ const Kind = enum {
     switch_statement,
     switch_arm,
     negative,
+    transition,
+    offset,
     undefined,
     arm_return,
     range,
@@ -212,7 +241,11 @@ const Lowerer = struct {
         return switch (found) {
             .function => |name| .{ .name = name },
             .problem => |p| .{ .problem = p },
-            .structure, .module, .effect => .{ .problem = try std.fmt.allocPrint(l.arena, "`{s}` isn't a function", .{l.text(node)}) },
+            .structure, .module, .states, .effect => .{ .problem = try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` isn't a function",
+                .{l.text(node)},
+            ) },
         };
     }
 
@@ -294,7 +327,7 @@ const Lowerer = struct {
             if (p.childByFieldName("name")) |name| try l.introduce(name);
         }
         for (f.params) |p| try l.declare(p.name, p.effects);
-        l.defining = f.defines() != null;
+        l.defining = f.compile_time();
         f.body = try l.block(node.childByFieldName("body").?);
         f.locals = l.locals.items;
         f.uses = l.uses.items;
@@ -382,6 +415,7 @@ const Lowerer = struct {
                 try out.append(l.arena, .{ .evaluate = .{
                     .value = try l.assigned(node),
                     .into = if (whole) x else null,
+                    .writes = if (whole) null else try l.expr(target),
                 } });
                 // `n += 1` reads `n` and computes the new value from it
                 if (!eql(l.text(node.childByFieldName("operator").?), "=")) {
@@ -448,7 +482,7 @@ const Lowerer = struct {
     // `switch (n) { 0 => ..., 1, 2 => ..., else => ... }` on a value. Only effect definitions have it
     // for now, since their branches are taken at compile time.
     fn choose(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
-        if (!l.defining) return l.report(node, "a `switch` on values is only built in effect definitions for now");
+        if (!l.defining) return l.report(node, "a `switch` on values is only built in effect and transition definitions for now");
         const value = try l.expr(node.childByFieldName("value").?);
         try l.uses.append(l.arena, .{ .statement = value });
         var arms: std.ArrayList(Stmt.Arm) = .empty;
@@ -1548,6 +1582,8 @@ const Lowerer = struct {
             ) };
         }
         const name = l.text(node.childByFieldName("name").?);
+        const found = try l.modules.resolve(l.arena, l.modules.of(node), name);
+        if (found) |f| if (f == .states) return .{ .name = f.states, .args = try l.state_arguments(node) };
         var args: std.ArrayList([]const u8) = .empty;
         if (node.namedChild(1)) |arguments| {
             var i: u32 = 0;
@@ -1566,12 +1602,52 @@ const Lowerer = struct {
             }
         }
         // `log` and `telemetry.log`, named as they are across the program
-        if (try l.modules.resolve(l.arena, l.modules.of(node), name)) |found| switch (found) {
+        if (found) |f| switch (f) {
             .effect, .function => |effect_name| return .{ .name = effect_name, .args = args.items },
             .problem => |p| try l.report(node, p),
             else => {},
         };
         return .{ .name = try l.typed(node, name), .args = args.items };
+    }
+
+    // `Lock<unlocked>`, `Lock<unlocked -> locked>`, `Conn<retrying<n> -> retrying<n - 1>>`: the states
+    // systems read them from text written one way, whatever spaces the source has
+    fn state_arguments(l: *Lowerer, effect_node: ts.Node) Allocator.Error![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        const arguments = effect_node.namedChild(1) orelse return out.items;
+        var i: u32 = 0;
+        while (arguments.namedChild(i)) |arg| : (i += 1) {
+            if (kind(arg) == .comment) continue;
+            if (kind(arg) != .transition) {
+                try out.append(l.arena, try l.state_written(arg));
+                continue;
+            }
+            const from = try l.state_written(arg.childByFieldName("from").?);
+            const to = try l.state_written(arg.childByFieldName("to").?);
+            try out.append(l.arena, try std.fmt.allocPrint(l.arena, "{s} -> {s}", .{ from, to }));
+        }
+        return out.items;
+    }
+
+    fn state_written(l: *Lowerer, node: ts.Node) Allocator.Error![]const u8 {
+        switch (kind(node)) {
+            .negative => return std.fmt.allocPrint(l.arena, "-{s}", .{l.text(node.namedChild(0).?)}),
+            .offset => return std.fmt.allocPrint(l.arena, "{s} {s} {s}", .{
+                l.text(node.childByFieldName("name").?),
+                l.text(node.childByFieldName("operator").?),
+                l.text(node.childByFieldName("amount").?),
+            }),
+            .effect => {},
+            else => return l.text(node),
+        }
+        const name = node.childByFieldName("name") orelse return l.text(node);
+        const arguments = node.namedChild(1) orelse return l.text(name);
+        var values: std.ArrayList([]const u8) = .empty;
+        var i: u32 = 0;
+        while (arguments.namedChild(i)) |value| : (i += 1) {
+            if (kind(value) != .comment) try values.append(l.arena, try l.state_written(value));
+        }
+        return std.fmt.allocPrint(l.arena, "{s}<{s}>", .{ l.text(name), try std.mem.join(l.arena, ", ", values.items) });
     }
 
     fn undo_named(l: *Lowerer, node: ts.Node) Allocator.Error![]const u8 {

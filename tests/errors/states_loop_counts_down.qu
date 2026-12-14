@@ -1,0 +1,37 @@
+// error: `c` can go out of scope while `retrying<1>`
+Conn = states {
+    closed: [start, end],
+    retrying: u8,
+    open,
+};
+
+Socket = struct {
+    tries: u8 = 0,
+};
+
+fn starting(c: symbol<&mut Socket>) -> void: Conn<closed -> retrying<2>> {
+    c.tries = 0;
+}
+
+fn backing_off(c: symbol<&mut Socket>, n: u8) -> void: Conn<retrying<n> -> retrying<n - 1>> {
+    c.tries += 1;
+}
+
+fn giving_up(c: symbol<&mut Socket>) -> void: Conn<retrying<0> -> closed> {
+    close(c);
+}
+
+fn close(c: &mut Socket) -> void {
+    c.tries = 0;
+}
+
+// Each pass may or may not run, so after the loop `c` may be `retrying<2>`, `<1>` or `<0>`, and only
+// `<0>` is closed
+fn spin(go: bool) -> void {
+    c: [Socket, Conn] = .{};
+    c.tries = 0;
+    while (go) {
+        c.tries += 1;
+    }
+    close(&mut c);
+}

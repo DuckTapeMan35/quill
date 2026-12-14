@@ -1,0 +1,27 @@
+// error: `m` can go out of scope while `locked`
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+// Each pass has its own `m`, and the one before it is left locked
+fn f(n: i64) -> void {
+    i: i64 = 0;
+    while (i < n) {
+        m: [Mutex, Lock] = .{};
+        m.held = true;
+        i += 1;
+    }
+}

@@ -1,0 +1,12 @@
+// error: `retrying` carries 1 value, so it's written like `retrying<0>`
+Conn = states {
+    closed: [start, end],
+    retrying: u8,
+    open,
+};
+
+Socket = struct {
+    tries: u8 = 0,
+};
+
+fn f(c: [&mut Socket, Conn<retrying>]) -> void {}

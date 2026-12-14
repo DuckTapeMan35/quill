@@ -31,7 +31,7 @@ module.exports = grammar({
   rules: {
     source_file: ($) => repeat($._item),
 
-    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration, $.import_declaration),
+    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration, $.states_declaration, $.import_declaration),
 
     // shapes = @import("shapes.qu");   as in Zig, a file is a namespace of what it declares `pub`. Nothing
     // at the top of a file can be changed, so unlike Zig nothing there says `const`.
@@ -57,6 +57,25 @@ module.exports = grammar({
       repeat(choice($.field_declaration, $.function_declaration)),
       '}',
       ';',
+    ),
+
+    // Conn = states { closed: [start, end], retrying: u8, open };
+    // A value is in one state at a time. `start` is where a new one begins, a value can only go out of
+    // scope in an `end` state, and `retrying: u8` carries a value known at compile time.
+    states_declaration: ($) => seq(
+      optional(field('visibility', 'pub')),
+      field('name', $.identifier),
+      '=',
+      'states',
+      '{',
+      commaSep($.state),
+      '}',
+      ';',
+    ),
+
+    state: ($) => seq(
+      field('name', $.identifier),
+      optional(seq(':', field('effects', choice($.effect_list, $.effect)))),
     ),
 
     field_declaration: ($) => seq(
@@ -129,7 +148,13 @@ module.exports = grammar({
     constant: (_) => 'const',
 
     // `mul<100>` gives an effect a value, which must be known at compile time
-    effect_arguments: ($) => seq('<', commaSep(choice($.effect, $.integer, $.negative, $.boolean)), '>'),
+    effect_arguments: ($) => seq('<', commaSep(choice($.effect, $.integer, $.negative, $.boolean, $.transition, $.offset)), '>'),
+
+    // Lock<unlocked -> locked>    Conn<retrying<n> -> retrying<n - 1>>
+    transition: ($) => seq(field('from', $.effect), '->', field('to', $.effect)),
+
+    // `n - 1`: a state's value, worked out from one a transition is given
+    offset: ($) => seq(field('name', $.identifier), field('operator', choice('+', '-')), field('amount', $.integer)),
 
     negative: ($) => seq('-', $.integer),
 

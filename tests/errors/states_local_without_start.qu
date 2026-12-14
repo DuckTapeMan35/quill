@@ -1,0 +1,13 @@
+// error: `Door` has no `start` state, so `h` must say which state it begins in
+Door = states {
+    shut,
+    open,
+};
+
+Hinge = struct {
+    angle: i64 = 0,
+};
+
+fn f() -> void {
+    h: [Hinge, Door] = .{};
+}

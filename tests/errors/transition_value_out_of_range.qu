@@ -1,0 +1,14 @@
+// error: `300` isn't a `u8`, which `retrying` carries
+Conn = states {
+    closed: [start, end],
+    retrying: u8,
+    open,
+};
+
+Socket = struct {
+    tries: u8 = 0,
+};
+
+fn backing_off(c: symbol<&mut Socket>) -> void: Conn<retrying<300> -> open> {
+    c.tries = 1;
+}

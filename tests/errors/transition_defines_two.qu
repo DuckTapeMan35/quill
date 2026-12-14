@@ -1,0 +1,18 @@
+// error: `opening` defines more than one transition
+Door = states {
+    shut: [start, end],
+    open,
+};
+
+Lid = states {
+    down: [start, end],
+    up,
+};
+
+Hinge = struct {
+    angle: i64 = 0,
+};
+
+fn opening(h: symbol<&mut Hinge>) -> void: [Door<shut -> open>, Lid<down -> up>] {
+    h.angle = 90;
+}

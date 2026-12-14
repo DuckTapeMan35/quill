@@ -18,6 +18,8 @@
 (mutable) @keyword.modifier
 
 (struct_declaration name: (identifier) @type)
+(states_declaration name: (identifier) @type)
+(state name: (identifier) @constant)
 (function_declaration name: (identifier) @function)
 (extern_function name: (identifier) @function)
 (parameter name: (identifier) @variable.parameter)
@@ -33,7 +35,7 @@
 (error_value name: (identifier) @constant)
 
 "fn" @keyword.function
-"struct" @keyword.type
+["struct" "states"] @keyword.type
 ["pub" "extern"] @keyword.modifier
 (constant) @keyword.modifier
 ["if" "else" "switch"] @keyword.conditional

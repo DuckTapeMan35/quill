@@ -1,0 +1,29 @@
+// error: it can return with `m` still `unlocked`
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+fn try_lock(m: [&mut Mutex, Lock<unlocked -> locked>], busy: bool) -> !void {
+    if (busy) {
+        return error.Busy;
+    }
+    m.held = true;
+}
+
+// Where `try_lock` fails, it did nothing, so the handler starts with `m` unlocked
+fn lock(m: [&mut Mutex, Lock<unlocked -> locked>]) -> void {
+    try_lock(m, true) catch {};
+}

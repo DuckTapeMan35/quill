@@ -1,0 +1,21 @@
+// error: `f` says `m` is `locked`, but it can return while it's `unlocked`
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+fn f(m: [&mut Mutex, Lock<locked>]) -> void {
+    m.held = false;
+}

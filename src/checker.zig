@@ -5,6 +5,7 @@ const io = @import("io.zig");
 const errors = @import("errors.zig");
 const types = @import("types.zig");
 const defined_effects = @import("effects.zig");
+const defined_states = @import("machines.zig");
 const assigned = @import("assigned.zig");
 
 const Allocator = std.mem.Allocator;
@@ -199,12 +200,12 @@ fn fitting_effect(s: StateSet) ?[]const u8 {
     return null;
 }
 
-pub fn check_program(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl) Allocator.Error![]Diagnostic {
+pub fn check_program(arena: Allocator, structs: []const StructDecl, machines: []const syntax.Machine, fns: []const FnDecl) Allocator.Error![]Diagnostic {
     var diagnostics: std.ArrayList(Diagnostic) = .empty;
-    try types.check(arena, structs, fns, &diagnostics);
+    try types.check(arena, structs, machines, fns, &diagnostics);
     for (fns) |*f| {
-        // A definition never runs; the effects system reads it
-        if (f.defines() != null) continue;
+        // A definition never runs; the effects and states systems read it
+        if (f.compile_time()) continue;
         var c: Checker = .{
             .arena = arena,
             .structs = structs,
@@ -220,6 +221,7 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, fns: []const
     }
     try errors.check(arena, fns, &diagnostics);
     try defined_effects.check(arena, structs, fns, &diagnostics);
+    try defined_states.check(arena, structs, machines, fns, &diagnostics);
     try assigned.check(arena, fns, &diagnostics);
     return diagnostics.items;
 }

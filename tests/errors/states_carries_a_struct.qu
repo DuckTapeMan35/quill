@@ -1,0 +1,9 @@
+// error: `Hinge` on `ajar` isn't `start`, `end`, or the type of a value it carries
+Hinge = struct {
+    angle: i64 = 0,
+};
+
+Door = states {
+    shut: start,
+    ajar: Hinge,
+};

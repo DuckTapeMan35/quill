@@ -1,0 +1,21 @@
+// error: `Lock` can only be put on parameters and locals for now
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+Guarded = struct {
+    m: [Mutex, Lock<locked>],
+};

@@ -1,0 +1,15 @@
+// States are declared like structs, and `pub` makes them usable from other files
+sync = @import("modules/sync.qu");
+
+fn guarded(m: [&mut sync.Mutex, sync.Lock<unlocked>]) -> void {
+    m.lock();
+    m.unlock();
+}
+
+fn main() -> i64 {
+    m: [sync.Mutex, sync.Lock] = .{};
+    m.lock();
+    m.unlock();
+    guarded(&mut m);
+    return 0;
+}

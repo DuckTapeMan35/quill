@@ -1,0 +1,14 @@
+// error: `k` must be named in `retrying<n>`, the state `backing_off` starts from
+Conn = states {
+    closed: [start, end],
+    retrying: u8,
+    open,
+};
+
+Socket = struct {
+    tries: u8 = 0,
+};
+
+fn backing_off(c: symbol<&mut Socket>, n: u8, k: u8) -> void: Conn<retrying<n> -> open> {
+    c.tries = n + k;
+}

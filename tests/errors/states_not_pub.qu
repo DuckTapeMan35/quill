@@ -1,0 +1,4 @@
+// error: `Lock` isn't `pub` in `tests/errors/modules/hidden_lock.qu`
+sync = @import("modules/hidden_lock.qu");
+
+fn guarded(m: [&mut sync.Mutex, sync.Lock<unlocked>]) -> void {}

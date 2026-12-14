@@ -1,4 +1,4 @@
-// error: `x` is a `symbol<...>`, which only an effect definition has
+// error: `x` is a `symbol<...>`, which only an effect or transition definition has
 fn plain(x: symbol<i64>) -> i64 {
     return x;
 }

@@ -1,0 +1,5 @@
+// error: `Door` has more than one `start` state
+Door = states {
+    shut: start,
+    open: start,
+};

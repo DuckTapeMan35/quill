@@ -1,0 +1,187 @@
+// States a program declares. A transition shows by example how a value goes from one state to
+// another; a value in a state is followed along every path, and moves on when it has a transition
+// done to it, or is passed to a parameter that says it moves.
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+    count: i64 = 0,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+fn lock(m: [&mut Mutex, Lock<unlocked -> locked>]) -> void {
+    m.held = true;
+}
+
+fn unlock(m: [&mut Mutex, Lock<locked -> unlocked>]) -> void {
+    m.held = false;
+}
+
+// Stays `locked`
+fn bump(m: [&mut Mutex, Lock<locked>]) -> void {
+    m.count += 1;
+}
+
+// Unlocked and locked again on one path, which ends where the other does
+fn relocked(m: [&mut Mutex, Lock<unlocked -> locked>], again: bool) -> void {
+    lock(m);
+    if (again) {
+        unlock(m);
+        m.held = true;
+    }
+    bump(m);
+}
+
+// A local starts in the `start` state, and must be in an `end` state when it goes out of scope
+fn with_local() -> i64 {
+    m: [Mutex, Lock] = .{};
+    lock(&mut m);
+    bump(&mut m);
+    unlock(&mut m);
+    return m.count;
+}
+
+fn in_each_pass(n: i64) -> void {
+    i: i64 = 0;
+    while (i < n) {
+        m: [Mutex, Lock] = .{};
+        m.held = true;
+        i += 1;
+        m.held = false;
+    }
+}
+
+// No `start`: a local says the state it begins in. No `end`: it may stop in any state.
+Door = states {
+    shut,
+    open,
+};
+
+Hinge = struct {
+    angle: i64 = 0,
+};
+
+fn opening(h: symbol<&mut Hinge>) -> void: Door<shut -> open> {
+    h.angle = 90;
+}
+
+// `h` in the definition is the `Hinge` itself, and `h` in `shut_again` a `&mut` to one: each passes
+// what it holds
+fn closing(h: symbol<Hinge>) -> void: Door<open -> shut> {
+    reset(&mut h);
+}
+
+fn reset(h: &mut Hinge) -> void {
+    h.angle = 0;
+}
+
+fn shut_again(h: [&mut Hinge, Door<open -> shut>]) -> void {
+    reset(h);
+}
+
+fn left_open() -> i64 {
+    h: [Hinge, Door<shut>] = .{};
+    h.angle = 90;
+    return h.angle;
+}
+
+fn try_open(h: [&mut Hinge, Door<shut -> open>], stuck: bool) -> !void {
+    if (stuck) {
+        return error.Stuck;
+    }
+    h.angle = 90;
+}
+
+// A call that fails does nothing, so the handler starts with `h` still shut
+fn open_anyway(h: [&mut Hinge, Door<shut -> open>]) -> void {
+    try_open(h, true) catch {
+        h.angle = 90;
+    };
+}
+
+fn propagates(h: [&mut Hinge, Door<shut -> open>]) -> !void {
+    try try_open(h, false);
+}
+
+// A state can carry values known at compile time, which a transition can work out
+Conn = states {
+    closed: [start, end],
+    retrying: u8,
+    open,
+};
+
+Socket = struct {
+    tries: u8 = 0,
+};
+
+fn starting(c: symbol<&mut Socket>) -> void: Conn<closed -> retrying<2>> {
+    c.tries = 0;
+}
+
+fn backing_off(c: symbol<&mut Socket>, n: u8) -> void: Conn<retrying<n> -> retrying<n - 1>> {
+    c.tries += 1;
+}
+
+fn giving_up(c: symbol<&mut Socket>) -> void: Conn<retrying<0> -> closed> {
+    close(c);
+}
+
+fn close(c: &mut Socket) -> void {
+    c.tries = 0;
+}
+
+// `retrying<0>` has no `retrying<-1>` to go to, so backing off any more does nothing
+fn worn_out(c: [&mut Socket, Conn<retrying<0>>]) -> void {
+    c.tries += 1;
+}
+
+fn retried_twice(c: [&mut Socket, Conn<retrying<2> -> retrying<0>>]) -> void {
+    c.tries += 1;
+    c.tries += 1;
+}
+
+fn connect() -> void {
+    c: [Socket, Conn] = .{};
+    c.tries = 0;
+    retried_twice(&mut c);
+    close(&mut c);
+}
+
+// An owned value passed on is the callee's to end
+Handle = states {
+    shut: [start, end],
+    open,
+};
+
+File = struct: own {
+    fd: i64,
+};
+
+fn file_opening(f: symbol<&mut File>) -> void: Handle<shut -> open> {
+    f.fd = 3;
+}
+
+extern fn close_file(f: [~File, frees, Handle<open>]) -> void;
+
+fn opened_and_given_away() -> void {
+    file: [~File, Handle] = .{ .fd = 0 };
+    file.fd = 3;
+    close_file(file);
+}
+
+fn main() -> i64 {
+    h: [Hinge, Door<shut>] = .{};
+    open_anyway(&mut h);
+    connect();
+    return with_local() + left_open() - h.angle;
+}

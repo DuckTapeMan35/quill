@@ -1,0 +1,24 @@
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+pub Mutex = struct {
+    held: bool = false,
+
+    pub fn lock(self: [&mut Mutex, Lock<unlocked -> locked>]) -> void {
+        self.held = true;
+    }
+
+    pub fn unlock(self: [&mut Mutex, Lock<locked -> unlocked>]) -> void {
+        self.held = false;
+    }
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}

@@ -1,0 +1,14 @@
+// error: `Nope<a -> b>` takes a value from one state to another, but `Nope` isn't declared with `states`
+Conn = states {
+    closed: [start, end],
+    retrying: u8,
+    open,
+};
+
+Socket = struct {
+    tries: u8 = 0,
+};
+
+fn opening(c: symbol<&mut Socket>) -> void: Nope<a -> b> {
+    c.tries = 1;
+}

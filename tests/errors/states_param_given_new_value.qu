@@ -1,0 +1,21 @@
+// error: `m` is given a new value, so what `Lock` state it's in isn't known any more
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+fn f(m: [Mutex, Lock<locked>]) -> void {
+    m = .{};
+}

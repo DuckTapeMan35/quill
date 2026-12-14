@@ -1,0 +1,23 @@
+// error: `lock` says `m` goes from `unlocked` to `locked`, but it can return with `m` still `unlocked`
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+fn lock(m: [&mut Mutex, Lock<unlocked -> locked>], ok: bool) -> void {
+    if (ok) {
+        m.held = true;
+    }
+}

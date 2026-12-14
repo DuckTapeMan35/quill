@@ -95,7 +95,13 @@ const Type = struct {
     }
 };
 
-pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
+pub fn check(
+    arena: Allocator,
+    structs: []const StructDecl,
+    machines: []const syntax.Machine,
+    fns: []const FnDecl,
+    diagnostics: *std.ArrayList(Diagnostic),
+) Allocator.Error!void {
     var s: System = .{
         .arena = arena,
         .structs = structs,
@@ -103,6 +109,7 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         .diagnostics = diagnostics,
     };
     for (fns) |f| if (f.defines()) |name| try s.defined.put(arena, name, {});
+    for (machines) |m| try s.defined.put(arena, m.name, {});
     for (structs, 0..) |st, i| {
         s.where = try s.print("struct {s}", .{st.name});
         for (structs[0..i]) |earlier| {
@@ -140,7 +147,8 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         };
         _ = try s.value("the return value", f.returns);
         for (f.effects) |e| {
-            if (!contains(&call_effects, e.name)) {
+            // The states system reads a transition
+            if (!contains(&call_effects, e.name) and !(s.defined.contains(e.name) and f.transition() != null)) {
                 try s.report(
                     try s.print("unknown call effect `{s}`", .{e.name}),
                     "call effects are `fails`, `io`, `irrevocable`, `snapshot`, `undo` and `effect`",
@@ -298,7 +306,7 @@ const System = struct {
     where: []const u8 = "",
     current: ?*const FnDecl = null,
     changed: std.StringHashMapUnmanaged(void) = .empty, // locals that are assigned or lent with `&mut`
-    defined: std.StringHashMapUnmanaged(void) = .empty, // effects the program defines, which the effects system claims
+    defined: std.StringHashMapUnmanaged(void) = .empty, // effects and states the program defines, which their systems claim
 
     fn print(s: *System, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(s.arena, fmt, args);

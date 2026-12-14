@@ -1,0 +1,25 @@
+// error: nothing says what state `m` is in
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+fn lock(m: [&mut Mutex, Lock<unlocked -> locked>]) -> void {
+    m.held = true;
+}
+
+fn f(m: &mut Mutex) -> void {
+    lock(m);
+}

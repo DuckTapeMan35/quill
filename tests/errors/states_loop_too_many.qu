@@ -1,0 +1,19 @@
+// error: `c` can be in too many states in this loop to follow
+Counter = states {
+    at: [u8, end],
+};
+
+Clicker = struct {
+    clicks: i64 = 0,
+};
+
+fn clicking(c: symbol<&mut Clicker>, n: u8) -> void: Counter<at<n> -> at<n + 1>> {
+    c.clicks += 1;
+}
+
+fn spin(go: bool) -> void {
+    c: [Clicker, Counter<at<0>>] = .{};
+    while (go) {
+        c.clicks += 1;
+    }
+}

@@ -87,7 +87,7 @@ pub const Stmt = union(enum) {
     pub const Capture = struct { name: []const u8, source: []const u8, kind: Arg.Kind };
     pub const IfElse = struct { then_body: []const Stmt, else_body: []const Stmt = &.{}, condition: ?Expr = null };
     pub const Loop = struct { condition: []const Stmt = &.{}, body: []const Stmt, takes: []const []const u8 = &.{} };
-    pub const Evaluated = struct { value: Expr, into: ?[]const u8 = null, declares: bool = false };
+    pub const Evaluated = struct { value: Expr, into: ?[]const u8 = null, declares: bool = false, writes: ?Expr = null };
     pub const Choose = struct { value: Expr, arms: []const Arm };
     pub const Arm = struct { patterns: []const Expr, body: []const Stmt };
 };
@@ -163,6 +163,14 @@ pub const StructField = struct {
     name: []const u8,
     effects: []const Effect,
     has_default: bool = false,
+};
+
+// `Conn = states { closed: [start, end], retrying: u8, open };`
+pub const Machine = struct {
+    name: []const u8,
+    states: []const State,
+
+    pub const State = struct { name: []const u8, effects: []const Effect }; // `[start, end]`, `u8`
 };
 
 pub const StructDecl = struct {
@@ -265,6 +273,19 @@ pub const FnDecl = struct {
             return if (e.args.len == 1) e.args[0] else f.name;
         }
         return null;
+    }
+
+    // `-> void: Lock<unlocked -> locked>` defines a way for a value to go from one state to another
+    pub fn transition(f: FnDecl) ?Effect {
+        for (f.effects) |e| {
+            if (e.args.len == 1 and std.mem.indexOf(u8, e.args[0], " -> ") != null) return e;
+        }
+        return null;
+    }
+
+    // Definitions of effects and transitions are read by the systems, and never run
+    pub fn compile_time(f: FnDecl) bool {
+        return f.defines() != null or f.transition() != null;
     }
 
     pub fn snapshots(f: FnDecl) bool {

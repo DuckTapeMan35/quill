@@ -122,3 +122,96 @@ extern fn close(f: [~File, frees]) -> void;
     (return_spec
       (effect
         (identifier)))))
+
+================================================================================
+States
+================================================================================
+
+Conn = states {
+    closed: [start, end],
+    retrying: u8,
+    open,
+};
+
+fn backing_off(c: symbol<&mut Socket>, n: u8) -> void: Conn<retrying<n> -> retrying<n - 1>> {}
+
+fn f(c: [&mut Socket, Conn<retrying<-3> -> closed>]) -> void {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (states_declaration
+    (identifier)
+    (state
+      (identifier)
+      (effect_list
+        (effect
+          (identifier))
+        (effect
+          (identifier))))
+    (state
+      (identifier)
+      (effect
+        (identifier)))
+    (state
+      (identifier)))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect
+          (identifier)
+          (effect_arguments
+            (effect
+              (mutable)
+              (effect
+                (identifier))))))
+      (parameter
+        (identifier)
+        (effect
+          (identifier))))
+    (return_spec
+      (effect
+        (identifier))
+      (effect
+        (identifier)
+        (effect_arguments
+          (transition
+            (effect
+              (identifier)
+              (effect_arguments
+                (effect
+                  (identifier))))
+            (effect
+              (identifier)
+              (effect_arguments
+                (offset
+                  (identifier)
+                  (integer))))))))
+    (block))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (effect_list
+          (effect
+            (mutable)
+            (effect
+              (identifier)))
+          (effect
+            (identifier)
+            (effect_arguments
+              (transition
+                (effect
+                  (identifier)
+                  (effect_arguments
+                    (negative
+                      (integer))))
+                (effect
+                  (identifier))))))))
+    (return_spec
+      (effect
+        (identifier)))
+    (block)))

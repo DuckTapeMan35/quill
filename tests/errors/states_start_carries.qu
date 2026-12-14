@@ -1,0 +1,5 @@
+// error: `ajar` is where a value starts, so it can't carry values
+Door = states {
+    ajar: [start, u8],
+    shut,
+};

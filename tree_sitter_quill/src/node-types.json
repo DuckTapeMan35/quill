@@ -1801,6 +1801,14 @@
         {
           "type": "negative",
           "named": true
+        },
+        {
+          "type": "offset",
+          "named": true
+        },
+        {
+          "type": "transition",
+          "named": true
         }
       ]
     }
@@ -2976,6 +2984,46 @@
     }
   },
   {
+    "type": "offset",
+    "named": true,
+    "fields": {
+      "amount": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "integer",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "operator": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "+",
+            "named": false
+          },
+          {
+            "type": "-",
+            "named": false
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "orelse_expression",
     "named": true,
     "fields": {
@@ -3771,7 +3819,77 @@
           "named": true
         },
         {
+          "type": "states_declaration",
+          "named": true
+        },
+        {
           "type": "struct_declaration",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "state",
+    "named": true,
+    "fields": {
+      "effects": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "effect",
+            "named": true
+          },
+          {
+            "type": "effect_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "states_declaration",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "visibility": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "pub",
+            "named": false
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "state",
           "named": true
         }
       ]
@@ -4129,6 +4247,32 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "transition",
+    "named": true,
+    "fields": {
+      "from": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "effect",
+            "named": true
+          }
+        ]
+      },
+      "to": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "effect",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -4703,6 +4847,10 @@
   {
     "type": "self",
     "named": true
+  },
+  {
+    "type": "states",
+    "named": false
   },
   {
     "type": "string",

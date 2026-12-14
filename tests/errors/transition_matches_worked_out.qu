@@ -1,0 +1,14 @@
+// error: `retrying<n - 1>` is matched against the state a value is in
+Conn = states {
+    closed: [start, end],
+    retrying: u8,
+    open,
+};
+
+Socket = struct {
+    tries: u8 = 0,
+};
+
+fn backing_off(c: symbol<&mut Socket>, n: u8) -> void: Conn<retrying<n - 1> -> open> {
+    c.tries = n;
+}

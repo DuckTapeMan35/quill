@@ -783,11 +783,67 @@
      since it may have been undone. A loop's body may not run.
    - An effect can have several definitions; doing what any one requires meets it.
    - Effects are named like other declarations: `telemetry.log`, and `pub` on a definition exports it.
+   - A write to part of the symbol, like `m.held = true;`, is an operation too. A definition's `x` and a
+    body's `&mut x` pass the same value, as do a definition's `&mut x` and a body's `x`: which one is
+    written depends on whether the function holds a reference.
 ** Designed: effects on calls, with states
    A definition without a symbol would define an effect on calls: `-> [audit]: T` must do what the
    definition does. Effects that track states of values come with it.
 ** Designed: bundles
    `storage = [db, log];`
+
+* States
+  A program declares states like a struct, and a value goes through them by transitions, which show
+  by example what each one does:
+
+  @code quill
+  Lock = states {
+      unlocked: [start, end],
+      locked,
+  };
+
+  fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+      m.held = true;
+  }
+
+  fn lock(m: [&mut Mutex, Lock<unlocked -> locked>]) -> void {
+      m.held = true;
+  }
+  @end
+
+  - *Declarations.* A value is in one state at a time. `start` marks where a new local begins, and `end`
+    the states it may go out of scope in. With no `start`, a local says the state it begins in:
+    `m: [Mutex, Lock<unlocked>] = .{};`. With no `end`, a value may stop in any state. A state can carry
+    values known at compile time, integers or `bool`s: `retrying: u8` is written `retrying<3>`. A `start`
+    state carries none, since nothing would give them values.
+  - *Transitions* are definitions, like an effect's: a `symbol<...>` parameter first, then the values it's
+    given, and `-> void: Lock<a -> b>` on the call. The body runs at compile time, and the operations on
+    the symbol, in order, are what going from `a` to `b` means. A transition only exists at compile time,
+    so it can't be called. It applies only to values of its symbol's type, so each type can have its own.
+  - *Values in transitions.* In `Conn<retrying<n> -> retrying<n - 1>>`, each value the transition is given
+    is named in the state it starts from, which is how it's given. The state it goes to can work one out
+    with `+` or `-` and an integer. If the new value doesn't fit the state's type, the transition can't
+    happen: from `retrying<0>`, there's no `retrying<-1>`.
+  - *Parameters.* `m: [&mut Mutex, Lock<unlocked -> locked>]` is `unlocked` when the function is called,
+    and must be `locked` wherever it succeeds. Only a `&mut` can change state, since that's how the caller
+    sees the change. `Lock<locked>` is `locked` when the function is called and wherever it succeeds.
+    Where the function fails, nothing is checked, since the caller sees its values as they were.
+  - *Following a value.* Every parameter and local in a state is followed along every path. Doing a
+    transition's operations moves it. So does passing it to a parameter whose state changes, which needs
+    it in that parameter's state on every path. A caught call that fails did nothing, so its handler sees
+    the value as it was. A loop's passes may or may not run, so after one, a value can be in any state the
+    passes reach.
+  - *Locals* begin in the `start` state, or the one they say, once they're given a value. They must be in
+    an `end` state wherever they go out of scope:
+    - at a return;
+    - at an error, whether returned or passed on with `try`;
+    - at the end of the function;
+    - where the name is declared again, in the next pass of a loop or another block.
+    A new value needs an `end` state too. An owned value passed by value to a parameter that has a state is
+    the callee's to end.
+  - States go on parameters and locals only, for now. A function's call effects name states only to
+    define a transition.
+  - States are declared at the top of a file and shared with `pub`, like structs: `sync.Lock<unlocked>`.
 
 * Error messages
   Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering

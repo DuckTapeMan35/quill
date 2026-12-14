@@ -1,0 +1,23 @@
+// error: can return with `c` still `closed`
+Conn = states {
+    closed: [start, end],
+    retrying: u8,
+    open,
+};
+
+Socket = struct {
+    tries: u8 = 0,
+};
+
+Pipe = struct {
+    tries: u8 = 0,
+};
+
+// Only a `Pipe` opens this way
+fn opening(p: symbol<&mut Pipe>) -> void: Conn<closed -> open> {
+    p.tries = 1;
+}
+
+fn open(c: [&mut Socket, Conn<closed -> open>]) -> void {
+    c.tries = 1;
+}

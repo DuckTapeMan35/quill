@@ -1,4 +1,4 @@
-// error: a `switch` on values is only built in effect definitions for now
+// error: a `switch` on values is only built in effect and transition definitions for now
 fn pick(n: i64) -> i64 {
     switch (n) {
         0 => {},

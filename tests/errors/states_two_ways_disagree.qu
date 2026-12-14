@@ -1,0 +1,37 @@
+// error: both take `m` from `down` this way, so which state it's in can't be told
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+Flag = states {
+    down: [start, end],
+    up,
+    stuck,
+};
+
+fn raising(m: symbol<&mut Mutex>) -> void: Flag<down -> up> {
+    m.held = true;
+}
+
+fn jamming(m: symbol<&mut Mutex>) -> void: Flag<down -> stuck> {
+    m.held = true;
+}
+
+fn f() -> void {
+    m: [Mutex, Lock, Flag] = .{};
+    m.held = true;
+    m.held = false;
+}

@@ -11,7 +11,7 @@ const Stmt = syntax.Stmt;
 // every path before anything reads it or writes part of it
 pub fn check(arena: Allocator, fns: []const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
     for (fns) |*f| {
-        if (f.defines() != null) continue;
+        if (f.compile_time()) continue;
         const body = f.body orelse continue;
         var s: System = .{
             .arena = arena,

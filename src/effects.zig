@@ -26,9 +26,9 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         try s.only_on_values(f.returns);
         if (f.defines() != null) {
             try s.check_definition(f);
-        } else {
+        } else if (f.transition() == null) {
             for (f.params) |p| if (symbol_of(p.effects) != null) {
-                try s.report(try s.print("`{s}` is a `symbol<...>`, which only an effect definition has", .{p.name}), null);
+                try s.report(try s.print("`{s}` is a `symbol<...>`, which only an effect or transition definition has", .{p.name}), null);
             };
         }
         for (f.locals) |local| if (symbol_of(local.effects) != null) {
@@ -36,6 +36,7 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         };
         const body = f.body orelse continue;
         try s.check_calls(body);
+        if (f.compile_time()) continue;
         if (f.defines() != null) continue;
         for (f.params) |p| for (p.effects) |e| if (s.definitions.contains(e.name)) {
             try s.check_met(.{ .name = p.name, .effect = e, .local = false });
@@ -47,11 +48,11 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
 }
 
 // A value known at compile time: an effect's argument, or what a definition works out from them
-const Value = union(enum) {
+pub const Value = union(enum) {
     int: i128,
     boolean: bool,
 
-    fn eql(a: Value, b: Value) bool {
+    pub fn eql(a: Value, b: Value) bool {
         return switch (a) {
             .int => |x| b == .int and b.int == x,
             .boolean => |x| b == .boolean and b.boolean == x,
@@ -205,7 +206,7 @@ const System = struct {
                 );
                 return null;
             }
-            var run: Run = .{ .s = s, .symbol = symbol_param(d) orelse return null };
+            var run: Run = .{ .arena = s.arena, .symbol = symbol_param(d) orelse return null };
             for (values, e.args) |p, arg| {
                 const v = parse_value(arg) orelse {
                     try s.report(
@@ -347,8 +348,9 @@ const System = struct {
         const t = s.tracked;
         var now = p;
         if (now.status == .active) {
-            var run: Run = .{ .s = s, .symbol = "" };
-            const value = try run.fold(e.value) orelse e.value;
+            var run: Run = .{ .arena = s.arena, .symbol = "" };
+            const done = try worked_out(s.arena, e);
+            const value = try run.fold(done) orelse done;
             var parts: std.ArrayList(Expr) = .empty;
             try collect(s.arena, &parts, value);
             if (try s.passed_on(parts.items)) return .{ .status = .done, .steps = now.steps };
@@ -391,42 +393,46 @@ const System = struct {
 };
 
 // Works out a definition at compile time
-const Run = struct {
-    s: *System,
+pub const Run = struct {
+    arena: Allocator,
     symbol: []const u8,
     env: std.StringHashMapUnmanaged(Value) = .empty,
     ops: std.ArrayList(Expr) = .empty,
     failed: ?[]const u8 = null,
 
+    fn print(r: *Run, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
+        return std.fmt.allocPrint(r.arena, fmt, args);
+    }
+
     // False once a `return` ends it
-    fn stmts(r: *Run, list: []const Stmt) Allocator.Error!bool {
+    pub fn stmts(r: *Run, list: []const Stmt) Allocator.Error!bool {
         for (list) |stmt| {
             if (r.failed != null) return false;
             switch (stmt) {
                 .evaluate => |e| {
-                    const value = try r.fold(e.value) orelse return false;
+                    const value = try r.fold(try worked_out(r.arena, e)) orelse return false;
                     if (e.into) |name| {
-                        if (std.mem.eql(u8, name, r.symbol)) return r.fail(try r.s.print("it assigns `{s}`", .{name}));
+                        if (std.mem.eql(u8, name, r.symbol)) return r.fail(try r.print("it assigns `{s}`", .{name}));
                         const v = constant(value) orelse return r.fail(
-                            try r.s.print("`{s}` is worked out from `{s}`, which is only known at run time", .{ name, r.symbol }),
+                            try r.print("`{s}` is worked out from `{s}`, which is only known at run time", .{ name, r.symbol }),
                         );
-                        try r.env.put(r.s.arena, name, v);
-                    } else if (mentions(value, r.symbol)) try r.ops.append(r.s.arena, value);
+                        try r.env.put(r.arena, name, v);
+                    } else if (mentions(value, r.symbol)) try r.ops.append(r.arena, value);
                 },
                 .if_else => |b| {
                     const condition = try r.fold(b.condition orelse continue) orelse return false;
                     const v = constant(condition) orelse return r.fail(
-                        try r.s.print("it branches on `{s}`, which is only known at run time", .{r.symbol}),
+                        try r.print("it branches on `{s}`, which is only known at run time", .{r.symbol}),
                     );
                     if (!try r.stmts(if (v == .boolean and v.boolean) b.then_body else b.else_body)) return false;
                 },
                 .choose => |c| {
                     const value = try r.fold(c.value) orelse return false;
-                    const v = constant(value) orelse return r.fail(try r.s.print(
+                    const v = constant(value) orelse return r.fail(try r.print(
                         "it switches on `{s}`, which is only known at run time",
                         .{r.symbol},
                     ));
-                    const arm = try r.arm_for(c, v) orelse return r.fail(try r.s.print("its `switch` has no arm for `{f}`", .{fmt_value(v)}));
+                    const arm = try r.arm_for(c, v) orelse return r.fail(try r.print("its `switch` has no arm for `{f}`", .{fmt_value(v)}));
                     if (!try r.stmts(arm.body)) return false;
                 },
                 .ret, .ret_value, .ret_computed, .ret_error, .ret_caught => return false,
@@ -454,8 +460,8 @@ const Run = struct {
     }
 
     // `e` with everything known at compile time worked out. Null when that fails.
-    fn fold(r: *Run, e: Expr) Allocator.Error!?Expr {
-        const arena = r.s.arena;
+    pub fn fold(r: *Run, e: Expr) Allocator.Error!?Expr {
+        const arena = r.arena;
         switch (e) {
             .name => |n| return if (r.env.get(n)) |v| try v.expr(arena) else e,
             .literal => |l| return switch (l) {
@@ -545,7 +551,7 @@ const Run = struct {
     }
 
     fn fold_all(r: *Run, items: []const Expr) Allocator.Error!?[]const Expr {
-        const out = try r.s.arena.alloc(Expr, items.len);
+        const out = try r.arena.alloc(Expr, items.len);
         for (items, out) |item, *o| o.* = try r.fold(item) orelse return null;
         return out;
     }
@@ -582,7 +588,7 @@ const Run = struct {
             else if (eql(u8, op, "%"))
                 .{ @rem(a, b), @as(u1, 0) }
             else {
-                _ = r.fail(try r.s.print("`{s}` can't be worked out at compile time", .{op}));
+                _ = r.fail(try r.print("`{s}` can't be worked out at compile time", .{op}));
                 return null;
             };
             if (result[1] != 0) {
@@ -591,10 +597,18 @@ const Run = struct {
             }
             return .{ .int = result[0] };
         }
-        _ = r.fail(try r.s.print("`{s}` can't be worked out at compile time on these values", .{op}));
+        _ = r.fail(try r.print("`{s}` can't be worked out at compile time on these values", .{op}));
         return null;
     }
 };
+
+// `m.held = true;` works out `m.held = true`, rather than `true` alone
+pub fn worked_out(arena: Allocator, e: Stmt.Evaluated) Allocator.Error!Expr {
+    const target = e.writes orelse return e.value;
+    const out = try arena.create(Expr.Binary);
+    out.* = .{ .op = "=", .left = target, .right = e.value };
+    return .{ .binary = out };
+}
 
 fn constant(e: Expr) ?Value {
     if (e != .literal) return null;
@@ -618,7 +632,7 @@ fn parse_int(written: []const u8) ?i128 {
 }
 
 // `100`, `-5`, `true`
-fn parse_value(written: []const u8) ?Value {
+pub fn parse_value(written: []const u8) ?Value {
     if (std.mem.eql(u8, written, "true")) return .{ .boolean = true };
     if (std.mem.eql(u8, written, "false")) return .{ .boolean = false };
     return .{ .int = parse_int(written) orelse return null };
@@ -634,7 +648,7 @@ fn same_effect(a: Effect, b: Effect) bool {
     return true;
 }
 
-fn symbol_of(effects: []const Effect) ?Effect {
+pub fn symbol_of(effects: []const Effect) ?Effect {
     for (effects) |e| {
         if (std.mem.eql(u8, e.name, "symbol")) return e;
     }
@@ -654,14 +668,14 @@ fn values_of(d: *const FnDecl) []const syntax.Param {
     return d.params;
 }
 
-fn is_compile_time(effects: []const Effect) bool {
+pub fn is_compile_time(effects: []const Effect) bool {
     for (effects) |e| {
         if (syntax.int_types.has(e.name) or std.mem.eql(u8, e.name, "bool")) return true;
     }
     return false;
 }
 
-fn loops(stmts: []const Stmt) bool {
+pub fn loops(stmts: []const Stmt) bool {
     for (stmts) |stmt| switch (stmt) {
         .loop => return true,
         .if_else => |b| if (loops(b.then_body) or loops(b.else_body)) return true,
@@ -687,7 +701,7 @@ fn merge(arena: Allocator, a: Paths, b: Paths) Allocator.Error!Paths {
     return out.items;
 }
 
-fn names(e: Expr, name: []const u8) bool {
+pub fn names(e: Expr, name: []const u8) bool {
     return switch (e) {
         .name => |n| std.mem.eql(u8, n, name),
         .borrow => |b| names(b.value, name),
@@ -695,7 +709,7 @@ fn names(e: Expr, name: []const u8) bool {
     };
 }
 
-fn mentions(e: Expr, name: []const u8) bool {
+pub fn mentions(e: Expr, name: []const u8) bool {
     return switch (e) {
         .name => |n| std.mem.eql(u8, n, name),
         .literal => false,
@@ -705,7 +719,16 @@ fn mentions(e: Expr, name: []const u8) bool {
         .unary => |u| mentions(u.value, name),
         .binary => |b| mentions(b.left, name) or mentions(b.right, name),
         .index => |x| mentions(x.value, name) or mentions(x.index, name),
-        .part => |x| mentions(x.value, name) or mentions(x.start, name) or (if (x.end) |end| mentions(end, name) else false),
+        .part => |x| mentions(
+            x.value,
+            name,
+        ) or mentions(
+            x.start,
+            name,
+        ) or (if (x.end) |end| mentions(
+            end,
+            name,
+        ) else false),
         .conversion => |c| mentions(c.value, name),
         .fallback => |f| mentions(f.value, name) or mentions(f.other, name),
         .call => |c| any_mentions(c.args, name) or (if (c.receiver) |receiver| mentions(receiver.*, name) else false),
@@ -724,7 +747,7 @@ fn any_mentions(items: []const Expr, name: []const u8) bool {
 }
 
 // Every part of `e`, in the order it's worked out: what a part is made of comes before it
-fn collect(arena: Allocator, out: *std.ArrayList(Expr), e: Expr) Allocator.Error!void {
+pub fn collect(arena: Allocator, out: *std.ArrayList(Expr), e: Expr) Allocator.Error!void {
     switch (e) {
         .name, .literal => {},
         .field => |f| try collect(arena, out, f.value),
@@ -759,13 +782,14 @@ fn collect(arena: Allocator, out: *std.ArrayList(Expr), e: Expr) Allocator.Error
     try out.append(arena, e);
 }
 
-// `op` is a definition's, with `symbol` where `target` must be in `e`
-fn same(op: Expr, e: Expr, symbol: []const u8, target: []const u8) bool {
+// `op` is a definition's, with `symbol` where `target` must be in `e`. `x` and `&mut x` pass the same
+// value: which one a function writes depends on whether it holds a reference to it.
+pub fn same(op: Expr, e: Expr, symbol: []const u8, target: []const u8) bool {
     const eql = std.mem.eql;
     switch (op) {
         .name => |n| {
-            if (e != .name) return false;
-            return if (eql(u8, n, symbol)) eql(u8, e.name, target) else eql(u8, e.name, n);
+            if (eql(u8, n, symbol)) return names(e, target);
+            return e == .name and eql(u8, e.name, n);
         },
         .literal => |l| {
             if (e != .literal or std.meta.activeTag(l) != std.meta.activeTag(e.literal)) return false;
@@ -788,12 +812,10 @@ fn same(op: Expr, e: Expr, symbol: []const u8, target: []const u8) bool {
             symbol,
             target,
         ),
-        .borrow => |b| return e == .borrow and b.exclusive == e.borrow.exclusive and same(
-            b.value,
-            e.borrow.value,
-            symbol,
-            target,
-        ),
+        .borrow => |b| {
+            if (b.value == .name and eql(u8, b.value.name, symbol) and e == .name) return eql(u8, e.name, target);
+            return e == .borrow and b.exclusive == e.borrow.exclusive and same(b.value, e.borrow.value, symbol, target);
+        },
         .deref => |d| return e == .deref and same(d.*, e.deref.*, symbol, target),
         .unary => |u| return e == .unary and eql(u8, u.op, e.unary.op) and same(u.value, e.unary.value, symbol, target),
         .binary => |b| return e == .binary and eql(u8, b.op, e.binary.op) and
@@ -870,7 +892,7 @@ fn all_same(a: []const Expr, b: []const Expr, symbol: []const u8, target: []cons
     return true;
 }
 
-fn fmt_effect(e: Effect) std.fmt.Alt(Effect, write_effect) {
+pub fn fmt_effect(e: Effect) std.fmt.Alt(Effect, write_effect) {
     return .{ .data = e };
 }
 
@@ -885,7 +907,7 @@ fn write_effect(e: Effect, w: *std.Io.Writer) std.Io.Writer.Error!void {
     try w.writeAll(">");
 }
 
-fn fmt_value(v: Value) std.fmt.Alt(Value, write_value) {
+pub fn fmt_value(v: Value) std.fmt.Alt(Value, write_value) {
     return .{ .data = v };
 }
 
@@ -899,7 +921,7 @@ fn write_value(v: Value, w: *std.Io.Writer) std.Io.Writer.Error!void {
 const Shown = struct { e: Expr, symbol: []const u8, target: []const u8 };
 
 // A definition's operation as the function must write it, with `target` for `symbol`
-fn fmt_expr(e: Expr, symbol: []const u8, target: []const u8) std.fmt.Alt(Shown, write_expr) {
+pub fn fmt_expr(e: Expr, symbol: []const u8, target: []const u8) std.fmt.Alt(Shown, write_expr) {
     return .{ .data = .{ .e = e, .symbol = symbol, .target = target } };
 }
 
@@ -923,6 +945,7 @@ fn write_expr(x: Shown, w: *std.Io.Writer) std.Io.Writer.Error!void {
         .binary => |b| {
             try write_operand(sub(b.left, x), w);
             try w.print(" {s} ", .{b.op});
+            if (std.mem.eql(u8, b.op, "=")) return write_expr(sub(b.right, x), w);
             try write_operand(sub(b.right, x), w);
         },
         .index => |i| try w.print("{f}[{f}]", .{ fmt_shown(sub(i.value, x)), fmt_shown(sub(i.index, x)) }),

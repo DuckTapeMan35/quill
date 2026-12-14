@@ -28,7 +28,7 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
     for (program.diagnostics) |d| try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     if (found.items.len > 0) return .{ .rejected = found.items };
     // These name the function they're in, which says which file
-    for (try checker.check_program(alloc, program.structs, program.fns)) |d| {
+    for (try checker.check_program(alloc, program.structs, program.machines, program.fns)) |d| {
         try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     }
     if (found.items.len > 0) return .{ .rejected = found.items };

@@ -44,7 +44,7 @@ fn messages(alloc: std.mem.Allocator, path: []const u8) ![]const []const u8 {
     const program = try quill.lower.lower(alloc, &ms);
     for (program.diagnostics) |d| try out.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     if (out.items.len > 0) return out.items;
-    for (try quill.checker.check_program(alloc, program.structs, program.fns)) |d| {
+    for (try quill.checker.check_program(alloc, program.structs, program.machines, program.fns)) |d| {
         try out.append(alloc, d.message);
         if (d.help) |help| try out.append(alloc, help);
     }

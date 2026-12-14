@@ -1,0 +1,39 @@
+// exit: 3
+// States are only checked; nothing of them is in the program
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+    count: i64 = 0,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+fn lock(m: [&mut Mutex, Lock<unlocked -> locked>]) -> void {
+    m.held = true;
+}
+
+fn bump(m: [&mut Mutex, Lock<locked>]) -> void {
+    if (m.held) {
+        m.count += 1;
+    }
+}
+
+fn main() -> i64 {
+    m: [Mutex, Lock] = .{};
+    lock(&mut m);
+    bump(&mut m);
+    bump(&mut m);
+    bump(&mut m);
+    m.held = false;
+    return m.count;
+}

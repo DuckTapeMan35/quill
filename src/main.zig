@@ -67,7 +67,7 @@ fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
     for (program.diagnostics) |d| std.debug.print("{f}\n", .{d});
     // Checking what was only partly lowered gives misleading errors
     if (program.diagnostics.len > 0) return error.Reported;
-    const found = try quill.checker.check_program(alloc, program.structs, program.fns);
+    const found = try quill.checker.check_program(alloc, program.structs, program.machines, program.fns);
     for (found) |d| std.debug.print("{f}\n\n", .{d});
     if (found.len > 0) return error.Reported;
 }

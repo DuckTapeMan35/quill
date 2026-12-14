@@ -21,7 +21,7 @@ pub fn check(arena: Allocator, fns: []const FnDecl, diagnostics: *std.ArrayList(
     var s: System = .{ .arena = arena, .fns = fns, .diagnostics = diagnostics };
     try s.infer();
     for (fns) |*f| {
-        if (f.defines() != null) continue;
+        if (f.compile_time()) continue;
         s.self = f;
         try s.check_block(f.body orelse continue);
     }

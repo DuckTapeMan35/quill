@@ -501,7 +501,7 @@ const Gen = struct {
         );
         const f = g.find_fn(qualified).?;
         // A definition only exists at compile time
-        if (f.defines() != null) return;
+        if (f.compile_time()) return;
         g.begin_function(f);
         const ret = try g.return_llvm(f);
         g.ret_slot = if (eql(ret, "void")) null else "%ret";

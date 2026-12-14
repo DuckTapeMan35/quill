@@ -1,0 +1,26 @@
+// error: `lock` needs `m` to be `unlocked`, but it may be `locked`
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+fn lock(m: [&mut Mutex, Lock<unlocked -> locked>]) -> void {
+    m.held = true;
+}
+
+fn twice(m: [&mut Mutex, Lock<unlocked -> locked>]) -> void {
+    lock(m);
+    lock(m);
+}

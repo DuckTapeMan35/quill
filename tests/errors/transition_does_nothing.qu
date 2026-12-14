@@ -1,0 +1,16 @@
+// error: `opening` does nothing to `c` from `closed`
+Conn = states {
+    closed: [start, end],
+    retrying: u8,
+    open,
+};
+
+Socket = struct {
+    tries: u8 = 0,
+};
+
+fn opening(c: symbol<&mut Socket>) -> void: Conn<closed -> open> {}
+
+fn f(c: [&mut Socket, Conn<closed -> open>]) -> void {
+    c.tries = 1;
+}

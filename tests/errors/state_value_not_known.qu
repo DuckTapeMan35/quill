@@ -1,0 +1,12 @@
+// error: `n` in `retrying<n>` isn't known at compile time
+Conn = states {
+    closed: [start, end],
+    retrying: u8,
+    open,
+};
+
+Socket = struct {
+    tries: u8 = 0,
+};
+
+fn f(c: [&mut Socket, Conn<retrying<n>>]) -> void {}

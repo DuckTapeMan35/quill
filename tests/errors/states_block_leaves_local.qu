@@ -1,0 +1,29 @@
+// error: `m` can go out of scope while `locked`
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+// A block's locals go out of scope where it ends, even though `m` is declared again after it
+fn f() -> void {
+    {
+        m: [Mutex, Lock] = .{};
+        m.held = true;
+    }
+    {
+        m: [Mutex, Lock];
+        m = .{};
+    }
+}

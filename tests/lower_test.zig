@@ -211,9 +211,39 @@ test "a lowered signature is checked" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const program = try lower_src(arena.allocator(), "extern fn bad(b: &Bar) -> &Bar;\nBar = struct {};");
-    const found = try quill.checker.check_program(arena.allocator(), program.structs, program.fns);
+    const found = try quill.checker.check_program(arena.allocator(), program.structs, program.machines, program.fns);
     try std.testing.expectEqual(1, found.len);
     try std.testing.expectEqualStrings("`bad` returns a reference but doesn't say what it borrows from", found[0].message);
+}
+
+test "states, and the states written in effects, whatever the spaces" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(),
+        \\Conn = states { closed: [start, end], retrying: u8, open };
+        \\S = struct { t: u8 = 0, };
+        \\fn backing_off(c: symbol<&mut S>, n: u8) -> void: Conn<retrying< n >   ->retrying<n-1>> {
+        \\    c.t += 1;
+        \\}
+        \\fn f(c: [&mut S, Conn<retrying<-3> -> closed>]) -> void {
+        \\    c.t = 1;
+        \\}
+    );
+    try std.testing.expectEqual(0, program.diagnostics.len);
+    const conn = program.machines[0];
+    try std.testing.expectEqualStrings("Conn", conn.name);
+    try std.testing.expectEqual(3, conn.states.len);
+    try std.testing.expectEqualStrings("end", conn.states[0].effects[1].name);
+    try std.testing.expectEqualStrings("u8", conn.states[1].effects[0].name);
+    const transition = program.fns[0].transition().?;
+    try std.testing.expectEqualStrings("Conn", transition.name);
+    try std.testing.expectEqualStrings("retrying<n> -> retrying<n - 1>", transition.args[0]);
+    try std.testing.expect(program.fns[0].compile_time());
+    try std.testing.expectEqualStrings("retrying<-3> -> closed", program.fns[1].params[0].effects[1].args[0]);
+    // `c.t = 1;` writes `c.t`
+    const written = program.fns[1].body.?[0].evaluate;
+    try std.testing.expectEqualStrings("t", written.writes.?.field.name);
+    try std.testing.expect(written.into == null);
 }
 
 test "declarations, calls and borrows" {

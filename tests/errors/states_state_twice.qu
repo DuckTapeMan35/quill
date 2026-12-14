@@ -1,0 +1,6 @@
+// error: `Door` has the state `shut` twice
+Door = states {
+    shut,
+    open,
+    shut,
+};
