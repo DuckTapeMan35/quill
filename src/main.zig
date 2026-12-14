@@ -48,8 +48,14 @@ fn parse(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
     try out.flush();
 }
 
+// Installed, quill is `bin/quill` and the standard library `lib/std`, under the same prefix
+fn tools(init: std.process.Init, alloc: std.mem.Allocator) !quill.modules.Tools {
+    const bin = try std.process.executableDirPathAlloc(init.io, alloc);
+    return .{ .zig_exe = "zig", .std_dir = try std.fs.path.resolve(alloc, &.{ bin, "..", "lib", "std" }) };
+}
+
 fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !void {
-    const ms = switch (try quill.modules.load(alloc, init.io, path)) {
+    const ms = switch (try quill.modules.load(alloc, init.io, path, try tools(init, alloc))) {
         .modules => |ms| ms,
         .rejected => |problems| {
             for (problems) |p| std.debug.print("{s}\n", .{p});
@@ -73,7 +79,7 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
         "{s}.out",
         .{path},
     );
-    switch (try quill.compile.compile(alloc, init.io, "zig", path, out, .{})) {
+    switch (try quill.compile.compile(alloc, init.io, try tools(init, alloc), path, out, .{})) {
         .built => {},
         .rejected => |found| {
             for (found) |d| std.debug.print("{s}\n", .{d});

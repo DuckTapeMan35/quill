@@ -1,0 +1,7 @@
+// error: `main` calls `<stdlib.h>.abs`, which does `io`, so `main` does `io` too
+// C can do anything, so even `abs` is `io`
+const c = @cImport(@cInclude("stdlib.h"));
+
+fn main() -> c_int {
+    return c.abs(-3);
+}

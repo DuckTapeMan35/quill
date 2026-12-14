@@ -1,0 +1,16 @@
+// Reading a field through a reference copies it, so it passes by value
+const Point = struct {
+    x: i64,
+};
+
+fn take(n: i64) -> i64 {
+    return n;
+}
+
+fn get(p: &Point, xs: &[]i64) -> i64 {
+    return take(p.x) + take(xs.len);
+}
+
+fn main() -> i64 {
+    return 0;
+}

@@ -3,14 +3,17 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const ts = @import("tree-sitter");
 const parse = @import("parse.zig");
+const cimport = @import("cimport.zig");
 
 pub const Module = struct {
     id: []const u8,
     path: []const u8, // as messages show it
     src: []const u8,
     tree: *ts.Tree,
+    package: Package,
     imports: std.StringArrayHashMapUnmanaged(Import) = .empty, // `const shapes = @import(...)`
     decls: std.StringArrayHashMapUnmanaged(Decl) = .empty, // top-level functions and structs, and methods as `Point.area`
+    untranslated: std.StringArrayHashMapUnmanaged([]const u8) = .empty, // what C declares that can't be used yet, and why
 
     pub const Import = struct { id: []const u8, public: bool };
     pub const Decl = struct { kind: enum { function, structure }, public: bool };
@@ -26,6 +29,29 @@ pub const Module = struct {
     }
 };
 
+// Files whose namespaces are named from one directory: the program's, from the file being built, and
+// `std`'s, from its `std.qu`. A file imports only from its own package, or `std`.
+pub const Package = struct {
+    name: []const u8,
+    root: []const u8, // the path of its root file, whose namespace is the package's name
+
+    // `geo/shapes.qu` in the program is `geo.shapes`, and `fmt.qu` in `std` is `std.fmt`. The root file
+    // may be imported too, and is still the package's namespace. Null when the path is outside the
+    // package's directory.
+    fn id_of(p: Package, arena: Allocator, path: []const u8) Allocator.Error!?[]const u8 {
+        const relative = try std.fs.path.relativeAlloc(arena, "/", null, std.fs.path.dirname(p.root) orelse "", path);
+        if (std.mem.startsWith(u8, relative, "..") or std.fs.path.isAbsolute(relative)) return null;
+        if (std.mem.eql(u8, relative, std.fs.path.basename(p.root))) return p.name;
+        const dotted = try std.mem.replaceOwned(u8, arena, relative[0 .. relative.len - 3], "/", ".");
+        if (p.name.len == 0) return dotted;
+        return try std.fmt.allocPrint(arena, "{s}.{s}", .{ p.name, dotted });
+    }
+};
+
+// What loading needs from outside the program: `zig_exe`'s `zig cc` says where C headers are, and
+// `std_dir` holds the standard library
+pub const Tools = struct { zig_exe: []const u8, std_dir: []const u8 };
+
 pub const Modules = struct {
     list: []const Module,
     // Every function, struct and method by its name across the program, to tell whether a file other
@@ -37,7 +63,13 @@ pub const Modules = struct {
     // One file that imports nothing for tests, and for looking at a file on its own
     pub fn single(arena: Allocator, path: []const u8, src: []const u8, tree: *ts.Tree) Allocator.Error!Modules {
         const list = try arena.alloc(Module, 1);
-        list[0] = .{ .id = "", .path = path, .src = src, .tree = tree };
+        list[0] = .{
+            .id = "",
+            .path = path,
+            .src = src,
+            .tree = tree,
+            .package = .{ .name = "", .root = path },
+        };
         var problems: std.ArrayList([]const u8) = .empty;
         try collect_decls(arena, &list[0], &problems);
         var ms: Modules = .{ .list = list };
@@ -92,6 +124,9 @@ pub const Modules = struct {
                 continue;
             }
             const d = at.decls.get(name) orelse {
+                if (at.untranslated.get(name)) |why| {
+                    return .{ .problem = try std.fmt.allocPrint(arena, "`{s}` from `{s}` can't be used yet: {s}", .{ name, at.path, why }) };
+                }
                 if (first) return null;
                 return .{ .problem = try std.fmt.allocPrint(arena, "`{s}` declares no `{s}`", .{ at.path, name }) };
             };
@@ -171,113 +206,171 @@ pub const Loaded = union(enum) {
 
 // Reads `path`, then every file it imports, and every file those import. A file is read once
 // however many import it, and imports can go in circles, as in Zig.
-pub fn load(arena: Allocator, io: Io, path: []const u8) !Loaded {
-    var list: std.ArrayList(Module) = .empty;
-    var problems: std.ArrayList([]const u8) = .empty;
-    const root_dir = std.fs.path.dirname(path) orelse "";
-    try list.append(arena, try read(arena, io, path, "") orelse return .{
-        .rejected = &.{try std.fmt.allocPrint(arena, "{s}: can't be read", .{path})},
-    });
+pub fn load(arena: Allocator, io: Io, path: []const u8, tools: Tools) !Loaded {
+    var l: Loader = .{ .arena = arena, .io = io, .tools = tools };
+    const src = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max_size)) catch {
+        return .{ .rejected = &.{try std.fmt.allocPrint(arena, "{s}: can't be read", .{path})} };
+    };
+    try l.list.append(arena, .{ .id = "", .path = path, .src = src, .tree = try parse.parse(src), .package = .{ .name = "", .root = path } });
     var next: usize = 0;
-    while (next < list.items.len) : (next += 1) {
-        const m = &list.items[next];
+    while (next < l.list.items.len) : (next += 1) {
+        const m = &l.list.items[next];
         if (parse.syntax_error(m.tree)) |e| {
-            try problems.append(arena, try std.fmt.allocPrint(arena, "{s}:{f}", .{ m.path, e }));
+            try l.problems.append(arena, try std.fmt.allocPrint(arena, "{s}:{f}", .{ m.path, e }));
             continue;
         }
-        try collect_decls(arena, m, &problems);
+        try collect_decls(arena, m, &l.problems);
         const root = m.tree.rootNode();
         var i: u32 = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
-            if (kind_is(item, "import_declaration")) try import(
-                arena,
-                io,
-                &list,
-                &problems,
-                root_dir,
-                next,
-                item,
-            );
+            if (kind_is(item, "import_declaration")) try l.import(next, item);
         }
     }
-    if (problems.items.len > 0) {
-        for (list.items) |m| m.tree.destroy();
-        return .{ .rejected = problems.items };
+    if (l.problems.items.len > 0) {
+        for (l.list.items) |m| m.tree.destroy();
+        return .{ .rejected = l.problems.items };
     }
-    var ms: Modules = .{ .list = list.items };
+    var ms: Modules = .{ .list = l.list.items };
     try ms.collect_owners(arena);
     return .{ .modules = ms };
 }
 
-fn import(arena: Allocator, io: Io, list: *std.ArrayList(Module), problems: *std.ArrayList([]const u8), root_dir: []const u8, index: usize, item: ts.Node) !void {
-    const m = &list.items[index];
-    const value = item.childByFieldName("value").?;
-    const where = item.startPoint();
-    const arg = value.childByFieldName("arguments").?.namedChild(0);
-    if (!std.mem.eql(u8, m.text(value.childByFieldName("name").?), "@import") or arg == null or !kind_is(arg.?, "string")) {
-        return problem_at(
-            arena,
-            problems,
-            m,
-            where,
-            "a file's top level can only name an import, as in `const shapes = @import(\"shapes.qu\");`",
-        );
-    }
-    const written = m.text(arg.?);
-    const relative = written[1 .. written.len - 1];
-    if (!std.mem.endsWith(u8, relative, ".qu")) {
-        return problem_at(
-            arena,
-            problems,
-            m,
-            where,
-            try std.fmt.allocPrint(arena, "only files can be imported for now, like `@import(\"{s}.qu\")`", .{relative}),
-        );
-    }
-    const path = try std.fs.path.join(arena, &.{ std.fs.path.dirname(m.path) orelse "", relative });
-    const from_root = try std.fs.path.relativeAlloc(arena, "/", null, root_dir, path);
-    if (std.mem.startsWith(u8, from_root, "..") or std.fs.path.isAbsolute(from_root)) {
-        return problem_at(
-            arena,
-            problems,
-            m,
-            where,
-            try std.fmt.allocPrint(
-                arena,
+const max_size = 16 * 1024 * 1024;
+
+const Loader = struct {
+    arena: Allocator,
+    io: Io,
+    tools: Tools,
+    list: std.ArrayList(Module) = .empty,
+    problems: std.ArrayList([]const u8) = .empty,
+    c_include_dirs: ?[]const []const u8 = null,
+
+    // Importing reads more files onto `list`, so the importing file is known by its index
+    fn import(l: *Loader, index: usize, item: ts.Node) !void {
+        const m = &l.list.items[index];
+        const value = item.childByFieldName("value").?;
+        const where = item.startPoint();
+        const how = m.text(value.childByFieldName("name").?);
+        if (std.mem.eql(u8, how, "@cImport")) return l.c_import(index, item);
+        const arg = value.childByFieldName("arguments").?.namedChild(0);
+        if (!std.mem.eql(u8, how, "@import") or arg == null or !kind_is(arg.?, "string")) {
+            return l.problem(m, where, "a file's top level can only name an import, as in `const shapes = @import(\"shapes.qu\");`");
+        }
+        const written = m.text(arg.?);
+        const relative = written[1 .. written.len - 1];
+        if (std.mem.eql(u8, relative, "std")) {
+            const package: Package = .{
+                .name = "std",
+                .root = try std.fs.path.join(l.arena, &.{ l.tools.std_dir, "std.qu" }),
+            };
+            const missing = try std.fmt.allocPrint(l.arena, "the standard library should be at `{s}`, but it can't be read", .{package.root});
+            return l.open(index, item, package, package.root, missing);
+        }
+        if (!std.mem.endsWith(u8, relative, ".qu")) {
+            return l.problem(m, where, try std.fmt.allocPrint(
+                l.arena,
+                "a file is imported by its path, like `@import(\"{s}.qu\")`, and the standard library as `@import(\"std\")`",
+                .{relative},
+            ));
+        }
+        const path = try std.fs.path.join(l.arena, &.{ std.fs.path.dirname(m.path) orelse "", relative });
+        const id = try m.package.id_of(l.arena, path) orelse {
+            return l.problem(m, where, try std.fmt.allocPrint(
+                l.arena,
                 "`{s}` is outside the directory of the file being built, which imports can't reach",
                 .{relative},
-            ),
+            ));
+        };
+        if (m.package.name.len == 0 and (std.mem.eql(u8, id, "std") or std.mem.startsWith(u8, id, "std."))) {
+            return l.problem(m, where, try std.fmt.allocPrint(l.arena, "`{s}` would be named `{s}`, but `std` is the standard library's name", .{ relative, id }));
+        }
+        return l.open(
+            index,
+            item,
+            m.package,
+            path,
+            try std.fmt.allocPrint(l.arena, "`{s}` can't be read", .{relative}),
         );
     }
-    // The file being built may be imported too, and is still the empty namespace
-    const id = if (std.mem.eql(u8, from_root, std.fs.path.basename(list.items[0].path)))
-        ""
-    else
-        try std.mem.replaceOwned(u8, arena, from_root[0 .. from_root.len - 3], "/", ".");
-    const alias = m.text(item.childByFieldName("name").?);
-    try list.items[index].imports.put(arena, alias, .{ .id = id, .public = item.childByFieldName("visibility") != null });
-    for (list.items) |other| {
-        if (std.mem.eql(u8, other.id, id)) return;
+
+    // Reads `path` into `package`, unless an import read it already
+    fn open(l: *Loader, index: usize, item: ts.Node, package: Package, path: []const u8, missing: []const u8) !void {
+        const id = (try package.id_of(l.arena, path)).?;
+        if (try l.imported(index, item, id)) return;
+        const src = Io.Dir.cwd().readFileAlloc(l.io, path, l.arena, .limited(max_size)) catch {
+            return l.problem(&l.list.items[index], item.startPoint(), missing);
+        };
+        try l.list.append(l.arena, .{ .id = id, .path = path, .src = src, .tree = try parse.parse(src), .package = package });
     }
-    const imported = try read(arena, io, path, id) orelse {
-        return problem_at(
-            arena,
-            problems,
-            &list.items[index],
-            where,
-            try std.fmt.allocPrint(arena, "`{s}` can't be read", .{relative}),
-        );
-    };
-    try list.append(arena, imported);
+
+    // `const c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));` is a namespace of what the
+    // headers declare, named `<stdio.h, stdlib.h>` across the program. Files that import the same
+    // headers share it.
+    fn c_import(l: *Loader, index: usize, item: ts.Node) !void {
+        const m = &l.list.items[index];
+        const where = item.startPoint();
+        var headers: std.ArrayList([]const u8) = .empty;
+        const args = item.childByFieldName("value").?.childByFieldName("arguments").?;
+        var i: u32 = 0;
+        while (args.namedChild(i)) |arg| : (i += 1) {
+            if (kind_is(arg, "comment")) continue;
+            try headers.append(l.arena, included(m, arg) orelse return l.problem(m, where, c_import_usage));
+        }
+        if (headers.items.len == 0) return l.problem(m, where, c_import_usage);
+        const id = try std.fmt.allocPrint(l.arena, "<{s}>", .{try std.mem.join(l.arena, ", ", headers.items)});
+        if (try l.imported(index, item, id)) return;
+        const dirs = l.c_include_dirs orelse try cimport.include_dirs(l.arena, l.io, l.tools.zig_exe) orelse {
+            return l.problem(m, where, "C headers are found by asking `zig cc` where it looks, and it couldn't be run");
+        };
+        l.c_include_dirs = dirs;
+        switch (try cimport.translate(l.arena, dirs, headers.items)) {
+            .failed => |why| return l.problem(m, where, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` can't be imported: {s}",
+                .{ id, why },
+            )),
+            .source => |s| try l.list.append(l.arena, .{
+                .id = id,
+                .path = id,
+                .src = s.src,
+                .tree = try parse.parse(s.src),
+                .package = m.package,
+                .untranslated = s.untranslated,
+            }),
+        }
+    }
+
+    // Names the namespace `id` in the importing file, and says whether it's been read already
+    fn imported(l: *Loader, index: usize, item: ts.Node, id: []const u8) Allocator.Error!bool {
+        const m = &l.list.items[index];
+        try m.imports.put(l.arena, m.text(item.childByFieldName("name").?), .{
+            .id = id,
+            .public = item.childByFieldName("visibility") != null,
+        });
+        for (l.list.items) |other| {
+            if (std.mem.eql(u8, other.id, id)) return true;
+        }
+        return false;
+    }
+
+    fn problem(l: *Loader, m: *const Module, at: ts.Point, message: []const u8) Allocator.Error!void {
+        try problem_at(l.arena, &l.problems, m, at, message);
+    }
+};
+
+const c_import_usage = "`@cImport` takes the headers to include, as in `@cImport(@cInclude(\"stdio.h\"))`";
+
+// `@cInclude("stdio.h")`
+fn included(m: *const Module, node: ts.Node) ?[]const u8 {
+    if (!kind_is(node, "builtin_call") or !std.mem.eql(u8, m.text(node.childByFieldName("name").?), "@cInclude")) return null;
+    const arg = node.childByFieldName("arguments").?.namedChild(0) orelse return null;
+    if (!kind_is(arg, "string")) return null;
+    const written = m.text(arg);
+    return written[1 .. written.len - 1];
 }
 
 fn problem_at(arena: Allocator, problems: *std.ArrayList([]const u8), m: *const Module, at: ts.Point, message: []const u8) Allocator.Error!void {
     try problems.append(arena, try std.fmt.allocPrint(arena, "{s}:{d}:{d}: {s}", .{ m.path, at.row + 1, at.column + 1, message }));
-}
-
-fn read(arena: Allocator, io: Io, path: []const u8, id: []const u8) !?Module {
-    const src = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 * 1024 * 1024)) catch return null;
-    return .{ .id = id, .path = path, .src = src, .tree = try parse.parse(src) };
 }
 
 fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList([]const u8)) Allocator.Error!void {

@@ -1,0 +1,5 @@
+const std = @import("std");
+
+fn main() -> [io]: void {
+    std.io.print("hello, world\n");
+}

@@ -4,6 +4,9 @@ const config = @import("config");
 
 const io = std.testing.io;
 
+// The repository's own standard library
+const tools: quill.modules.Tools = .{ .zig_exe = config.zig_exe, .std_dir = "lib/std" };
+
 // A program that hangs fails, rather than stopping the whole run
 const seconds_allowed = 10;
 
@@ -75,7 +78,7 @@ test "each run program exits as its first line says" {
             const mode = if (debug) "debug" else "release";
             const exe = try std.fmt.allocPrint(alloc, "{s}/{s}-{s}", .{ out_dir, name[0 .. name.len - 3], mode });
             const path = try std.fmt.allocPrint(alloc, "tests/run/{s}", .{name});
-            switch (try quill.compile.compile(alloc, io, config.zig_exe, path, exe, .{ .debug = debug })) {
+            switch (try quill.compile.compile(alloc, io, tools, path, exe, .{ .debug = debug })) {
                 .built => {},
                 .rejected => |found| {
                     std.debug.print("FAIL run/{s}: rejected\n", .{name});

@@ -207,7 +207,7 @@ const ArrayParts = struct { length: []const u8, element: []const u8 };
 
 // "[4]Point" is 4 of "Point"; "[]Point" is a slice of them
 fn array_parts(name: []const u8) ?ArrayParts {
-    if (!std.mem.startsWith(u8, name, "[")) return null;
+    if (!std.mem.startsWith(u8, name, "[") or std.mem.startsWith(u8, name, "[*c]")) return null;
     const end = std.mem.indexOfScalar(u8, name, ']') orelse return null;
     return .{ .length = name[1..end], .element = name[end + 1 ..] };
 }
@@ -650,6 +650,7 @@ const System = struct {
             .field => |f| {
                 const t = try s.present(try s.type_of(f.value, null) orelse return null, "it has no fields") orelse return null;
                 if (array_parts(t.base()) != null and std.mem.eql(u8, f.name, "len")) return .{ .name = "i64" };
+                if (std.mem.eql(u8, f.name, "ptr")) if (try s.items_pointer(t)) |p| return p;
                 const st = s.find_struct(t.base()) orelse {
                     try s.report(try s.print("`{s}` has no fields, so it has no `{s}`", .{ t.base(), f.name }), null);
                     return null;
@@ -936,6 +937,14 @@ const System = struct {
                 try s.note_changes(f.other);
             },
         }
+    }
+
+    // `xs.ptr` is where a slice's items start, for C. Only what's owned or lent mutably can be written through it.
+    fn items_pointer(s: *System, t: Type) Allocator.Error!?Type {
+        const parts = array_parts(t.name) orelse return null;
+        if (parts.length.len > 0 or !s.is_type(parts.element)) return null;
+        const writable = t.wrapper == .own or t.wrapper == .refmut;
+        return .{ .name = try s.print("[*c]{s}{s}", .{ if (writable) "" else "const ", parts.element }) };
     }
 
     // An `i64`, or the integer type wanted if it holds the value: `-128` fits a `c_char`

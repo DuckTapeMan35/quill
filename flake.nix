@@ -56,7 +56,10 @@
               pkgs.nodejs
             ];
             # headers and library quill links against
-            buildInputs = [ pkgs.llvmPackages_22.llvm.dev ];
+            buildInputs = [
+              pkgs.llvmPackages_22.llvm.dev
+              pkgs.llvmPackages_22.libclang.lib
+            ];
           };
         }
       );

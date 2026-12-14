@@ -1,0 +1,6 @@
+// error: `<no_such_header.h>` can't be imported: 'no_such_header.h' file not found
+const c = @cImport(@cInclude("no_such_header.h"));
+
+fn main() -> i64 {
+    return 0;
+}

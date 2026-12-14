@@ -1,0 +1,7 @@
+// error: `<stdio.h>` declares no `no_such_function`
+const c = @cImport(@cInclude("stdio.h"));
+
+fn main() -> [io]: i64 {
+    c.no_such_function();
+    return 0;
+}

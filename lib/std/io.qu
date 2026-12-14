@@ -1,0 +1,16 @@
+// Declared by hand, since `@cImport` doesn't translate `void *` yet
+extern fn write(fd: c_int, bytes: [*c]const u8, count: usize) -> [io]: isize;
+
+// Writes `text` to standard output. Unlike Zig's `std.debug.print` it doesn't format yet, and what
+// can't be written is dropped.
+pub fn print(text: &[]u8) -> [io]: void {
+    i64 done = 0;
+    while (done < text.len) {
+        &[]u8 rest = &text[done..];
+        isize wrote = write(1, rest.ptr, @intCast(rest.len));
+        if (wrote <= 0) {
+            return;
+        }
+        done += @intCast(wrote);
+    }
+}

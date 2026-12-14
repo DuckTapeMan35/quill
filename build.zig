@@ -38,6 +38,7 @@ pub fn build(b: *std.Build) void {
     mod.addCSourceFile(.{ .file = parser_dir.path(b, "parser.c") });
     mod.addIncludePath(parser_dir);
     mod.linkSystemLibrary("LLVM", .{});
+    mod.linkSystemLibrary("clang", .{});
 
     // The runtime goes into every program's module as bitcode, one for each mode. It's built for the
     // baseline CPU, so LLVM can inline it into code built for this machine's.
@@ -71,6 +72,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     b.installArtifact(exe);
+    b.installDirectory(.{ .source_dir = b.path("lib/std"), .install_dir = .prefix, .install_subdir = "lib/std" });
 
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();

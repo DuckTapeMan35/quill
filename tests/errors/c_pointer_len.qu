@@ -1,0 +1,9 @@
+// error: `[*c]u8` has no fields, so it has no `len`
+// Only C knows how far a C pointer goes
+extern fn getenv(name: [*c]const u8) -> [*c]u8;
+
+fn main() -> i64 {
+    [*c]u8 home = getenv("HOME");
+    i64 n = home.len;
+    return 0;
+}

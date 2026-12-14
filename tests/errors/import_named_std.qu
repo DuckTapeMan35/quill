@@ -1,0 +1,6 @@
+// error: `std/thing.qu` would be named `std.thing`, but `std` is the standard library's name
+const thing = @import("std/thing.qu");
+
+fn main() -> i64 {
+    return 0;
+}

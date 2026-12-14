@@ -1,0 +1,11 @@
+// error: takes `[*c]u8` as `out`, but it's given `[*c]const u8`
+// A `&` slice is only read, so C gets a pointer it can only read through
+extern fn fill(out: [*c]u8) -> [io]: void;
+
+fn give(bytes: &[]u8) -> [io]: void {
+    fill(bytes.ptr);
+}
+
+fn main() -> [io]: i64 {
+    return 0;
+}

@@ -1,7 +1,11 @@
 const std = @import("std");
 const quill = @import("quill");
+const config = @import("config");
 
 const io = std.testing.io;
+
+// The repository's own standard library
+const tools: quill.modules.Tools = .{ .zig_exe = config.zig_exe, .std_dir = "lib/std" };
 
 const File = struct { name: []const u8, path: []const u8, src: []const u8 };
 
@@ -32,7 +36,7 @@ fn expected_error(src: []const u8) ?[]const u8 {
 // Messages and helps from the first stage that reported anything, for a file and what it imports
 fn messages(alloc: std.mem.Allocator, path: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
-    const ms = switch (try quill.modules.load(alloc, io, path)) {
+    const ms = switch (try quill.modules.load(alloc, io, path, tools)) {
         .modules => |ms| ms,
         .rejected => |problems| return problems,
     };
@@ -89,4 +93,12 @@ test "valid programs check clean" {
 
 test "each error program reports its error" {
     try check_dir("errors", true);
+}
+
+test "headers imported alike are translated once" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const ms = (try quill.modules.load(arena.allocator(), io, "tests/valid/c_import.qu", tools)).modules;
+    defer ms.deinit();
+    try std.testing.expectEqual(2, ms.list.len);
 }

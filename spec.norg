@@ -95,6 +95,7 @@
   - An extern is named after its file like anything else, but linked by its own name, so two files can
     declare the same C function.
   - Not built yet: `@import("std")`.
+
 * C types
   Quill has Zig's C types, so values pass to C and back unchanged. They're sized as C has them on
   x86-64 Linux, the only target for now.
@@ -111,6 +112,8 @@
   - A string literal has a null byte after its bytes, which its length leaves out. Where a
     `[*c]const u8` is wanted, the literal is given as it is.
   - Not built yet: indexing or dereferencing a C pointer, `&x` as a C pointer, and a slice's `.ptr`.
+  - `xs.ptr` is where a slice's items start, as a C pointer: `[*c]T` for an owned or `&mut` slice,
+    `[*c]const T` otherwise. Arrays don't have it, and C pointers have no `len`.
   @code quill
   extern fn puts(s: [*c]const u8) -> [io]: c_int;
   extern fn strtol(s: [*c]const u8, end: [*c][*c]u8, base: c_int) -> c_long;
@@ -121,6 +124,43 @@
       return @intCast(n);
   }
   @end
+* Importing C
+  As in Zig, `@cImport` brings in what C headers declare:
+  @code quill
+  const c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));
+
+  fn main() -> [io]: i64 {
+      c.puts("hello, world");
+      return 0;
+  }
+  @end
+  - The headers are read with libclang, from where `zig cc` looks for them, so they match the C
+    library programs are linked with.
+  - Each C function becomes a `pub extern fn` in a namespace named `<stdio.h, stdlib.h>` across the
+    program. Files that import the same headers share it.
+  - C can do anything, so every C function does `io`. Like any extern it's irrevocable, and it can't
+    have an undo.
+  - `char` is `u8`, so a C string is `[*c]const u8`. `size_t` is `usize`, and `ssize_t` and
+    `ptrdiff_t` are `isize`. An enum is its integer type, and an array parameter is a C pointer.
+  - What can't be translated yet is left out, and using it says why: variadic functions, `void *`,
+    pointers to structs, `float`, `_Bool`, and functions the header defines.
+
+* The standard library
+  `@import("std")` brings in the standard library. It's Quill files like any other, installed in
+  `lib/std` beside `bin/quill`, and found from where the compiler is.
+  @code quill
+  const std = @import("std");
+
+  fn main() -> [io]: void {
+    std.io.print("hello, world\n");
+  }
+  @end
+  - Files are grouped into packages, each named from one directory: the program's from the file being
+    built, and `std` from `std.qu`. A file can import only inside its own package, and `std` from
+    anywhere. No file of the program can be named `std` or `std.something`.
+  - It's split by effect: what does `io` is in `std.io`. `std.io.print(text: &[]u8)` writes to
+    standard output; it doesn't format yet, which needs generics.
+
 * Body syntax
   - Source files use the `.qu` extension.
   - Local declarations are effects, then a name: `own<Bar> bar = try Bar.init();`,
@@ -407,6 +447,10 @@
      is expected is an error, as with `&mut x`. Borrowing it again (`show(&r)`) works from either kind,
      but a `&mut` can't be taken from a `&`.
    - Passing `&mut x` where `&` is expected is an error, not a silent conversion.
+   - A reference parameter can be passed on as it is (`len(r)`) or borrowed again (`len(&r)`), but a `&mut`
+     can't be taken from a `&`.
+   - Passing `r.x` where a value is wanted copies what's read through `r`; only passing `r` itself
+     passes the reference.
 
 ** References that outlive the call
    - `&Bar r = &x;` and `&mut Bar r = &mut x;` create local references, which follow the same rules as

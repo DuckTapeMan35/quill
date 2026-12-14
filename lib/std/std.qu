@@ -1,0 +1,3 @@
+// The standard library: Quill files like any other, installed next to the compiler and imported as
+// `@import("std")`. It's split by effect, so what does `io` is in `std.io`.
+pub const io = @import("io.qu");

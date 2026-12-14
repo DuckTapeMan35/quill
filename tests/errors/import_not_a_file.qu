@@ -1,5 +1,5 @@
-// error: only files can be imported for now, like `@import("std.qu")`
-const std = @import("std");
+// error: a file is imported by its path, like `@import("shapes.qu")`, and the standard library as `@import("std")`
+const shapes = @import("shapes");
 
 fn main() -> i64 {
     return 0;

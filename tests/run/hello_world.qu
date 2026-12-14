@@ -1,0 +1,7 @@
+// exit: 0
+// stdout: hello, world\n
+const std = @import("std");
+
+fn main() -> [io]: void {
+    std.io.print("hello, world\n");
+}

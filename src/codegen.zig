@@ -1162,9 +1162,11 @@ const Gen = struct {
             .identifier, .self, .index_expression, .dereference_expression => return g.read(try g.place(node) orelse return null, want),
             .field_expression => {
                 const base = try g.base_of(node) orelse return null;
-                if (eql(g.text(node.childByFieldName("field").?), "len")) {
+                const name = g.text(node.childByFieldName("field").?);
+                if (eql(name, "len")) {
                     if (try g.length_of(base)) |len| return .{ .text = len, .ty = i64_ty };
                 }
+                if (eql(name, "ptr") and base.ty == .slice) return .{ .text = try g.slice_part(base, 0), .ty = .c_pointer };
                 return g.read(try g.field(base, node) orelse return null, want);
             },
             .parenthesized_expression => return g.expr(node.namedChild(0).?, want),

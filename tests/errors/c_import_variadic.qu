@@ -1,0 +1,7 @@
+// error: `printf` from `<stdio.h>` can't be used yet: it takes any number of arguments
+const c = @cImport(@cInclude("stdio.h"));
+
+fn main() -> [io]: i64 {
+    c.printf("hello\n");
+    return 0;
+}

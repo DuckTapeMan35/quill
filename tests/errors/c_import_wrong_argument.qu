@@ -1,0 +1,7 @@
+// error: takes `[*c]const u8` as `__s`, but it's given `i64`
+const c = @cImport(@cInclude("stdio.h"));
+
+fn main() -> [io]: i64 {
+    c.puts(5);
+    return 0;
+}

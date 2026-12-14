@@ -17,9 +17,9 @@ pub const Options = struct {
 };
 
 // Builds `path`, and every file it imports
-pub fn compile(alloc: std.mem.Allocator, io: Io, zig_exe: []const u8, path: []const u8, out: []const u8, options: Options) !Result {
+pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []const u8, out: []const u8, options: Options) !Result {
     var found: std.ArrayList([]const u8) = .empty;
-    const ms = switch (try modules.load(alloc, io, path)) {
+    const ms = switch (try modules.load(alloc, io, path, tools)) {
         .modules => |ms| ms,
         .rejected => |problems| return .{ .rejected = problems },
     };
@@ -41,7 +41,7 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, zig_exe: []const u8, path: []co
         return .{ .backend_failed = message };
     }
     defer Io.Dir.cwd().deleteFile(io, object_path) catch {};
-    const result = try std.process.run(alloc, io, .{ .argv = &.{ zig_exe, "cc", "-o", out, object_path } });
+    const result = try std.process.run(alloc, io, .{ .argv = &.{ tools.zig_exe, "cc", "-o", out, object_path } });
     const linked = switch (result.term) {
         .exited => |code| code == 0,
         else => false,

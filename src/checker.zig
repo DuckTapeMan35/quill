@@ -1316,7 +1316,7 @@ const Checker = struct {
 
     fn passed_kind(c: *Checker, a: Arg) Arg.Kind {
         return switch (a) {
-            .value => |x| c.ref_kind(x) orelse .value,
+            .value => |x| c.kind_at(x) orelse .value,
             else => std.meta.activeTag(a),
         };
     }
