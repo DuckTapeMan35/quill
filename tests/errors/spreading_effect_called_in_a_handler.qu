@@ -1,0 +1,20 @@
+// error: `f` can do `db`: it calls `run`, which can
+extern fn prepare(sql: &[]u8) -> void: [io];
+extern fn step(sql: &[]u8) -> void: [io];
+extern fn fetch() -> !void;
+
+fn querying(sql: symbol<&[]u8>) -> void: effect<spreads<db>> {
+    prepare(sql);
+    step(sql);
+}
+
+fn run() -> void: [db, io] {
+    prepare("x");
+    step("x");
+}
+
+fn f() -> void: [io] {
+    fetch() catch {
+        run();
+    };
+}

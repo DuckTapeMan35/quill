@@ -12,6 +12,7 @@ pub const compile = @import("compile.zig");
 pub const effects = @import("effects.zig");
 pub const assigned = @import("assigned.zig");
 pub const machines = @import("machines.zig");
+pub const calls = @import("calls.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

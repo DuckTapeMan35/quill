@@ -1,0 +1,8 @@
+// error: `db` is an effect calls can do, so it goes after the type a function returns
+fn querying(x: symbol<i64>) -> void: effect<spreads<db>> {
+    x + 1;
+}
+
+Row = struct {
+    id: [i64, db],
+};

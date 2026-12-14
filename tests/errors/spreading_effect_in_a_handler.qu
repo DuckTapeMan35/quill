@@ -1,0 +1,16 @@
+// error: `f` can do `db`: it does what `querying` defines
+extern fn prepare(sql: &[]u8) -> void: [io];
+extern fn step(sql: &[]u8) -> void: [io];
+extern fn fetch() -> !void;
+
+fn querying(sql: symbol<&[]u8>) -> void: effect<spreads<db>> {
+    prepare(sql);
+    step(sql);
+}
+
+fn f() -> void: [io] {
+    prepare("x");
+    fetch() catch {
+        step("x");
+    };
+}

@@ -1,0 +1,4 @@
+// error: `d` defines `db`, which calls can do, so `n` must be a `symbol<...>`
+fn d(sql: symbol<&[]u8>, n: i64) -> void: effect<spreads<db>> {
+    n;
+}

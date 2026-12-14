@@ -1589,7 +1589,16 @@ const Lowerer = struct {
             var i: u32 = 0;
             while (arguments.namedChild(i)) |arg| : (i += 1) {
                 // `from<list>` names parameters, `undo<remove>` a function, `effect<log>` the effect a
-                // definition defines, and `mul<100>` gives a value
+                // definition defines, and `mul<100>` gives a value. `effect<spreads<db>>` is `db`, marked.
+                if (eql(name, "effect") and kind(arg) == .effect and eql(l.text(arg.childByFieldName("name") orelse arg), "spreads")) {
+                    const spread = modules.spread_effect(l.modules.of(arg), arg) orelse {
+                        try l.report(arg, "a spreading effect is defined with its name, like `effect<spreads<db>>`");
+                        continue;
+                    };
+                    try args.append(l.arena, try l.modules.of(arg).qualify(l.arena, l.text(spread)));
+                    try args.append(l.arena, "spreads");
+                    continue;
+                }
                 const written = l.text(arg);
                 try args.append(l.arena, if (eql(name, "from") or kind(arg) != .effect)
                     written

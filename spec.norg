@@ -845,6 +845,37 @@
     define a transition.
   - States are declared at the top of a file and shared with `pub`, like structs: `sync.Lock<unlocked>`.
 
+* Spreading effects
+  An effect a call may do, as it may do `io`. It's defined like an effect on values, marked `spreads`:
+
+  @code quill
+  fn querying(sql: symbol<&[]u8>) -> void: effect<spreads<db>> {
+      sqlite_exec(sql);
+  }
+
+  fn load() -> !User: [db, io] {
+      try sqlite_exec("select * from users");
+      ...
+  }
+
+  fn page() -> !void: [db, io] {
+      try load();
+  }
+  @end
+
+  - A function can do `db`, and must say it after the type it returns, when it calls a function that says
+    `db`, caught or not, or when it does what a definition of `db` does. Its callers then say `db` too.
+    Saying it without doing it is allowed. Callers only read signatures.
+  - A definition's operations count when they're done in order on one path. Each parameter stands for
+    anything, but for the same thing each time it's named: `prepare(sql); step(sql);` is done by
+    `prepare("x"); step("x");`, and not by `prepare("x"); step("y");`.
+  - A definition's parameters are all `symbol<...>`, since a spreading effect takes no values yet. Its
+    body is one list of operations: it doesn't branch, loop, declare locals or return. An effect may have
+    several definitions, and doing any one of them counts.
+  - An effect is either on values or on calls, never both. A spreading effect can't go on a parameter,
+    a local, a field or a return value, and an effect on values can't go on a call.
+  - Like other effects, a spreading effect is `pub` to be used from another file, as `store.db`.
+
 * Error messages
   Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering
   and codegen errors give a line and column; the checker's name the function, and will give a line and

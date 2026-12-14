@@ -1,0 +1,6 @@
+// error: `d` branches, but what `db` does is one list of operations
+fn d(x: symbol<i64>) -> void: effect<spreads<db>> {
+    if (x > 0) {
+        x;
+    }
+}

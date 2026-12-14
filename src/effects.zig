@@ -11,7 +11,8 @@ const StructDecl = syntax.StructDecl;
 
 pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
     var s: System = .{ .arena = arena, .fns = fns, .diagnostics = diagnostics };
-    for (fns) |*f| if (f.defines()) |name| {
+    // Spreading effects are on calls, which the calls system checks
+    for (fns) |*f| if (f.defines()) |name| if (!f.spreads()) {
         const d = try s.definitions.getOrPut(arena, name);
         if (!d.found_existing) d.value_ptr.* = .empty;
         try d.value_ptr.append(arena, f);
@@ -25,7 +26,7 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         s.where = try s.print("fn {s}", .{f.name});
         try s.only_on_values(f.returns);
         if (f.defines() != null) {
-            try s.check_definition(f);
+            if (!f.spreads()) try s.check_definition(f);
         } else if (f.transition() == null) {
             for (f.params) |p| if (symbol_of(p.effects) != null) {
                 try s.report(try s.print("`{s}` is a `symbol<...>`, which only an effect or transition definition has", .{p.name}), null);

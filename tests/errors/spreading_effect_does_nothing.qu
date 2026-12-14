@@ -1,0 +1,2 @@
+// error: `d` does nothing, so it can't be told when `db` is done
+fn d(x: symbol<i64>) -> void: effect<spreads<db>> {}

@@ -1,0 +1,14 @@
+pub extern fn sqlite_exec(sql: &[]u8) -> !void: [io];
+
+pub fn querying(sql: symbol<&[]u8>) -> void: effect<spreads<db>> {
+    sqlite_exec(sql);
+}
+
+pub Users = struct {
+    count: i64 = 0,
+
+    pub fn load(self: &mut Users) -> !void: [db, io] {
+        try sqlite_exec("select count(*) from users");
+        self.count += 1;
+    }
+};

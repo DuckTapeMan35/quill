@@ -454,7 +454,13 @@ fn effect_argument(m: *const Module, effect: ts.Node) ?[]const u8 {
     if (!std.mem.eql(u8, m.text(name), "effect")) return null;
     const arguments = effect.namedChild(1) orelse return null;
     const arg = arguments.namedChild(0) orelse return null;
-    return m.text(arg);
+    return m.text(spread_effect(m, arg) orelse arg);
+}
+
+pub fn spread_effect(m: *const Module, arg: ts.Node) ?ts.Node {
+    const name = arg.childByFieldName("name") orelse return null;
+    if (!std.mem.eql(u8, m.text(name), "spreads")) return null;
+    return (arg.namedChild(1) orelse return null).namedChild(0);
 }
 
 fn kind_is(node: ts.Node, name: []const u8) bool {

@@ -1,0 +1,10 @@
+// error: `load` can do `db`: it does what `querying` defines
+extern fn sqlite_exec(sql: &[]u8) -> !void: [io];
+
+fn querying(sql: symbol<&[]u8>) -> void: effect<spreads<db>> {
+    sqlite_exec(sql);
+}
+
+fn load() -> !void: [io] {
+    try sqlite_exec("select 1");
+}

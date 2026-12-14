@@ -1,0 +1,4 @@
+// error: a spreading effect is defined with its name, like `effect<spreads<db>>`
+fn d(x: symbol<i64>) -> void: effect<spreads> {
+    x;
+}

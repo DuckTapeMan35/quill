@@ -1,0 +1,6 @@
+// error: `log` is an effect on values, so it can't be put on a call
+fn logging(x: symbol<i64>) -> void: effect<log> {
+    x + 2;
+}
+
+fn f() -> void: [log] {}

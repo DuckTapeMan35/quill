@@ -7,6 +7,7 @@ const types = @import("types.zig");
 const defined_effects = @import("effects.zig");
 const defined_states = @import("machines.zig");
 const assigned = @import("assigned.zig");
+const defined_calls = @import("calls.zig");
 
 const Allocator = std.mem.Allocator;
 const Effect = syntax.Effect;
@@ -222,6 +223,7 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, machines: []
     try errors.check(arena, fns, &diagnostics);
     try defined_effects.check(arena, structs, fns, &diagnostics);
     try defined_states.check(arena, structs, machines, fns, &diagnostics);
+    try defined_calls.check(arena, structs, fns, &diagnostics);
     try assigned.check(arena, fns, &diagnostics);
     return diagnostics.items;
 }

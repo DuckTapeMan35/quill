@@ -1,0 +1,58 @@
+// An effect calls can do, as they can do `io`. A function that does what its definition does, or calls a
+// function that says it, must say it too; saying it without doing it is allowed.
+store = @import("modules/store.qu");
+
+extern fn prepare(sql: &[]u8) -> void: [io];
+extern fn step(sql: &[]u8) -> void: [io];
+
+fn querying(sql: symbol<&[]u8>) -> void: effect<spreads<db>> {
+    prepare(sql);
+    step(sql);
+}
+
+fn run(sql: &[]u8) -> void: [db, io] {
+    prepare(sql);
+    step(sql);
+}
+
+// The other order isn't what `db` is
+fn backwards() -> void: [io] {
+    step("x");
+    prepare("x");
+}
+
+// Nor is each on its own path
+fn one_or_the_other(first: bool) -> void: [io] {
+    if (first) {
+        prepare("x");
+        return;
+    }
+    step("x");
+}
+
+// Nor stepping something other than what was prepared
+fn mixed_up() -> void: [io] {
+    prepare("x");
+    step("y");
+}
+
+fn page() -> void: [db, io] {
+    run("select 1");
+}
+
+// Saying it without doing it is allowed
+fn quiet() -> i64: [db] {
+    return 2;
+}
+
+// Effects from another file are named after it, and a method's are read from its signature
+fn users() -> i64: [store.db, io] {
+    u: store.Users = .{};
+    u.load() catch {};
+    return u.count;
+}
+
+fn main() -> i64: [db, store.db, io] {
+    page();
+    return quiet() + users();
+}

@@ -1,0 +1,16 @@
+// error: `a` can do `db`: it does what `querying` defines
+extern fn prepare(sql: &[]u8) -> void: [io];
+extern fn step(sql: &[]u8) -> void: [io];
+
+fn querying(sql: symbol<&[]u8>) -> void: effect<spreads<db>> {
+    prepare(sql);
+    step(sql);
+}
+
+fn a(sql: &[]u8, again: bool) -> void: [io] {
+    prepare(sql);
+    if (again) {
+        prepare("y");
+    }
+    step(sql);
+}

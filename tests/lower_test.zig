@@ -246,6 +246,25 @@ test "states, and the states written in effects, whatever the spaces" {
     try std.testing.expect(written.into == null);
 }
 
+test "a spreading effect is named, and marked" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(),
+        \\fn querying(sql: symbol<&[]u8>) -> void: effect<spreads<db>> {
+        \\    run(sql);
+        \\}
+        \\fn log(msg: symbol<&[]u8>) -> void: effect {
+        \\    run(msg);
+        \\}
+        \\fn run(sql: &[]u8) -> void {}
+    );
+    try std.testing.expectEqual(0, program.diagnostics.len);
+    try std.testing.expectEqualStrings("db", program.fns[0].defines().?);
+    try std.testing.expect(program.fns[0].spreads());
+    try std.testing.expectEqualStrings("log", program.fns[1].defines().?);
+    try std.testing.expect(!program.fns[1].spreads());
+}
+
 test "declarations, calls and borrows" {
     try expect_body(
         \\fn f() -> !void {

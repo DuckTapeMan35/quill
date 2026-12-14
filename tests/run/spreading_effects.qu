@@ -1,0 +1,17 @@
+// exit: 5
+// stdout: shown\nshown\n
+// A spreading effect is only checked; its definition isn't in the program
+std = @import("std");
+
+fn printing(text: symbol<&[]u8>) -> void: effect<spreads<shown>> {
+    std.io.print(text);
+}
+
+fn show(n: i64) -> i64: [shown, io] {
+    std.io.print("shown\n");
+    return n;
+}
+
+fn main() -> i64: [shown, io] {
+    return show(2) + show(3);
+}

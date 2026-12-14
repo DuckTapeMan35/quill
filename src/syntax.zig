@@ -270,9 +270,17 @@ pub const FnDecl = struct {
     pub fn defines(f: FnDecl) ?[]const u8 {
         for (f.effects) |e| {
             if (!std.mem.eql(u8, e.name, "effect")) continue;
-            return if (e.args.len == 1) e.args[0] else f.name;
+            return if (e.args.len > 0) e.args[0] else f.name;
         }
         return null;
+    }
+
+    // `-> void: effect<spreads<db>>` defines an effect of calls, which spreads to their callers
+    pub fn spreads(f: FnDecl) bool {
+        for (f.effects) |e| {
+            if (std.mem.eql(u8, e.name, "effect") and e.args.len == 2 and std.mem.eql(u8, e.args[1], "spreads")) return true;
+        }
+        return false;
     }
 
     // `-> void: Lock<unlocked -> locked>` defines a way for a value to go from one state to another
