@@ -1,5 +1,5 @@
 // `n: i64;` and `n: i64 = undefined;` are the same: no value yet
-const Point = struct {
+Point = struct {
     x: i64,
     y: i64,
 };

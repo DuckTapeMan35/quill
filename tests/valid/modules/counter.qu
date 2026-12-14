@@ -1,5 +1,5 @@
 // Imported by `imports.qu`
-pub const Counter = struct {
+pub Counter = struct {
     n: i64 = 0,
 
     pub fn bump(self: &mut Counter) -> void {

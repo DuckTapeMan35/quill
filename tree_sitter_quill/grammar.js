@@ -33,10 +33,10 @@ module.exports = grammar({
 
     _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration, $.import_declaration),
 
-    // const shapes = @import("shapes.qu");   as in Zig, a file is a namespace of what it declares `pub`
+    // shapes = @import("shapes.qu");   as in Zig, a file is a namespace of what it declares `pub`. Nothing
+    // at the top of a file can be changed, so unlike Zig nothing there says `const`.
     import_declaration: ($) => seq(
       optional(field('visibility', 'pub')),
-      'const',
       field('name', $.identifier),
       '=',
       field('value', $.builtin_call),
@@ -45,11 +45,10 @@ module.exports = grammar({
 
     comment: (_) => token(seq('//', /.*/)),
 
-    // const Bar = struct { x: i64 = 0, fn init() -> Bar { ... } };
-    // const File = struct: own { fd: i64 };   every File needs cleanup, so it's always `~File`
+    // Bar = struct { x: i64 = 0, fn init() -> Bar { ... } };
+    // File = struct: own { fd: i64 };   effects on every File: it needs cleanup, so it's always `~File`
     struct_declaration: ($) => seq(
       optional(field('visibility', 'pub')),
-      'const',
       field('name', $.identifier),
       '=',
       'struct',

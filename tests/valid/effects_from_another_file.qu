@@ -1,5 +1,5 @@
 // An effect is named as its file's other declarations are
-const telemetry = @import("modules/telemetry.qu");
+telemetry = @import("modules/telemetry.qu");
 
 fn forwards(text: [&[]u8, telemetry.log]) -> void: [io] {
     telemetry.report(text);

@@ -34,7 +34,8 @@
 
 "fn" @keyword.function
 "struct" @keyword.type
-["const" "pub" "extern"] @keyword.modifier
+["pub" "extern"] @keyword.modifier
+(constant) @keyword.modifier
 ["if" "else" "switch"] @keyword.conditional
 ["while" "for" "break" "continue"] @keyword.repeat
 "return" @keyword.return
@@ -47,6 +48,7 @@
 (char) @character
 (boolean) @boolean
 (null) @constant.builtin
+(undefined) @constant.builtin
 (comment) @comment @spell
 
 ["=" "+=" "-=" "*=" "/=" "==" "!=" "<" ">" "<=" ">=" "+" "-" "*" "/" "%" "&&" "||" "&" "->"]

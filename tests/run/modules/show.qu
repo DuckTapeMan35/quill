@@ -1,5 +1,5 @@
 // Imports go in circles too: this file and `shapes.qu` import each other
-const shapes = @import("shapes.qu");
+shapes = @import("shapes.qu");
 
 pub extern fn putchar(c: u8) -> void: [io];
 

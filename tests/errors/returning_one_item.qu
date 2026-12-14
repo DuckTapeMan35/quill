@@ -7,6 +7,6 @@ fn first() -> !~File {
     return files[0];
 }
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 };

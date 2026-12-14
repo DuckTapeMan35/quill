@@ -1,6 +1,6 @@
 // error: `r` is a `&` reference, so it can't be written through
 // Taken through a `&`, an item that's a `&mut` can only be read through
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

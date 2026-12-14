@@ -11,6 +11,6 @@ fn f() -> !void {
     show(&files);
 }
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 };

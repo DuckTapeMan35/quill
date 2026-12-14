@@ -1,5 +1,5 @@
 // error: `p` may still be Live at exit, so it leaks
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

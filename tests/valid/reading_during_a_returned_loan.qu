@@ -13,11 +13,11 @@ fn f(list: &mut List) -> void {
     advance(&mut c);
 }
 
-const List = struct {
+List = struct {
     len: i64 = 0,
 };
 
-const Cursor = struct {
+Cursor = struct {
     list: &mut List,
     at: i64 = 0,
 };

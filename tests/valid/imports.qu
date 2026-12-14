@@ -1,5 +1,5 @@
 // Ownership and types work across files: a `Counter` made in `counter.qu` is freed there
-const counter = @import("modules/counter.qu");
+counter = @import("modules/counter.qu");
 
 fn main(alloc: Allocator) -> !void {
     c: own<*counter.Counter> = try counter.start(alloc);

@@ -7,6 +7,6 @@ fn report(b: &Bar) -> void: irrevocable {
     try check(b);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

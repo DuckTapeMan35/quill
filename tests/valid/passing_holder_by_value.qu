@@ -16,14 +16,14 @@ fn f(list: &mut List) -> i64 {
     return n + list.len;
 }
 
-const List = struct {
+List = struct {
     len: i64 = 0,
 };
 
-const View = struct {
+View = struct {
     list: &List,
 };
 
-const Cursor = struct {
+Cursor = struct {
     list: &mut List,
 };

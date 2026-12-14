@@ -1,10 +1,10 @@
 extern fn make() -> !own<*Holder>;
 
-const Bytes = struct {
+Bytes = struct {
     n: i64 = 0,
 };
 
-const Holder = struct {
+Holder = struct {
     data: own<*Bytes>,
 };
 

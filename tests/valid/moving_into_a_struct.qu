@@ -9,11 +9,11 @@ fn f(alloc: Allocator) -> !void {
     Buffer.deinit(w.inner, alloc);
 }
 
-const Bytes = struct {
+Bytes = struct {
     n: i64 = 0,
 };
 
-const Buffer = struct {
+Buffer = struct {
     data: own<*Bytes>,
     len: i64 = 0,
 
@@ -22,6 +22,6 @@ const Buffer = struct {
     }
 };
 
-const Wrapper = struct {
+Wrapper = struct {
     inner: Buffer,
 };

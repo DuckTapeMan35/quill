@@ -7,6 +7,6 @@ fn sum(points: &[]Point) -> i64 {
     return total;
 }
 
-const Point = struct {
+Point = struct {
     x: i64 = 0,
 };

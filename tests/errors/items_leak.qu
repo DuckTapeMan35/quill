@@ -6,6 +6,6 @@ fn f() -> !void {
     files: [2]~File = .{ try open(), try open() };
 }
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 };

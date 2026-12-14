@@ -1,11 +1,11 @@
 // exit: 7
 // A `keeps` parameter is the caller's own value: what `refill` puts in `buf.data` is in the caller's
 // `buf` afterwards, and a failed `refill` leaves the caller's `buf` as it was. `fill` gets the same `buf`.
-const Bytes = struct {
+Bytes = struct {
     n: i64 = 1,
 };
 
-const Buffer = struct {
+Buffer = struct {
     data: own<*Bytes>,
 
     pub fn deinit(self: [Buffer, frees], alloc: Allocator) -> void {

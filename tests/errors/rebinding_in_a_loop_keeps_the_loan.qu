@@ -1,6 +1,6 @@
 // error: can't write `a` while `r` borrows it
 // Before the first pass `r` points at `a`, and the loop may run no passes at all
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

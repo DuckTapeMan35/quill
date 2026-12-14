@@ -1,7 +1,7 @@
 // error: `make` returns `own<*Bar>`, and undos of results that hold references or own memory aren't built yet
 extern fn putchar(c: u8) -> void: [io];
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

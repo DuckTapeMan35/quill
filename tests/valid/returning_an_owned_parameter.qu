@@ -3,6 +3,6 @@ fn pass(bar: [own<Bar>, moves]) -> own<Bar> {
     return bar;
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

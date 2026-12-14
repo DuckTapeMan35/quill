@@ -2,8 +2,8 @@
 // stdout: hello from another file\nand from this one\n
 // Files that import the same headers share what was translated, and a C function also declared by
 // hand is still one function
-const c = @cImport(@cInclude("stdio.h"));
-const user = @import("modules/c_user.qu");
+c = @cImport(@cInclude("stdio.h"));
+user = @import("modules/c_user.qu");
 
 extern fn puts(s: [*c]const u8) -> c_int: [io];
 

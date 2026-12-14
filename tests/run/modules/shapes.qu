@@ -1,7 +1,7 @@
 // Imported by `imports.qu`: its `pub` declarations are what other files see
-pub const show = @import("show.qu");
+pub show = @import("show.qu");
 
-pub const Point = struct {
+pub Point = struct {
     x: i64 = 0,
     y: i64 = 0,
 

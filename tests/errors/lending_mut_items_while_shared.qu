@@ -7,6 +7,6 @@ fn f(points: &mut []Point) -> void {
     n: i64 = all.len;
 }
 
-const Point = struct {
+Point = struct {
     x: i64 = 0,
 };

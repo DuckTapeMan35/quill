@@ -208,7 +208,7 @@ fn f() -> void {
 Imports and names from other files
 ================================================================================
 
-pub const shapes = @import("shapes.qu");
+pub shapes = @import("shapes.qu");
 
 fn f(p: &shapes.Point) -> void {
     q: shapes.Point = .{};

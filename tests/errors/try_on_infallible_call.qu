@@ -6,6 +6,6 @@ fn pointless(b: [own<Bar>, frees]) -> !void {
     try free(b);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

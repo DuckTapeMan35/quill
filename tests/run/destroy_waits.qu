@@ -1,7 +1,7 @@
 // exit: 9
 // A destroy in a call that succeeded is still undone if a call around it fails,
 // so nothing is freed until no transaction is open
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

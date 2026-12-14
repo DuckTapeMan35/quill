@@ -10,10 +10,10 @@ fn f(list: &mut List) -> void {
     n: i64 = r.len;
 }
 
-const List = struct {
+List = struct {
     len: i64 = 0,
 };
 
-const Cursor = struct {
+Cursor = struct {
     list: &mut List,
 };

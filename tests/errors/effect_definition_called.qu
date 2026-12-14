@@ -1,5 +1,5 @@
 // error: `to_stdout` defines the effect `log`, so it only exists at compile time and can't be called
-const std = @import("std");
+std = @import("std");
 
 fn to_stdout(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print(msg);

@@ -1,7 +1,7 @@
 // error: an undo takes what `open` returned, so `f` can't be `keeps`
 extern fn putchar(c: u8) -> void: [io];
 
-const File = struct: own {
+File = struct: own {
     fd: i64 = 0,
 };
 

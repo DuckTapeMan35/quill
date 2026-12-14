@@ -8,6 +8,6 @@ fn f() -> !void {
     destroy(p);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

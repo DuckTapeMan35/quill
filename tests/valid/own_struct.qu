@@ -17,6 +17,6 @@ fn f() -> !void {
     close(d);
 }
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 };

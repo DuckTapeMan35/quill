@@ -1,6 +1,6 @@
 // error: `isnt_logged` says `msg` is `log`, but it can return without doing it
 // A parameter's effect must be done to it on every path that succeeds
-const std = @import("std");
+std = @import("std");
 
 fn to_stdout(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print(msg);

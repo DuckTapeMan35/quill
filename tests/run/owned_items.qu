@@ -1,10 +1,10 @@
 // exit: 5
 // Lending items that own memory leaves them in place; taking them consumes each one
-const Bytes = struct {
+Bytes = struct {
     n: i64 = 0,
 };
 
-const Handle = struct {
+Handle = struct {
     data: own<*Bytes>,
 
     pub fn deinit(self: [Handle, frees], alloc: Allocator) -> void {

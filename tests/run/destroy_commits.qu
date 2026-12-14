@@ -1,6 +1,6 @@
 // exit: 0
 // A destroy in a call that succeeds really frees once the transaction closes
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

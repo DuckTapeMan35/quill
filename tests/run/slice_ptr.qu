@@ -1,7 +1,7 @@
 // exit: 0
 // stdout: Quill\n
 // `.ptr` is where a slice's items start, for C. Only what's owned or lent mutably can be written through.
-const c = @cImport(@cInclude("stdio.h"), @cInclude("string.h"));
+c = @cImport(@cInclude("stdio.h"), @cInclude("string.h"));
 
 fn main(alloc: Allocator) -> !i64: [io] {
     word: own<[]u8> = try alloc.dupe(u8, "quill\x00");

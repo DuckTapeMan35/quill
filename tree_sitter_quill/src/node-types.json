@@ -1412,11 +1412,6 @@
     }
   },
   {
-    "type": "constant",
-    "named": true,
-    "fields": {}
-  },
-  {
     "type": "continue_statement",
     "named": true,
     "fields": {}
@@ -4630,8 +4625,8 @@
     "extra": true
   },
   {
-    "type": "const",
-    "named": false
+    "type": "constant",
+    "named": true
   },
   {
     "type": "continue",

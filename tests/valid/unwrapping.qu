@@ -53,7 +53,7 @@ fn is_empty(maybe: [?own<Bar>, keeps]) -> bool {
     return maybe == null;
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 
     pub fn deinit(self: [own<Bar>, frees]) -> void {}

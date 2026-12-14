@@ -1,11 +1,11 @@
 // exit: 30
 // A `?own<*Bar>` is a pointer that may be null; a `?i64` holds an `i64` and whether it's there. The
 // debug build checks that every allocation is freed exactly once.
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 
-const Holder = struct {
+Holder = struct {
     data: ?own<*Bar> = null,
 };
 

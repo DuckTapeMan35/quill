@@ -1,9 +1,9 @@
-const Point = struct {
+Point = struct {
     x: f64 = 0.0,
     y: f64 = 0.0,
 };
 
-const Shape = struct {
+Shape = struct {
     center: Point,
     sides: i64,
     filled: bool = false,

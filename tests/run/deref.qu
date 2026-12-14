@@ -1,6 +1,6 @@
 // exit: 22
 // `x.*` reads and writes what a reference or an owned pointer points to; writes through it are undone
-const Point = struct {
+Point = struct {
     x: i64 = 0,
 };
 

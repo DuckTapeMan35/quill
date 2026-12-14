@@ -15,6 +15,6 @@ fn f(c: bool) -> !void {
     free(bar);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

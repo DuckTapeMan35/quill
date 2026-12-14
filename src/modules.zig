@@ -11,7 +11,7 @@ pub const Module = struct {
     src: []const u8,
     tree: *ts.Tree,
     package: Package,
-    imports: std.StringArrayHashMapUnmanaged(Import) = .empty, // `const shapes = @import(...)`
+    imports: std.StringArrayHashMapUnmanaged(Import) = .empty, // `shapes = @import(...)`
     decls: std.StringArrayHashMapUnmanaged(Decl) = .empty, // top-level functions, structs and effects, and methods as `Point.area`
     untranslated: std.StringArrayHashMapUnmanaged([]const u8) = .empty, // what C declares that can't be used yet, and why
 
@@ -259,7 +259,7 @@ const Loader = struct {
         if (std.mem.eql(u8, how, "@cImport")) return l.c_import(index, item);
         const arg = value.childByFieldName("arguments").?.namedChild(0);
         if (!std.mem.eql(u8, how, "@import") or arg == null or !kind_is(arg.?, "string")) {
-            return l.problem(m, where, "a file's top level can only name an import, as in `const shapes = @import(\"shapes.qu\");`");
+            return l.problem(m, where, "a file's top level can only name an import, as in `shapes = @import(\"shapes.qu\");`");
         }
         const written = m.text(arg.?);
         const relative = written[1 .. written.len - 1];
@@ -308,7 +308,7 @@ const Loader = struct {
         try l.list.append(l.arena, .{ .id = id, .path = path, .src = src, .tree = try parse.parse(src), .package = package });
     }
 
-    // `const c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));` is a namespace of what the
+    // `c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));` is a namespace of what the
     // headers declare, named `<stdio.h, stdlib.h>` across the program. Files that import the same
     // headers share it.
     fn c_import(l: *Loader, index: usize, item: ts.Node) !void {

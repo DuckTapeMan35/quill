@@ -1,7 +1,7 @@
 // exit: 0
 // stdout: hello from stdio.h\n
 // Headers are imported as in Zig. What they declare is a namespace of externs, and calling one is `io`.
-const c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"), @cInclude("string.h"));
+c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"), @cInclude("string.h"));
 
 fn main() -> i64: [io] {
     c.puts("hello from stdio.h");

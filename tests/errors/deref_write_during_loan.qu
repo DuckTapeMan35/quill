@@ -1,5 +1,5 @@
 // error: can't write `p` while `r` borrows it
-const Point = struct {
+Point = struct {
     x: i64 = 0,
 };
 

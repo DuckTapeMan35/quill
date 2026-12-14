@@ -3,6 +3,6 @@ fn touch(a: &Bar, m: &mut Bar) -> void {
     m.x = 1;
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

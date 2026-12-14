@@ -3,11 +3,11 @@ fn refill(alloc: Allocator, buf: [Buffer, keeps]) -> !void {
     buf.data = try alloc.create(Bytes);
 }
 
-const Bytes = struct {
+Bytes = struct {
     n: i64 = 0,
 };
 
-const Buffer = struct {
+Buffer = struct {
     data: own<*Bytes>,
     len: i64 = 0,
 

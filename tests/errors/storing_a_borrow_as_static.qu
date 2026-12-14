@@ -1,5 +1,5 @@
 // error: `.text` of `Token` is `static<&[]u8>`, but it's given `&[]u8`
-const Token = struct {
+Token = struct {
     text: static<&[]u8>,
 };
 

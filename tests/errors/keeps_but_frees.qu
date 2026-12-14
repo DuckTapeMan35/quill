@@ -6,6 +6,6 @@ fn free_foo(foo: [own<Bar>, keeps]) -> void {
     free(foo);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

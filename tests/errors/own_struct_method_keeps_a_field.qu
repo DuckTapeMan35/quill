@@ -1,9 +1,9 @@
 // error: `self` is declared `frees` but is {Live} at exit
-const Bytes = struct {
+Bytes = struct {
     n: i64 = 0,
 };
 
-const Handle = struct: own {
+Handle = struct: own {
     data: own<*Bytes>,
 
     pub fn deinit(self: [~Handle, frees]) -> void {}

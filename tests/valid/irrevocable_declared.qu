@@ -6,6 +6,6 @@ fn report(b: &Bar) -> $void {
     try check(b);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

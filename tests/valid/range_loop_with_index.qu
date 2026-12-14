@@ -13,6 +13,6 @@ fn f(n: i64) -> !void {
     free(bar);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

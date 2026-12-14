@@ -7,11 +7,11 @@ fn take(alloc: Allocator, b: [Buffer, moves], keep: bool) -> ?own<*Bytes> {
     return null;
 }
 
-const Bytes = struct {
+Bytes = struct {
     n: i64 = 0,
 };
 
-const Buffer = struct {
+Buffer = struct {
     data: own<*Bytes>,
     len: i64 = 0,
 

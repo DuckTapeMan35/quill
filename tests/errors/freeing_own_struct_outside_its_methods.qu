@@ -1,7 +1,7 @@
 // error: `file` is declared `frees` but is {Live} at exit
 extern fn sys_close(fd: i64) -> void;
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 };
 

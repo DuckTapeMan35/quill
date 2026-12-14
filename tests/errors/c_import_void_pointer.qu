@@ -1,5 +1,5 @@
 // error: `malloc` from `<stdlib.h>` can't be used yet: it returns a `void *`, which has no Quill type yet
-const c = @cImport(@cInclude("stdlib.h"));
+c = @cImport(@cInclude("stdlib.h"));
 
 fn main() -> i64: [io] {
     c.malloc(16);

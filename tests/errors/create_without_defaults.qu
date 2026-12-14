@@ -1,5 +1,5 @@
 // error: `create(Bar)` needs every field of `Bar` to have a default
-const Bar = struct {
+Bar = struct {
     x: i64,
 };
 

@@ -3,6 +3,6 @@ fn third(points: [3]Point) -> i64 {
     return points[2].x;
 }
 
-const Point = struct {
+Point = struct {
     x: i64 = 0,
 };

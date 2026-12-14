@@ -1,5 +1,5 @@
 // error: `r` is a parameter, so it can't be pointed somewhere else
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

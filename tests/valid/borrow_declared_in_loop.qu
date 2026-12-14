@@ -6,6 +6,6 @@ fn f(bar: &mut Bar, n: i64) -> void {
     }
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

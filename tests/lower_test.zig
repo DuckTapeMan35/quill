@@ -210,7 +210,7 @@ test "what isn't lowered yet says so, with its position" {
 test "a lowered signature is checked" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const program = try lower_src(arena.allocator(), "extern fn bad(b: &Bar) -> &Bar;\nconst Bar = struct {};");
+    const program = try lower_src(arena.allocator(), "extern fn bad(b: &Bar) -> &Bar;\nBar = struct {};");
     const found = try quill.checker.check_program(arena.allocator(), program.structs, program.fns);
     try std.testing.expectEqual(1, found.len);
     try std.testing.expectEqualStrings("`bad` returns a reference but doesn't say what it borrows from", found[0].message);
@@ -405,8 +405,8 @@ test "~T is own<T>, and a struct can have effects" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const program = try lower_src(arena.allocator(),
-        \\const File = struct: own { fd: i64, };
-        \\const Bar = struct { x: i64, };
+        \\File = struct: own { fd: i64, };
+        \\Bar = struct { x: i64, };
         \\extern fn open(path: ~*Path) -> !~File;
     );
     try std.testing.expect(program.structs[0].is_owned());
@@ -447,7 +447,7 @@ test "conditions are read before the if" {
 }
 
 const bar_struct =
-    \\const Bar = struct {
+    \\Bar = struct {
     \\    pub fn init() -> !own<Bar> {}
     \\    pub fn show(self: &Bar) -> void {}
     \\    pub fn reset(self: &mut Bar) -> void {}
@@ -460,7 +460,7 @@ test "structs keep their fields, and functions their declarations" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const program = try lower_src(arena.allocator(),
-        \\const Point = struct {
+        \\Point = struct {
         \\    x: f64 = 0.0,
         \\    owner: own<Bar>,
         \\};
@@ -552,7 +552,7 @@ test "a function without parameters can't be called on a value" {
 test "the receiver is the first parameter, whatever its name" {
     try expect_body(
         \\fn f(r: &Bar) -> void { r.size(); }
-        \\const Bar = struct {
+        \\Bar = struct {
         \\    pub fn size(bar: &Bar) -> void {}
         \\};
     , &.{
@@ -563,7 +563,7 @@ test "the receiver is the first parameter, whatever its name" {
 test "the first parameter must be the receiver's type" {
     try expect_lowering_error(
         \\fn f(r: &Bar) -> void { r.scale(); }
-        \\const Bar = struct {
+        \\Bar = struct {
         \\    pub fn scale(by: i64) -> void {}
         \\};
     , "test.qu:1:25: the first parameter of `Bar.scale` isn't a `Bar`, so it can't be called on `r`");

@@ -1,6 +1,6 @@
 // exit: 3
 // An allocation in a call that fails is freed again when the call is undone
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

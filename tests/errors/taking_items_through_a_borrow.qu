@@ -8,6 +8,6 @@ fn f(files: &mut [2]~File) -> void {
     }
 }
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 };

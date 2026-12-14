@@ -1,5 +1,5 @@
 // An array's loans end at its last use, as a single reference's do
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

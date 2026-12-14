@@ -2,7 +2,7 @@
 Struct with defaults and methods
 ================================
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
     y: f64,
 
@@ -82,7 +82,7 @@ fn f() -> void {
 Effects on a struct, and the shorthand for own
 ================================================================================
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 };
 

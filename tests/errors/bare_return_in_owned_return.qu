@@ -12,6 +12,6 @@ fn make(c: bool) -> !own<Bar> {
     return bar;
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

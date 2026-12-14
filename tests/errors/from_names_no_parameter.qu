@@ -2,6 +2,6 @@
 
 extern fn bad(b: &Bar) -> &Bar from<x>;
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

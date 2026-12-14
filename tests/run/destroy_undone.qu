@@ -1,6 +1,6 @@
 // exit: 7
 // A destroy in a call that fails is undone: the value is still there, as it was
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

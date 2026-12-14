@@ -1,5 +1,5 @@
 // error: `Point` in `mul<Point>` isn't known at compile time
-const Point = struct {
+Point = struct {
     x: i64,
 };
 

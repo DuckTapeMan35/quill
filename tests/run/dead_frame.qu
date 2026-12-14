@@ -1,7 +1,7 @@
 // exit: 6
 // `scratch` is lent to a call that succeeds inside a transaction that later fails.
 // By then `use_scratch` has returned, so undoing must not write into its old frame.
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 
     pub fn set_to(self: &mut Bar, n: i64) -> !void {

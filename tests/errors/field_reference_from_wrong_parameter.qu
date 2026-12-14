@@ -3,10 +3,10 @@ fn pick(list: &List, other: &List) -> &Item from<other> {
     return list.head;
 }
 
-const Item = struct {
+Item = struct {
     x: i64 = 0,
 };
 
-const List = struct {
+List = struct {
     head: &Item,
 };

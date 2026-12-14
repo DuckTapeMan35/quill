@@ -1,5 +1,5 @@
 // error: `p` may not have a value yet, so part of it can't be written
-const Point = struct {
+Point = struct {
     x: i64,
     y: i64,
 };

@@ -1,5 +1,5 @@
 // error: `files` is an owned slice of `own<File>`s, which need cleanup, and slices of those aren't built yet
-const File = struct: own {
+File = struct: own {
     fd: i64 = 0,
 };
 

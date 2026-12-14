@@ -1,5 +1,5 @@
 // exit: 9
-const Counter = struct {
+Counter = struct {
     count: i64 = 0,
     step: i64 = 3,
 

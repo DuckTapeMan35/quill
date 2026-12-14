@@ -1,10 +1,10 @@
 // Static data is there for the whole run and never changes, so a `static<&T>` borrows nothing
-const Token = struct {
+Token = struct {
     text: static<&[]u8>,
     line: i64 = 0,
 };
 
-const Named = struct {
+Named = struct {
     name: &[]u8,
     has_name: bool = false,
 };

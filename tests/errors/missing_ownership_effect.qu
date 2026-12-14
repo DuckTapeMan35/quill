@@ -6,6 +6,6 @@ fn no_effect(bar: own<Bar>) -> void {
     free(bar);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

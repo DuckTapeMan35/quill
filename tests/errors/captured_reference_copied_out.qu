@@ -1,6 +1,6 @@
 // error: can't write `a` while `last` borrows it
 // `r` points where its item does, and so does `last` once it's given `r`
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

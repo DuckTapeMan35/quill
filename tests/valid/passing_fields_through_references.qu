@@ -1,5 +1,5 @@
 // Reading a field through a reference copies it, so it passes by value
-const Point = struct {
+Point = struct {
     x: i64,
 };
 

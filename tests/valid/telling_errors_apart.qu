@@ -92,7 +92,7 @@ fn make(alloc: Allocator) -> !i64 {
     return 1;
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

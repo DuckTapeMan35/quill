@@ -1,7 +1,7 @@
 // exit: 0
 // stdout: quill\nill\n\n
 // `print` takes any bytes, not only literals: an owned copy, part of one, or nothing at all
-const std = @import("std");
+std = @import("std");
 
 fn main(alloc: Allocator) -> !void: [io] {
     word: own<[]u8> = try alloc.dupe(u8, "quill\n");

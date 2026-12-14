@@ -1,5 +1,5 @@
 // Imported by the import tests: what isn't `pub` stays inside this file
-pub const Point = struct {
+pub Point = struct {
     x: i64 = 0,
 
     pub fn get(self: &Point) -> i64 {
@@ -11,7 +11,7 @@ pub const Point = struct {
     }
 };
 
-const Secret = struct {
+Secret = struct {
     x: i64 = 0,
 };
 

@@ -1,6 +1,6 @@
 // exit: 9
 // Writes through a slice reach the caller's array, so a failed call puts them back
-const Point = struct {
+Point = struct {
     x: i64 = 0,
 };
 

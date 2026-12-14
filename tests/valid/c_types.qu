@@ -4,7 +4,7 @@ extern fn strdup(s: [*c]const u8) -> [*c]u8;
 extern fn free(p: [*c]u8) -> void: [io];
 extern fn time(out: [*c]c_long) -> c_long: [io];
 
-const Name = struct {
+Name = struct {
     text: [*c]u8,
     length: usize,
 };

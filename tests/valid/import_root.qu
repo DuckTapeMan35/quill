@@ -1,5 +1,5 @@
 // A file can import the file being built, which is still one file
-const back = @import("modules/back.qu");
+back = @import("modules/back.qu");
 
 pub fn one() -> i64 {
     return 1;

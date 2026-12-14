@@ -4,7 +4,7 @@ fn f() -> void {
     p: Point = .{ .y = 1.0, .z = 2.0 };
 }
 
-const Point = struct {
+Point = struct {
     x: f64 = 0.0,
     y: f64,
 };

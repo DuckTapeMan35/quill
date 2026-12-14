@@ -1,6 +1,6 @@
 // exit: 21
 // A reference pointed somewhere else reads from there
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

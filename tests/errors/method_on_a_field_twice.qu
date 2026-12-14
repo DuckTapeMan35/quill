@@ -1,9 +1,9 @@
 // error: needs `w.inner.data` to be Live, but it may be {Freed}
-const Bytes = struct {
+Bytes = struct {
     n: i64 = 0,
 };
 
-const Buffer = struct {
+Buffer = struct {
     data: own<*Bytes>,
 
     pub fn deinit(self: [Buffer, frees], alloc: Allocator) -> void {
@@ -11,7 +11,7 @@ const Buffer = struct {
     }
 };
 
-const Wrapper = struct {
+Wrapper = struct {
     inner: Buffer,
 };
 

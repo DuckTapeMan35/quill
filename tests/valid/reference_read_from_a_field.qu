@@ -13,20 +13,20 @@ fn size(list: &mut List) -> i64 {
     return c.list.size;
 }
 
-const Item = struct {
+Item = struct {
     x: i64 = 0,
 };
 
-const List = struct {
+List = struct {
     head: &Item,
     last: &mut Item,
     size: i64 = 0,
 };
 
-const Wrapper = struct {
+Wrapper = struct {
     list: &mut List,
 };
 
-const Cursor = struct {
+Cursor = struct {
     list: &mut List,
 };

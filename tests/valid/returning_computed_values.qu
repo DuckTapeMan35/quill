@@ -1,12 +1,12 @@
-const Item = struct {
+Item = struct {
     x: i64 = 0,
 };
 
-const List = struct {
+List = struct {
     head: Item,
 };
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

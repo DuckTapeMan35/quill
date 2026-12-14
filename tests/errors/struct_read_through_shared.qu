@@ -4,14 +4,14 @@ fn get(w: &mut Wrapper) -> Cursor from<w> {
     return v.cursor;
 }
 
-const List = struct {
+List = struct {
     len: i64 = 0,
 };
 
-const Cursor = struct {
+Cursor = struct {
     list: &mut List,
 };
 
-const Wrapper = struct {
+Wrapper = struct {
     cursor: Cursor,
 };

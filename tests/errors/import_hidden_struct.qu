@@ -1,5 +1,5 @@
 // error: `Secret` isn't `pub` in `tests/errors/modules/shapes.qu`
-const shapes = @import("modules/shapes.qu");
+shapes = @import("modules/shapes.qu");
 
 fn main() -> i64 {
     s: shapes.Secret = .{};

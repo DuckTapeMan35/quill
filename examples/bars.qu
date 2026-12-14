@@ -1,7 +1,7 @@
 extern fn alloc(init: Bar) -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
     y: f64,
     dirty: bool = false,
@@ -20,11 +20,11 @@ const Bar = struct {
     }
 };
 
-const Item = struct {
+Item = struct {
     value: i64 = 0,
 };
 
-const List = struct {
+List = struct {
     head: Item,
 };
 

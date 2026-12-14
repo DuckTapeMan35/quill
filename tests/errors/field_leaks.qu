@@ -7,11 +7,11 @@ fn f() -> !void {
     n: i64 = buf.len;
 }
 
-const Bytes = struct {
+Bytes = struct {
     n: i64 = 0,
 };
 
-const Buffer = struct {
+Buffer = struct {
     data: own<*Bytes>,
     len: i64 = 0,
 

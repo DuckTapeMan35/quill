@@ -1,6 +1,6 @@
 // exit: 9
 // Each check that holds adds 1
-const Point = struct {
+Point = struct {
     x: f64 = 0.0,
     y: f64 = 0.0,
 };

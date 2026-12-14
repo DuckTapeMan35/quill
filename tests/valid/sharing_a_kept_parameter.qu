@@ -4,6 +4,6 @@ fn f(b: [own<Bar>, keeps]) -> void {
     c.x = 1;
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

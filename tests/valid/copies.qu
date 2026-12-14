@@ -17,12 +17,12 @@ fn f(c: bool) -> void {
     n: i64 = a.x + r.x + p.start.x + q.end.x;
 }
 
-const Point = struct {
+Point = struct {
     x: i64 = 0,
     y: i64 = 0,
 };
 
-const Path = struct {
+Path = struct {
     start: Point,
     end: Point,
     length: i64 = 0,

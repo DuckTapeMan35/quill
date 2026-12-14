@@ -8,6 +8,6 @@ fn upgrade(bar: [own<Bar>, frees]) -> void {
     free(next);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

@@ -1,5 +1,5 @@
 // A struct that owns another of itself: looking into it stops at the type it's already inside
-const Node = struct {
+Node = struct {
     value: i64 = 0,
     next: own<*Node>,
 };

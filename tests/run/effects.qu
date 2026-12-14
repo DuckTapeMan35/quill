@@ -1,7 +1,7 @@
 // exit: 42
 // stdout: logged\n
 // Definitions only exist at compile time, so nothing of them is in the program
-const std = @import("std");
+std = @import("std");
 
 fn to_stdout(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print(msg);

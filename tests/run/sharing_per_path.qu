@@ -1,7 +1,7 @@
 // exit: 32
 // `c` holds a new `Bar` when `k`, and still shares `b`'s otherwise; the debug build checks that each
 // allocation is freed exactly once
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

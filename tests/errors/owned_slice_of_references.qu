@@ -1,5 +1,5 @@
 // error: `items` is an owned slice of references, which isn't built yet
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

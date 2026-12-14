@@ -1,11 +1,11 @@
 // exit: 7
 // A `struct: own` freed by its own method, and methods called on fields; the debug build checks that
 // every allocation is freed
-const Bytes = struct {
+Bytes = struct {
     n: i64 = 0,
 };
 
-const Handle = struct: own {
+Handle = struct: own {
     data: own<*Bytes>,
 
     pub fn get(self: &Handle) -> i64 {
@@ -17,7 +17,7 @@ const Handle = struct: own {
     }
 };
 
-const Pair = struct {
+Pair = struct {
     left: ~Handle,
     right: ~Handle,
 };

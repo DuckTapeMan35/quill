@@ -6,6 +6,6 @@ fn careless(b: [own<Bar>, keeps]) -> !void {
     flush(b);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

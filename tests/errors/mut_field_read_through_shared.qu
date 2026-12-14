@@ -4,10 +4,10 @@ fn first(list: &mut List) -> &mut Item from<list> {
     return v.head;
 }
 
-const Item = struct {
+Item = struct {
     x: i64 = 0,
 };
 
-const List = struct {
+List = struct {
     head: &mut Item,
 };

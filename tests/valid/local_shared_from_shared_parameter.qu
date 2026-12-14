@@ -5,6 +5,6 @@ fn view(b: &Bar) -> void {
     show(r);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

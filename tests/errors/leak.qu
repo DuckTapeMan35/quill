@@ -7,6 +7,6 @@ fn f() -> !void {
     bar.x = 1;
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

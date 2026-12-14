@@ -3,6 +3,6 @@ fn f() -> void {
     b: File = .{ .fd = 3 };
 }
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 };

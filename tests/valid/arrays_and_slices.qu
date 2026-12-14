@@ -31,11 +31,11 @@ fn f() -> !void {
     }
 }
 
-const Point = struct {
+Point = struct {
     x: i64 = 0,
     y: i64 = 0,
 };
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 };

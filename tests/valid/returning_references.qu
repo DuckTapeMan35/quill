@@ -7,6 +7,6 @@ fn first(list: &Bar) -> &Bar from<list> {
     return r;
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

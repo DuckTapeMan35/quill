@@ -1,7 +1,7 @@
 // Effects a program defines. A definition shows what doing the effect to its symbol means, and runs at
 // compile time with the effect's values; a value with the effect must have that done to it on every
 // path that succeeds.
-const std = @import("std");
+std = @import("std");
 
 fn to_stdout(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print(msg);

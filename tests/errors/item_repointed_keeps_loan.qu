@@ -1,6 +1,6 @@
 // error: can't write `a` while `pair[]` borrows it
 // Repointing an item adds where the array may point; it may still point at `a`
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

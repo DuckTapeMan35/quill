@@ -7,6 +7,6 @@ fn f(b: &Bar) -> void: [fails, io] {
     try save(b);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

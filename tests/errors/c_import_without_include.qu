@@ -1,5 +1,5 @@
 // error: `@cImport` takes the headers to include, as in `@cImport(@cInclude("stdio.h"))`
-const c = @cImport("stdio.h");
+c = @cImport("stdio.h");
 
 fn main() -> i64 {
     return 0;

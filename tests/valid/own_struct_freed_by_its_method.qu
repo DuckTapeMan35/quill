@@ -2,7 +2,7 @@
 extern fn sys_open() -> !i64;
 extern fn sys_close(fd: i64) -> void;
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 
     pub fn open() -> !~File {
@@ -14,11 +14,11 @@ const File = struct: own {
     }
 };
 
-const Bytes = struct {
+Bytes = struct {
     n: i64 = 0,
 };
 
-const Handle = struct: own {
+Handle = struct: own {
     data: own<*Bytes>,
 
     pub fn deinit(self: [~Handle, frees], alloc: Allocator) -> void {

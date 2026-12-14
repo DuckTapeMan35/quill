@@ -1,7 +1,7 @@
 extern fn alloc() -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 
     pub fn deinit(self: [own<Bar>, frees]) -> void {

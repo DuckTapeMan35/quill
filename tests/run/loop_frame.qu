@@ -1,7 +1,7 @@
 // exit: 4
 // `&mut` captures write the function's own array through pointers, so those writes are logged and
 // must be forgotten when it returns, before its failed call is undone
-const Point = struct {
+Point = struct {
     x: i64 = 0,
 };
 

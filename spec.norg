@@ -81,12 +81,12 @@
   Effects that relate two values name the other one, e.g. a returned reference: `-> &Item from<list>`.
 
 * Files and imports
-  - As in Zig, each file is a namespace. `const shapes = @import("shapes.qu");` names another file, by
+  - As in Zig, each file is a namespace. `shapes = @import("shapes.qu");` names another file, by
     its path from the importing file's directory.
   - What a file declares `pub` can be used from other files: `shapes.area(...)`, `shapes.Point`,
     `shapes.Point.new(...)`, in expressions and in types (`own<*shapes.Point>`). Functions, structs,
     methods and externs need `pub` to be used outside their file; fields never do.
-  - `pub const show = @import("show.qu");` passes an import on: `shapes.show.putchar(...)`.
+  - `pub show = @import("show.qu");` passes an import on: `shapes.show.putchar(...)`.
   - A file is read once however many files import it, and imports can go in circles.
   - Imports can't reach above the directory of the file being built.
   - Inside the compiler, everything a file declares is named after its path from there:
@@ -127,7 +127,7 @@
 * Importing C
   As in Zig, `@cImport` brings in what C headers declare:
   @code quill
-  const c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));
+  c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));
 
   fn main() -> [io]: i64 {
       c.puts("hello, world");
@@ -149,7 +149,7 @@
   `@import("std")` brings in the standard library. It's Quill files like any other, installed in
   `lib/std` beside `bin/quill`, and found from where the compiler is.
   @code quill
-  const std = @import("std");
+  std = @import("std");
 
   fn main() -> [io]: void {
     std.io.print("hello, world\n");
@@ -173,9 +173,9 @@
   - No shadowing, as in Zig: declaring a name that is already in scope, including a parameter or a
     top-level function or struct, is an error. A name ends with its block, so separate blocks can each
     declare it.
-  - Structs follow Zig: `const Bar = struct { x: i64 = 0, y: f64, pub fn deinit(...) -> void { ... } };`
-    with default field values and methods inside the struct. Values are built with `.{ .x = 1, .y = 2.5 }`.
-  - Struct effects go after `struct`: `const File = struct: own { fd: i64 };`.
+  - Structs follow Zig, without `const`, since nothing at the top of a file can change:
+    `Bar = struct { x: i64 = 0, y: f64, pub fn deinit(...) -> void { ... } };`
+  - Struct effects go after `struct`: `File = struct: own { fd: i64 };`.
   - Construction and cleanup are ordinary methods: `Bar.init()` and `bar.deinit()`.
   - `if` and `while` take a parenthesised condition. `try f(x);` and `f(x) catch { ... };` are expressions.
   - *One grammar.* The tree-sitter grammar in `tree_sitter_quill/` is the only definition of the syntax.
@@ -332,7 +332,7 @@
     a panic otherwise, with Zig's messages. NaN fits nothing.
 
   @code quill
-  const Buffer = struct {
+  Buffer = struct {
       data: own<*Bytes>,
       len: i64 = 0,
 
@@ -500,7 +500,7 @@
      can only be read as a `&`, and an owned field read through any reference can't be given away.
 
 ** Reference fields
-   - A struct field can be a reference: `const Cursor = struct { list: &mut List, at: i64 = 0 };`.
+   - A struct field can be a reference: `Cursor = struct { list: &mut List, at: i64 = 0 };`.
      Each value carries the loan: `Cursor c = .{ .list = &mut list };` borrows `list` as
      `&mut List r = &mut list;` would, until the last use of `c` or `c.list`.
    - Returning a struct that holds a reference needs `from<...>`, like a returned reference:
@@ -787,7 +787,7 @@
    A definition without a symbol would define an effect on calls: `-> [audit]: T` must do what the
    definition does. Effects that track states of values come with it.
 ** Designed: bundles
-   `const storage = [db, log];`
+   `storage = [db, log];`
 
 * Error messages
   Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering

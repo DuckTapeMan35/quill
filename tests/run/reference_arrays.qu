@@ -1,6 +1,6 @@
 // exit: 9
 // Items that are references are read and written through, and can be pointed elsewhere
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

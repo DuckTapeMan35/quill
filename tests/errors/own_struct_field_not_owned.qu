@@ -1,8 +1,8 @@
 // error: `file` is a `File`, which always needs cleanup, so it must be owned
-const Log = struct {
+Log = struct {
     file: File,
 };
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 };

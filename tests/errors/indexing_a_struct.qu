@@ -3,7 +3,7 @@ fn f(p: Point) -> i64 {
     return p[0].x;
 }
 
-const Point = struct {
+Point = struct {
     x: i64 = 0,
     y: i64 = 0,
 };

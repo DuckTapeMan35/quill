@@ -4,6 +4,6 @@ fn view(m: &mut Bar) -> &Bar from<m> {
     return m;
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

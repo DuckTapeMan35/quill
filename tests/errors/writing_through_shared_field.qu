@@ -4,10 +4,10 @@ fn f(list: &mut List) -> void {
     v.list.len = 3;
 }
 
-const List = struct {
+List = struct {
     len: i64 = 0,
 };
 
-const View = struct {
+View = struct {
     list: &List,
 };

@@ -51,10 +51,6 @@
           ]
         },
         {
-          "type": "STRING",
-          "value": "const"
-        },
-        {
           "type": "FIELD",
           "name": "name",
           "content": {
@@ -114,10 +110,6 @@
               "type": "BLANK"
             }
           ]
-        },
-        {
-          "type": "STRING",
-          "value": "const"
         },
         {
           "type": "FIELD",

@@ -1,6 +1,6 @@
 // exit: 12
 // Methods and borrows reach through an owned pointer to what it points to
-const Bar = struct {
+Bar = struct {
     x: i64 = 10,
 
     pub fn bump(self: &mut Bar) -> void {

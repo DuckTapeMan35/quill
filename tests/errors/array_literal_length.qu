@@ -3,7 +3,7 @@ fn f(a: Point, b: Point) -> void {
     line: [3]Point = .{ a, b };
 }
 
-const Point = struct {
+Point = struct {
     x: i64 = 0,
     y: i64 = 0,
 };

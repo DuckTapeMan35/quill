@@ -1,10 +1,10 @@
 // exit: 9
 // `head` returns the reference held in `list.head`, so writing through it changes `item`
-const Item = struct {
+Item = struct {
     x: i64 = 0,
 };
 
-const List = struct {
+List = struct {
     head: &mut Item,
     size: i64 = 0,
 };

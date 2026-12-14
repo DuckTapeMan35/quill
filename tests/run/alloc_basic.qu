@@ -1,6 +1,6 @@
 // exit: 8
 // `create` starts a value with its fields' defaults
-const Bar = struct {
+Bar = struct {
     x: i64 = 7,
 };
 

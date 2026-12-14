@@ -1,8 +1,8 @@
 // error: `items` holds references, and fields that do aren't built yet
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 
-const Pair = struct {
+Pair = struct {
     items: [2]&Bar,
 };

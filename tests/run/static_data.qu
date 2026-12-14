@@ -1,6 +1,6 @@
 // exit: 33
 // Static data can be returned and kept in structs without borrowing from anything
-const Token = struct {
+Token = struct {
     text: static<&[]u8>,
     line: i64 = 0,
 };

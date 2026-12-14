@@ -8,6 +8,6 @@ fn make() -> !own<Bar> {
     free(bar);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

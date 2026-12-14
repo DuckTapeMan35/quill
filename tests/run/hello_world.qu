@@ -1,6 +1,6 @@
 // exit: 0
 // stdout: hello, world\n
-const std = @import("std");
+std = @import("std");
 
 fn main() -> void: [io] {
     std.io.print("hello, world\n");

@@ -1,4 +1,4 @@
-const std = @import("std");
+std = @import("std");
 
 pub fn to_stdout(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print(msg);

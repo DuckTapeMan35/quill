@@ -9,6 +9,6 @@ fn pass_on(a: &Bar, m: &mut Bar) -> void {
     reset(&mut m);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

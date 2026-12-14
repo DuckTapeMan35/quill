@@ -1,6 +1,6 @@
 // exit: 42
 // A local can be declared without a value, as long as every path gives it one before it's read
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 

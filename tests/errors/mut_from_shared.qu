@@ -6,6 +6,6 @@ fn upgrade(b: &Bar) -> void {
     reset(&mut b);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

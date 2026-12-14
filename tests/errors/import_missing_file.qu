@@ -1,5 +1,5 @@
 // error: `modules/nope.qu` can't be read
-const nope = @import("modules/nope.qu");
+nope = @import("modules/nope.qu");
 
 fn main() -> i64 {
     return 0;

@@ -11,6 +11,6 @@ fn f(b: &Bar, c: bool) -> void: [fails, io] {
     }
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

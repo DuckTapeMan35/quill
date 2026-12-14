@@ -3,6 +3,6 @@ fn size(file: File) -> i64 {
     return file.fd;
 }
 
-const File = struct: own {
+File = struct: own {
     fd: i64,
 };

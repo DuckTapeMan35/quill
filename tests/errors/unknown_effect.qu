@@ -6,6 +6,6 @@ fn f(b: [own<Bar>, fresh]) -> void {
     free(b);
 }
 
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };

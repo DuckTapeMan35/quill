@@ -168,7 +168,7 @@ pub const StructField = struct {
 pub const StructDecl = struct {
     name: []const u8,
     fields: []const StructField = &.{},
-    effects: []const Effect = &.{}, // `const File = struct: own { ... }`: on every value of it
+    effects: []const Effect = &.{}, // `File = struct: own { ... }`: on every value of it
 
     pub fn is_owned(st: StructDecl) bool {
         for (st.effects) |e| {

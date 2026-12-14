@@ -1,6 +1,6 @@
 // An array parameter is a pointer to its first item, and a header imported twice is read once
-const c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));
-const again = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));
+c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));
+again = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));
 
 fn main() -> i64: [io] {
     name: [*c]u8 = c.tmpnam(null);

@@ -3,6 +3,6 @@ fn f(items: &List) -> void {
     for (items) |item| {}
 }
 
-const List = struct {
+List = struct {
     len: i64 = 0,
 };

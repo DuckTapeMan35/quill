@@ -1,5 +1,5 @@
 // exit: 42
-const Bar = struct {
+Bar = struct {
     x: i64 = 0,
 };
 
