@@ -110,7 +110,7 @@ pub fn check(
     };
     for (fns) |f| if (f.defines()) |name| {
         try s.defined.put(arena, name, {});
-        if (f.spreads()) try s.spreading.put(arena, name, {});
+        if (f.on_calls()) try s.on_calls.put(arena, name, {});
     };
     for (machines) |m| try s.defined.put(arena, m.name, {});
     for (structs, 0..) |st, i| {
@@ -150,19 +150,19 @@ pub fn check(
         };
         _ = try s.value("the return value", f.returns);
         for (f.effects) |e| {
-            if (contains(&call_effects, e.name) or s.spreading.contains(e.name)) continue;
+            if (contains(&call_effects, e.name) or s.on_calls.contains(e.name)) continue;
             // The states system reads a transition
             if (s.defined.contains(e.name) and f.transition() != null) continue;
             if (s.defined.contains(e.name)) {
                 try s.report(
                     try s.print("`{s}` is an effect on values, so it can't be put on a call", .{e.name}),
-                    try s.print("an effect calls can do is defined with `effect<spreads<{s}>>`", .{e.name}),
+                    try s.print("an effect on calls is defined without a `symbol<...>`, or with `effect<spreads<{s}>>`", .{e.name}),
                 );
                 continue;
             }
             try s.report(
                 try s.print("unknown call effect `{s}`", .{e.name}),
-                "call effects are `fails`, `io`, `irrevocable`, `snapshot`, `undo`, `effect`, and those defined with `effect<spreads<...>>`",
+                "call effects are `fails`, `io`, `irrevocable`, `snapshot`, `undo`, `effect`, and those a program defines",
             );
         }
         try s.check_undo_effect(f);
@@ -317,7 +317,7 @@ const System = struct {
     current: ?*const FnDecl = null,
     changed: std.StringHashMapUnmanaged(void) = .empty, // locals that are assigned or lent with `&mut`
     defined: std.StringHashMapUnmanaged(void) = .empty, // effects and states the program defines, which their systems claim
-    spreading: std.StringHashMapUnmanaged(void) = .empty, // the effects of calls among them
+    on_calls: std.StringHashMapUnmanaged(void) = .empty, // the effects of calls among them
 
     fn print(s: *System, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(s.arena, fmt, args);

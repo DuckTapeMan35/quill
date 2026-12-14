@@ -1,0 +1,10 @@
+// error: `audited` defines `audit` as an effect calls promise, but `auditing` defines it as an effect calls can do
+extern fn write_audit(n: i64) -> void: [io];
+
+fn auditing(n: symbol<i64>) -> void: effect<spreads<audit>> {
+    write_audit(n);
+}
+
+fn audited() -> void: effect<audit> {
+    write_audit(0);
+}

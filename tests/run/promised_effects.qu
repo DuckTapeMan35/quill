@@ -1,0 +1,17 @@
+// exit: 3
+// stdout: audited\n
+// A promise is only checked; its definition isn't in the program
+std = @import("std");
+
+fn audited() -> void: effect<audit> {
+    std.io.print("audited\n");
+}
+
+fn transfer(n: i64) -> i64: [audit, io] {
+    std.io.print("audited\n");
+    return n;
+}
+
+fn main() -> i64: [io] {
+    return transfer(3);
+}

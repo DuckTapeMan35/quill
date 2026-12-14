@@ -1,0 +1,79 @@
+// An effect a call promises: a function that says `audit<1>` does what `audit` is for `1` wherever it
+// succeeds, or calls a function that promises it. Its callers say nothing.
+extern fn write_audit(n: i64) -> void: [io];
+extern fn note(n: i64) -> void: [io];
+
+// Worked out at compile time for the values a promise gives it
+fn audited(n: i64) -> void: effect<audit> {
+    if (n > 0) {
+        write_audit(n);
+    } else {
+        note(0);
+    }
+}
+
+// Another way to keep it
+fn logged(n: i64) -> void: effect<audit> {
+    note(n);
+    write_audit(n);
+}
+
+// Where it fails, it did nothing, so it promised nothing
+fn transfer(fail: bool) -> !void: [audit<1>, io] {
+    if (fail) {
+        return error.Failed;
+    }
+    write_audit(1);
+}
+
+// An error returned ends a path, which promised nothing
+fn checked(fail: bool) -> !void: [audit<1>, io] {
+    if (fail) {
+        return error.Failed;
+    } else {
+        write_audit(1);
+    }
+}
+
+// Nothing to do for some values
+fn audited_above_zero(n: i64) -> void: effect<positive_audit> {
+    if (n > 0) {
+        write_audit(n);
+    }
+}
+
+fn nothing_to_audit() -> void: [positive_audit<0>] {}
+
+fn pay() -> !void: [audit<1>, io] {
+    try transfer(false);
+}
+
+fn logged_pay() -> void: [audit<2>, io] {
+    note(2);
+    write_audit(2);
+}
+
+fn refund() -> void: [audit<0>, io] {
+    note(0);
+}
+
+// Kept on every path out of the loop
+fn settle(n: i64) -> void: [audit<1>, io] {
+    i: i64 = 0;
+    while (true) {
+        i += 1;
+        if (i >= n) {
+            write_audit(1);
+            break;
+        }
+    }
+}
+
+// The caller says nothing
+fn main() -> i64: [io] {
+    pay() catch {};
+    logged_pay();
+    refund();
+    settle(3);
+    return 0;
+}

@@ -12,18 +12,29 @@ const StructDecl = syntax.StructDecl;
 
 pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
     var s: System = .{ .arena = arena, .fns = fns, .diagnostics = diagnostics };
-    for (fns) |*f| if (f.spreads()) {
+    var first: std.StringHashMapUnmanaged(*const FnDecl) = .empty;
+    for (fns) |*f| if (f.defines()) |name| {
         s.where = try s.print("fn {s}", .{f.name});
-        const d = try s.spreading.getOrPut(arena, f.defines().?);
-        if (!d.found_existing) d.value_ptr.* = .empty;
-        if (try s.read_definition(f)) |definition| try d.value_ptr.append(arena, definition);
-    };
-    for (fns) |*f| if (f.defines()) |name| if (!f.spreads() and s.spreading.contains(name)) {
-        s.where = try s.print("fn {s}", .{f.name});
-        try s.report(
-            try s.print("`{s}` defines `{s}` on values, but it's also defined as an effect calls can do", .{ f.name, name }),
-            "an effect is on values or on calls, not both",
+        const earlier = try first.getOrPut(arena, name);
+        if (!earlier.found_existing) {
+            earlier.value_ptr.* = f;
+        } else if (kind_of(earlier.value_ptr.*.*) != kind_of(f.*)) try s.report(
+            try s.print(
+                "`{s}` defines `{s}` {s}, but `{s}` defines it {s}",
+                .{ f.name, name, kind_of(f.*).text(), earlier.value_ptr.*.name, kind_of(earlier.value_ptr.*.*).text() },
+            ),
+            "an effect is on values, done by calls, or promised by them, and only one of those",
         );
+        if (f.spreads()) {
+            const d = try s.spreading.getOrPut(arena, name);
+            if (!d.found_existing) d.value_ptr.* = .empty;
+            if (try s.read_definition(f)) |definition| try d.value_ptr.append(arena, definition);
+        } else if (f.promises()) {
+            const d = try s.promised.getOrPut(arena, name);
+            if (!d.found_existing) d.value_ptr.* = .empty;
+            try s.read_promise(f, d.value_ptr.items);
+            try d.value_ptr.append(arena, f);
+        }
     };
     for (structs) |st| {
         s.where = try s.print("struct {s}", .{st.name});
@@ -31,6 +42,7 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
     }
     for (fns) |*f| {
         s.where = try s.print("fn {s}", .{f.name});
+        s.self = f;
         for (f.params) |p| try s.only_on_calls(p.effects);
         for (f.locals) |local| try s.only_on_calls(local.effects);
         try s.only_on_calls(f.returns);
@@ -39,8 +51,49 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         for (s.spreading.keys(), s.spreading.values()) |name, definitions| {
             if (!f.has_call_effect(name)) try s.check_undeclared(f, name, definitions.items, body);
         }
+        for (f.effects) |e| if (s.promised.get(e.name)) |definitions| try s.check_promise(
+            f,
+            e,
+            definitions.items,
+            body,
+        );
     }
 }
+
+const Kind = enum {
+    values,
+    spreads,
+    promises,
+
+    fn text(k: Kind) []const u8 {
+        return switch (k) {
+            .values => "on values",
+            .spreads => "as an effect calls can do",
+            .promises => "as an effect calls promise",
+        };
+    }
+};
+
+fn kind_of(f: FnDecl) Kind {
+    if (f.spreads()) return .spreads;
+    if (f.promises()) return .promises;
+    return .values;
+}
+
+// One way to keep a promise: what's done, in order, worked out for the values it's given
+const Way = struct { definition: *const FnDecl, ops: []const Expr };
+
+// Where one path stands with a promise: kept, or how far through each way of keeping it
+const Keeping = struct {
+    kept: bool,
+    steps: []const u16 = &.{},
+
+    fn eql(a: Keeping, b: Keeping) bool {
+        return a.kept == b.kept and std.mem.eql(u16, a.steps, b.steps);
+    }
+};
+
+const KeepingExits = struct { breaks: std.ArrayList(Keeping) = .empty, continues: std.ArrayList(Keeping) = .empty };
 
 // A spreading effect's definition: its operations, with its parameters standing for anything
 const Definition = struct { function: *const FnDecl, ops: []const Expr, any: []const []const u8 };
@@ -70,11 +123,17 @@ const System = struct {
     fns: []const FnDecl,
     diagnostics: *std.ArrayList(Diagnostic),
     spreading: std.StringArrayHashMapUnmanaged(std.ArrayList(Definition)) = .empty,
+    promised: std.StringArrayHashMapUnmanaged(std.ArrayList(*const FnDecl)) = .empty,
     where: []const u8 = "",
     // While one body is walked for one definition
     definition: Definition = undefined,
     completed: bool = false,
     loops: std.ArrayList(LoopExits) = .empty,
+    self: *const FnDecl = undefined,
+    // While one body is walked for one promise
+    promise: Effect = undefined,
+    ways: []const Way = &.{},
+    keeping_loops: std.ArrayList(KeepingExits) = .empty,
 
     fn print(s: *System, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(s.arena, fmt, args);
@@ -88,10 +147,186 @@ const System = struct {
     }
 
     fn only_on_calls(s: *System, list: []const Effect) Allocator.Error!void {
-        for (list) |e| if (s.spreading.contains(e.name)) try s.report(
-            try s.print("`{s}` is an effect calls can do, so it goes after the type a function returns", .{e.name}),
-            try s.print("like `-> void: [{s}]`", .{e.name}),
+        for (list) |e| {
+            const how = if (s.spreading.contains(e.name)) "can do" else if (s.promised.contains(e.name)) "promise" else continue;
+            try s.report(
+                try s.print("`{s}` is an effect calls {s}, so it goes after the type a function returns", .{ e.name, how }),
+                try s.print("like `-> void: [{s}]`", .{e.name}),
+            );
+        }
+    }
+
+    // A promise's definition takes the values it's given, as an effect on values does, and is worked out
+    // with them where it's promised
+    fn read_promise(s: *System, f: *const FnDecl, earlier: []const *const FnDecl) Allocator.Error!void {
+        const name = f.defines().?;
+        for (f.params) |p| if (!effects.is_compile_time(p.effects)) try s.report(
+            try s.print("`{s}` is a value `{s}` is given, so it must be an integer or a `bool`", .{ p.name, name }),
+            "a promise has no `symbol<...>`; an effect on a value has one",
         );
+        for (f.returns) |e| if (!std.mem.eql(u8, e.name, "void")) {
+            try s.report(try s.print("`{s}` defines `{s}`, so it returns nothing", .{ f.name, name }), null);
+        };
+        if (f.body) |body| if (effects.loops(body)) try s.report(
+            try s.print("`{s}` loops, but what `{s}` requires must be worked out at compile time", .{ f.name, name }),
+            null,
+        );
+        if (earlier.len > 0 and earlier[0].params.len != f.params.len) try s.report(
+            try s.print("`{s}` and `{s}` both define `{s}`, but take different numbers of values", .{ earlier[0].name, f.name, name }),
+            null,
+        );
+    }
+
+    fn check_promise(s: *System, f: *const FnDecl, e: Effect, definitions: []const *const FnDecl, body: []const Stmt) Allocator.Error!void {
+        const shown = try s.print("{f}", .{effects.fmt_effect(e)});
+        var ways: std.ArrayList(Way) = .empty;
+        for (definitions) |d| {
+            if (d.params.len != e.args.len) return s.report(
+                try s.print(
+                    "`{s}` takes {d} value{s}, but `{s}` gives it {d}",
+                    .{ e.name, d.params.len, plural(d.params.len), f.name, e.args.len },
+                ),
+                null,
+            );
+            var run: effects.Run = .{ .arena = s.arena, .symbol = "", .every = true };
+            for (d.params, e.args) |p, arg| {
+                const v = effects.parse_value(arg) orelse return s.report(
+                    try s.print("`{s}` in `{s}` isn't known at compile time", .{ arg, shown }),
+                    "a promise's values are written as integers, `true` or `false`",
+                );
+                try run.env.put(s.arena, p.name, v);
+            }
+            _ = try run.stmts(d.body orelse &.{});
+            if (run.failed) |why| return s.report(
+                try s.print("`{s}` can't be worked out from `{s}`: {s}", .{ shown, d.name, why }),
+                null,
+            );
+            // Nothing to do for these values, so it's kept wherever it's promised
+            if (run.ops.items.len == 0) return;
+            try ways.append(s.arena, .{ .definition = d, .ops = run.ops.items });
+        }
+        s.promise = e;
+        s.ways = ways.items;
+        const steps = try s.arena.alloc(u16, ways.items.len);
+        @memset(steps, 0);
+        const end = try s.keep(body, &.{.{ .kept = false, .steps = steps }});
+        try s.returning(f, end);
+    }
+
+    // Where a function succeeds, it must have kept the promise
+    fn returning(s: *System, f: *const FnDecl, paths: []const Keeping) Allocator.Error!void {
+        for (paths) |p| {
+            if (p.kept) continue;
+            const way = s.ways[0];
+            var ops: std.ArrayList(u8) = .empty;
+            for (way.ops, 0..) |op, i| {
+                if (i > 0) try ops.appendSlice(s.arena, ", then ");
+                try ops.appendSlice(s.arena, try s.print("`{f}`", .{effects.fmt_expr(op, "", "")}));
+            }
+            return s.report(
+                try s.print("`{s}` promises `{f}`, but it can return without doing it", .{ f.name, effects.fmt_effect(s.promise) }),
+                try s.print("do {s}, as `{s}` defines it, or call a function that promises it", .{ ops.items, way.definition.name }),
+            );
+        }
+    }
+
+    fn keep(s: *System, stmts: []const Stmt, start: []const Keeping) Allocator.Error![]const Keeping {
+        var paths = start;
+        for (stmts) |stmt| {
+            if (paths.len == 0) break;
+            switch (stmt) {
+                .evaluate => |e| {
+                    var next: std.ArrayList(Keeping) = .empty;
+                    for (paths) |p| try add_keeping(s.arena, &next, try s.keeping(p, e));
+                    paths = next.items;
+                },
+                .if_else => |b| paths = try merge_keeping(
+                    s.arena,
+                    try s.keep(b.then_body, paths),
+                    try s.keep(b.else_body, paths),
+                ),
+                .loop => |l| paths = try s.keep_loop(l, paths),
+                .loop_break, .loop_continue => {
+                    const exits = &s.keeping_loops.items[s.keeping_loops.items.len - 1];
+                    const list = if (stmt == .loop_break) &exits.breaks else &exits.continues;
+                    for (paths) |p| try add_keeping(s.arena, list, p);
+                    paths = &.{};
+                },
+                // A handled call that failed did nothing, so a handler starts where the call never counted
+                .call => |c| paths = try merge_keeping(s.arena, paths, try s.keep_handlers(c, paths)),
+                .let_call => |c| paths = try merge_keeping(s.arena, paths, try s.keep_handlers(c.call, paths)),
+                .ret, .ret_value, .ret_computed => {
+                    try s.returning(s.self, paths);
+                    paths = &.{};
+                },
+                .ret_error, .ret_caught => paths = &.{},
+                else => {},
+            }
+        }
+        return paths;
+    }
+
+    fn keep_handlers(s: *System, c: syntax.Call, paths: []const Keeping) Allocator.Error![]const Keeping {
+        var out: []const Keeping = &.{};
+        switch (c.on_error) {
+            .handle => |body| out = try s.keep(body, paths),
+            .cases => |cases| for (cases) |case| {
+                out = try merge_keeping(s.arena, out, try s.keep(case.body, paths));
+            },
+            else => {},
+        }
+        return out;
+    }
+
+    fn keep_loop(s: *System, l: Stmt.Loop, before: []const Keeping) Allocator.Error![]const Keeping {
+        try s.keeping_loops.append(s.arena, .{});
+        defer _ = s.keeping_loops.pop();
+        var top = before;
+        var exits: []const Keeping = &.{};
+        while (true) {
+            const tested = try s.keep(l.condition, top);
+            if (!forever(l)) exits = try merge_keeping(s.arena, exits, tested);
+            const after = try s.keep(l.body, tested);
+            const next = try merge_keeping(
+                s.arena,
+                try merge_keeping(s.arena, top, after),
+                s.keeping_loops.items[s.keeping_loops.items.len - 1].continues.items,
+            );
+            if (next.len == top.len) break;
+            top = next;
+        }
+        return merge_keeping(s.arena, exits, s.keeping_loops.items[s.keeping_loops.items.len - 1].breaks.items);
+    }
+
+    // A call that promises the same keeps it; otherwise each part is one more of what a way of keeping
+    // it does. A caught call never counts: where it's handled, it did nothing.
+    fn keeping(s: *System, p: Keeping, e: Stmt.Evaluated) Allocator.Error!Keeping {
+        if (p.kept) return p;
+        var run: effects.Run = .{ .arena = s.arena, .symbol = "" };
+        const done = try effects.worked_out(s.arena, e);
+        const value = try run.fold(done) orelse done;
+        var parts: std.ArrayList(Expr) = .empty;
+        try effects.collect(s.arena, &parts, value);
+        const steps = try s.arena.dupe(u16, p.steps);
+        for (parts.items) |part| {
+            if (part == .call and !part.call.handled and s.promises_too(part.call)) return .{ .kept = true };
+            for (s.ways, steps) |way, *step| {
+                if (effects.same(way.ops[step.*], part, "", "")) step.* += 1;
+                if (step.* == way.ops.len) return .{ .kept = true };
+            }
+        }
+        return .{ .kept = false, .steps = steps };
+    }
+
+    fn promises_too(s: *System, call: Expr.Called) bool {
+        const func = call.func orelse return false;
+        for (s.fns) |*callee| {
+            if (!std.mem.eql(u8, callee.name, func)) continue;
+            for (callee.effects) |e| {
+                if (same_promise(e, s.promise)) return true;
+            }
+        }
+        return false;
     }
 
     // A definition is one list of operations: what's done to its parameters, in order
@@ -116,7 +351,10 @@ const System = struct {
             .evaluate => |e| {
                 if (e.into != null) {
                     try s.report(
-                        try s.print("`{s}` gives `{s}` a value, but what `{s}` does is a list of operations", .{ f.name, e.into.?, name }),
+                        try s.print(
+                            "`{s}` gives `{s}` a value, but what `{s}` does is a list of operations",
+                            .{ f.name, e.into.?, name },
+                        ),
                         null,
                     );
                     return null;
@@ -296,6 +534,41 @@ fn merge(arena: Allocator, a: Paths, b: Paths) Allocator.Error!Paths {
     return out.items;
 }
 
+fn add_keeping(arena: Allocator, list: *std.ArrayList(Keeping), p: Keeping) Allocator.Error!void {
+    for (list.items) |q| {
+        if (q.eql(p)) return;
+    }
+    try list.append(arena, p);
+}
+
+fn merge_keeping(arena: Allocator, a: []const Keeping, b: []const Keeping) Allocator.Error![]const Keeping {
+    var out: std.ArrayList(Keeping) = .empty;
+    for (a) |p| try add_keeping(arena, &out, p);
+    for (b) |p| try add_keeping(arena, &out, p);
+    return out.items;
+}
+
+// `while (true)` is only left by `break`
+fn forever(l: Stmt.Loop) bool {
+    if (l.condition.len != 1 or l.condition[0] != .evaluate) return false;
+    const e = l.condition[0].evaluate.value;
+    return e == .literal and e.literal == .boolean and e.literal.boolean;
+}
+
+// `audit<1>` and `audit<0x1>` are one promise
+fn same_promise(a: Effect, b: Effect) bool {
+    if (!std.mem.eql(u8, a.name, b.name) or a.args.len != b.args.len) return false;
+    for (a.args, b.args) |x, y| {
+        const v = effects.parse_value(x) orelse return false;
+        if (!v.eql(effects.parse_value(y) orelse return false)) return false;
+    }
+    return true;
+}
+
+fn plural(n: usize) []const u8 {
+    return if (n == 1) "" else "s";
+}
+
 fn what_it_does(stmt: Stmt) []const u8 {
     return switch (stmt) {
         .if_else, .choose => "branches",
@@ -332,8 +605,22 @@ fn matches(op: Expr, e: Expr, any: []const []const u8, bound: []?Expr) bool {
         .borrow => |b| return e == .borrow and b.exclusive == e.borrow.exclusive and matches(b.value, e.borrow.value, any, bound),
         .deref => |d| return e == .deref and matches(d.*, e.deref.*, any, bound),
         .unary => |u| return e == .unary and eql(u8, u.op, e.unary.op) and matches(u.value, e.unary.value, any, bound),
-        .binary => |b| return e == .binary and eql(u8, b.op, e.binary.op) and
-            matches(b.left, e.binary.left, any, bound) and matches(b.right, e.binary.right, any, bound),
+        .binary => |b| return e == .binary and eql(
+            u8,
+            b.op,
+            e.binary.op,
+        ) and
+            matches(
+                b.left,
+                e.binary.left,
+                any,
+                bound,
+            ) and matches(
+            b.right,
+            e.binary.right,
+            any,
+            bound,
+        ),
         .index => |x| return e == .index and matches(
             x.value,
             e.index.value,

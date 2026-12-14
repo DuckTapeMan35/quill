@@ -283,6 +283,20 @@ pub const FnDecl = struct {
         return false;
     }
 
+    // `fn audited(n: i64) -> void: effect<audit>`, with no `symbol<...>` to put it on, defines an effect
+    // a call promises to do
+    pub fn promises(f: FnDecl) bool {
+        if (f.defines() == null or f.spreads()) return false;
+        for (f.params) |p| for (p.effects) |e| {
+            if (std.mem.eql(u8, e.name, "symbol")) return false;
+        };
+        return true;
+    }
+
+    pub fn on_calls(f: FnDecl) bool {
+        return f.spreads() or f.promises();
+    }
+
     // `-> void: Lock<unlocked -> locked>` defines a way for a value to go from one state to another
     pub fn transition(f: FnDecl) ?Effect {
         for (f.effects) |e| {

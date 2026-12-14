@@ -1,4 +1,4 @@
-// error: `g` defines `db` on values, but it's also defined as an effect calls can do
+// error: `g` defines `db` on values, but `querying` defines it as an effect calls can do
 fn querying(x: symbol<i64>) -> void: effect<spreads<db>> {
     x + 1;
 }

@@ -12,7 +12,7 @@ const StructDecl = syntax.StructDecl;
 pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
     var s: System = .{ .arena = arena, .fns = fns, .diagnostics = diagnostics };
     // Spreading effects are on calls, which the calls system checks
-    for (fns) |*f| if (f.defines()) |name| if (!f.spreads()) {
+    for (fns) |*f| if (f.defines()) |name| if (!f.on_calls()) {
         const d = try s.definitions.getOrPut(arena, name);
         if (!d.found_existing) d.value_ptr.* = .empty;
         try d.value_ptr.append(arena, f);
@@ -26,7 +26,7 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         s.where = try s.print("fn {s}", .{f.name});
         try s.only_on_values(f.returns);
         if (f.defines() != null) {
-            if (!f.spreads()) try s.check_definition(f);
+            if (!f.on_calls()) try s.check_definition(f);
         } else if (f.transition() == null) {
             for (f.params) |p| if (symbol_of(p.effects) != null) {
                 try s.report(try s.print("`{s}` is a `symbol<...>`, which only an effect or transition definition has", .{p.name}), null);
@@ -132,7 +132,7 @@ const System = struct {
         }
         if (symbols != 1) try s.report(
             try s.print("`{s}` defines `{s}`, so it needs one `symbol<...>` parameter: the value the effect is put on", .{ f.name, name }),
-            "effects on calls rather than values aren't built yet",
+            null,
         ) else if (symbol_of(f.params[0].effects) == null) try s.report(
             try s.print("`{s}`'s `symbol<...>` parameter comes first, before the values `{s}` is given", .{ f.name, name }),
             null,
@@ -397,6 +397,7 @@ const System = struct {
 pub const Run = struct {
     arena: Allocator,
     symbol: []const u8,
+    every: bool = false,
     env: std.StringHashMapUnmanaged(Value) = .empty,
     ops: std.ArrayList(Expr) = .empty,
     failed: ?[]const u8 = null,
@@ -414,25 +415,18 @@ pub const Run = struct {
                     const value = try r.fold(try worked_out(r.arena, e)) orelse return false;
                     if (e.into) |name| {
                         if (std.mem.eql(u8, name, r.symbol)) return r.fail(try r.print("it assigns `{s}`", .{name}));
-                        const v = constant(value) orelse return r.fail(
-                            try r.print("`{s}` is worked out from `{s}`, which is only known at run time", .{ name, r.symbol }),
-                        );
+                        const v = constant(value) orelse return r.fail(try r.unknown(name));
                         try r.env.put(r.arena, name, v);
-                    } else if (mentions(value, r.symbol)) try r.ops.append(r.arena, value);
+                    } else if ((r.every and constant(value) == null) or mentions(value, r.symbol)) try r.ops.append(r.arena, value);
                 },
                 .if_else => |b| {
                     const condition = try r.fold(b.condition orelse continue) orelse return false;
-                    const v = constant(condition) orelse return r.fail(
-                        try r.print("it branches on `{s}`, which is only known at run time", .{r.symbol}),
-                    );
+                    const v = constant(condition) orelse return r.fail(try r.on_unknown("branches"));
                     if (!try r.stmts(if (v == .boolean and v.boolean) b.then_body else b.else_body)) return false;
                 },
                 .choose => |c| {
                     const value = try r.fold(c.value) orelse return false;
-                    const v = constant(value) orelse return r.fail(try r.print(
-                        "it switches on `{s}`, which is only known at run time",
-                        .{r.symbol},
-                    ));
+                    const v = constant(value) orelse return r.fail(try r.on_unknown("switches"));
                     const arm = try r.arm_for(c, v) orelse return r.fail(try r.print("its `switch` has no arm for `{f}`", .{fmt_value(v)}));
                     if (!try r.stmts(arm.body)) return false;
                 },
@@ -441,6 +435,16 @@ pub const Run = struct {
             }
         }
         return true;
+    }
+
+    fn unknown(r: *Run, name: []const u8) Allocator.Error![]const u8 {
+        if (r.every) return r.print("`{s}` is only known at run time", .{name});
+        return r.print("`{s}` is worked out from `{s}`, which is only known at run time", .{ name, r.symbol });
+    }
+
+    fn on_unknown(r: *Run, how: []const u8) Allocator.Error![]const u8 {
+        if (r.every) return r.print("it {s} on what's only known at run time", .{how});
+        return r.print("it {s} on `{s}`, which is only known at run time", .{ how, r.symbol });
     }
 
     fn arm_for(r: *Run, c: Stmt.Choose, v: Value) Allocator.Error!?Stmt.Arm {

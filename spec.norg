@@ -876,6 +876,39 @@
     a local, a field or a return value, and an effect on values can't go on a call.
   - Like other effects, a spreading effect is `pub` to be used from another file, as `store.db`.
 
+* Promised effects
+  An effect with no `symbol<...>` is one a call promises to do. Its definition takes the values the
+  promise gives, as an effect on values does:
+
+  @code quill
+  fn audited(n: i64) -> void: effect<audit> {
+      write_audit(n);
+  }
+
+  fn transfer(fail: bool) -> !void: [audit<1>, io] {
+      if (fail) {
+          return error.Failed;
+      }
+      write_audit(1);
+  }
+
+  fn pay() -> !void: [audit<1>, io] {
+      try transfer(false);
+  }
+  @end
+
+  - A function that says `audit<1>` must keep it on every path where it succeeds. It keeps it by doing
+    what a definition of `audit` does, worked out at compile time for `1`, or by calling a function that
+    promises `audit<1>` too. A caught call doesn't count: where it's handled, it did nothing.
+  - Where the function fails, by returning an error or with `try`, it promised nothing, since a failed
+    call does nothing.
+  - Its callers say nothing: what it promises is done once, by it. This is the difference from a
+    spreading effect.
+  - A definition can declare locals, and use `if` and `switch` on its values, but can't loop. If it comes
+    out with nothing to do for some values, the promise is kept everywhere. Several definitions of one
+    effect are alternatives, and they all take the same number of values.
+  - An effect is on values, done by calls, or promised by them: only one of those.
+
 * Error messages
   Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering
   and codegen errors give a line and column; the checker's name the function, and will give a line and

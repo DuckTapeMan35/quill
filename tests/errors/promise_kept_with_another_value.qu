@@ -1,0 +1,10 @@
+// error: `transfer` promises `audit<1>`, but it can return without doing it
+extern fn write_audit(n: i64) -> void: [io];
+
+fn audited(n: i64) -> void: effect<audit> {
+    write_audit(n);
+}
+
+fn transfer() -> void: [audit<1>, io] {
+    write_audit(2);
+}

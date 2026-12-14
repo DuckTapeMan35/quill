@@ -1,0 +1,4 @@
+// error: `scaled` defines `scale`, so it needs one `symbol<...>` parameter: the value the effect is put on
+fn scaled(x: symbol<i64>, y: symbol<i64>) -> void: effect<scale> {
+    x * y;
+}

@@ -1,0 +1,6 @@
+// error: `text` is a value `note` is given, so it must be an integer or a `bool`
+extern fn write_note(text: &[]u8) -> void: [io];
+
+fn noted(text: &[]u8) -> void: effect<note> {
+    write_note(text);
+}

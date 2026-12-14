@@ -1,0 +1,8 @@
+// error: `audited` loops, but what `audit` requires must be worked out at compile time
+extern fn write_audit(n: i64) -> void: [io];
+
+fn audited(n: i64) -> void: effect<audit> {
+    while (true) {
+        write_audit(n);
+    }
+}

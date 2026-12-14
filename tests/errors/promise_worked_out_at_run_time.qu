@@ -1,0 +1,12 @@
+// error: `audit<1>` can't be worked out from `audited`: `t` is only known at run time
+extern fn write_audit(n: i64) -> void: [io];
+extern fn now() -> i64: [io];
+
+fn audited(n: i64) -> void: effect<audit> {
+    t: i64 = now();
+    write_audit(t);
+}
+
+fn f() -> void: [audit<1>, io] {
+    write_audit(1);
+}
