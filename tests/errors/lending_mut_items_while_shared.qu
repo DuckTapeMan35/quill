@@ -1,10 +1,10 @@
 // error: can't lend the items of `points` with `&mut` while `all` borrows it
 fn f(points: &mut []Point) -> void {
-    &[]Point all = &points;
+    all: &[]Point = &points;
     for (points) |&mut p| {
-        i64 x = p.x;
+        x: i64 = p.x;
     }
-    i64 n = all.len;
+    n: i64 = all.len;
 }
 
 const Point = struct {

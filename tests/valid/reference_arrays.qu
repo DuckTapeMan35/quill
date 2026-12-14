@@ -4,7 +4,7 @@ const Bar = struct {
 };
 
 fn largest(items: &[]&Bar) -> i64 {
-    i64 best = 0;
+    best: i64 = 0;
     for (items) |r| {
         if (r.x > best) {
             best = r.x;
@@ -14,12 +14,12 @@ fn largest(items: &[]&Bar) -> i64 {
 }
 
 fn main() -> i64 {
-    Bar a = .{ .x = 1 };
-    Bar b = .{ .x = 2 };
-    [2]&Bar pair = .{ &a, &b };
-    i64 n = largest(&pair);
+    a: Bar = .{ .x = 1 };
+    b: Bar = .{ .x = 2 };
+    pair: [2]&Bar = .{ &a, &b };
+    n: i64 = largest(&pair);
     a.x = n;
-    [1]&mut Bar one = .{ &mut b };
+    one: [1]&mut Bar = .{ &mut b };
     one[0].x += a.x;
     return b.x;
 }

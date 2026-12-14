@@ -1,11 +1,11 @@
 // error: `unsay` undoes `say`, so it can't fail: it runs while a failure is being put back
-extern fn putchar(c: u8) -> [io]: void;
+extern fn putchar(c: u8) -> void: [io];
 
-fn say(c: u8) -> [io, undo<unsay>]: void {
+fn say(c: u8) -> void: [io, undo<unsay>] {
     putchar(c);
 }
 
-fn unsay(c: u8) -> [io]: !void {
+fn unsay(c: u8) -> !void: [io] {
     if (c == 'x') {
         return error.Bad;
     }

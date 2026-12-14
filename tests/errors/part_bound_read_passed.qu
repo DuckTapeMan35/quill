@@ -8,8 +8,8 @@ fn sum(items: &[]i64) -> i64 {
 }
 
 fn main(alloc: Allocator) -> !i64 {
-    [4]i64 xs = .{ 1, 2, 3, 4 };
-    own<*Bar> b = try alloc.create(Bar);
+    xs: [4]i64 = .{ 1, 2, 3, 4 };
+    b: own<*Bar> = try alloc.create(Bar);
     alloc.destroy(b);
     return sum(&xs[b.n..]);
 }

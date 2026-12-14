@@ -1,5 +1,5 @@
 extern fn check(b: &Bar) -> !void;
-extern fn print(b: &Bar) -> [io]: void;
+extern fn print(b: &Bar) -> void: [io];
 
 fn report(b: &Bar) -> $void {
     print(b);

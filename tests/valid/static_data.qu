@@ -30,13 +30,13 @@ fn length(s: &[]u8) -> i64 {
 }
 
 fn local_static() -> static<&[]u8> {
-    static<&[]u8> s = "hi";
+    s: static<&[]u8> = "hi";
     return s;
 }
 
 // Static data outlives any loan, so it can be returned where `from<n>` is declared
 fn name_or_default(n: &Named) -> &[]u8 from<n> {
-    static<&[]u8> fallback = "anonymous";
+    fallback: static<&[]u8> = "anonymous";
     if (n.has_name) {
         return n.name;
     }
@@ -44,9 +44,9 @@ fn name_or_default(n: &Named) -> &[]u8 from<n> {
 }
 
 fn uses() -> i64 {
-    static<&[]u8> s = greeting();
-    Token t = token(s, 1);
-    Token u = t;
-    static<&[]u8> again = s;
+    s: static<&[]u8> = greeting();
+    t: Token = token(s, 1);
+    u: Token = t;
+    again: static<&[]u8> = s;
     return length(s) + length(t.text) + length(u.text) + length(again);
 }

@@ -1,7 +1,7 @@
 // error: reading it needs every item of `xs` to be written, but some may not be yet
 fn main(alloc: Allocator) -> !i64 {
-    own<[]i64> xs = try alloc.alloc(i64, 3);
-    i64 first = xs[0];
+    xs: own<[]i64> = try alloc.alloc(i64, 3);
+    first: i64 = xs[0];
     alloc.free(xs);
     return first;
 }

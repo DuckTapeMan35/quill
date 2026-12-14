@@ -415,7 +415,7 @@ fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList([]const 
         }
     }
     // An effect may have several definitions, and is public if one of them is. One of them can be
-    // `fn log(...) -> [effect]: void`, named after its function.
+    // `fn log(...) -> void: [effect]`, named after its function.
     for (effects.items) |e| {
         const d = try m.decls.getOrPut(arena, e.name);
         if (!d.found_existing) {
@@ -432,7 +432,7 @@ fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList([]const 
     }
 }
 
-// `log` in `-> effect<log>: void`
+// `log` in `-> void: effect<log>`
 fn named_effect(m: *const Module, function: ts.Node) ?[]const u8 {
     const effects = function.childByFieldName("return").?.childByFieldName("call_effects") orelse return null;
     if (kind_is(effects, "effect")) return effect_argument(m, effects);

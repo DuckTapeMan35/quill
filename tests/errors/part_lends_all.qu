@@ -11,8 +11,8 @@ fn clear(items: &mut []i64) -> void {
 }
 
 fn main() -> i64 {
-    [4]i64 xs = .{ 1, 2, 3, 4 };
-    &[]i64 front = &xs[0..2];
+    xs: [4]i64 = .{ 1, 2, 3, 4 };
+    front: &[]i64 = &xs[0..2];
     clear(&mut xs[2..]);
     return sum(&front);
 }

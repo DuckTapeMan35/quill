@@ -53,7 +53,7 @@ Struct literal
 ==============
 
 fn f() -> void {
-    Bar bar = .{ .x = 1, .y = 2.5 };
+    bar: Bar = .{ .x = 1, .y = 2.5 };
 }
 
 ---
@@ -67,9 +67,9 @@ fn f() -> void {
         (identifier)))
     (block
       (declaration
+        (identifier)
         (effect
           (identifier))
-        (identifier)
         (struct_literal
           (field_initializer
             (identifier)

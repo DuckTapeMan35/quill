@@ -1,5 +1,5 @@
 // error: `i64` has no fields, so it has no `x`
 
 fn f(n: i64) -> void {
-    i64 m = n.x;
+    m: i64 = n.x;
 }

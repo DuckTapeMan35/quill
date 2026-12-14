@@ -1,8 +1,8 @@
 // error: `f` can fail after `print` has done `io`, which can't be rolled back
 
-extern fn print(b: &Bar) -> [io]: void;
+extern fn print(b: &Bar) -> void: [io];
 
-fn f(b: &Bar, bad: bool) -> [fails, io]: void {
+fn f(b: &Bar, bad: bool) -> void: [fails, io] {
     print(b);
     if (bad) {
         return error.Bad;

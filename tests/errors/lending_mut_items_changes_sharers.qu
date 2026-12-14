@@ -4,8 +4,8 @@ extern fn close(f: [~File, frees]) -> void;
 
 // `copy` shares the items, which may have changed through `item` if the loop ran
 fn f() -> !void {
-    [2]~File files = .{ try open(), try open() };
-    [2]~File copy = files;
+    files: [2]~File = .{ try open(), try open() };
+    copy: [2]~File = files;
     for (files) |&mut item| {
         item.fd = 1;
     }

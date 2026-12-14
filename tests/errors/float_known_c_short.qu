@@ -1,5 +1,5 @@
 // error: `32768` doesn't fit in `c_short`, even rounded toward zero
 fn main() -> i64 {
-    c_short s = @intFromFloat(32768.0);
+    s: c_short = @intFromFloat(32768.0);
     return 0;
 }

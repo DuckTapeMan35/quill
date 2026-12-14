@@ -4,8 +4,8 @@ fn sum(items: &[]i64) -> i64 {
 }
 
 fn main(alloc: Allocator) -> !i64 {
-    own<[]i64> xs = try alloc.alloc(i64, 3);
-    i64 total = sum(&xs);
+    xs: own<[]i64> = try alloc.alloc(i64, 3);
+    total: i64 = sum(&xs);
     alloc.free(xs);
     return total;
 }

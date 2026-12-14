@@ -7,9 +7,9 @@ fn wrap(b: [Buffer, moves]) -> Wrapper {
 }
 
 fn f() -> !void {
-    Buffer buf = .{ .data = try create() };
-    Wrapper w = wrap(buf);
-    i64 n = buf.data.n;
+    buf: Buffer = .{ .data = try create() };
+    w: Wrapper = wrap(buf);
+    n: i64 = buf.data.n;
     Buffer.deinit(w.inner);
 }
 

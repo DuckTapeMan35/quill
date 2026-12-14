@@ -6,7 +6,7 @@ const Point = struct {
 };
 
 fn bump_local(fail: bool) -> !i64 {
-    [3]Point points = .{ .{ .x = 1 }, .{ .x = 2 }, .{ .x = 3 } };
+    points: [3]Point = .{ .{ .x = 1 }, .{ .x = 2 }, .{ .x = 3 } };
     for (points) |&mut p| {
         p.x += 1;
     }
@@ -17,7 +17,7 @@ fn bump_local(fail: bool) -> !i64 {
 }
 
 fn main() -> i64 {
-    i64 a = bump_local(true) catch 0;
-    i64 b = bump_local(false) catch 0;
+    a: i64 = bump_local(true) catch 0;
+    b: i64 = bump_local(false) catch 0;
     return a + b;
 }

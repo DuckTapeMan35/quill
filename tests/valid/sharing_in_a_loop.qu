@@ -3,10 +3,10 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 // `c` goes at the end of each pass, but `b` still holds the value
 fn f(n: i64) -> !void {
-    own<Bar> b = try alloc();
+    b: own<Bar> = try alloc();
     for (0..n) |i| {
-        own<Bar> c = b;
-        i64 m = c.x + i;
+        c: own<Bar> = b;
+        m: i64 = c.x + i;
     }
     free(b);
 }

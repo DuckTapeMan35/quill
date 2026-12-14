@@ -1,8 +1,8 @@
 // error: `n` is already declared, and names can't be shadowed
 fn f(flag: bool) -> i64 {
-    i64 n = 1;
+    n: i64 = 1;
     if (flag) {
-        i64 n = 2;
+        n: i64 = 2;
     }
     return n;
 }

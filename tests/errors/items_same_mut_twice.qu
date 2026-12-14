@@ -4,8 +4,8 @@ const Bar = struct {
 };
 
 fn main() -> i64 {
-    Bar a = .{ .x = 1 };
-    [2]&mut Bar both = .{ &mut a, &mut a };
+    a: Bar = .{ .x = 1 };
+    both: [2]&mut Bar = .{ &mut a, &mut a };
     both[0].x = 2;
     return both[1].x;
 }

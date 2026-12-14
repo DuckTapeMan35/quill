@@ -1,8 +1,8 @@
 // The C types: integers sized as C has them, and pointers that only C reads and writes through
-extern fn puts(s: [*c]const u8) -> [io]: c_int;
+extern fn puts(s: [*c]const u8) -> c_int: [io];
 extern fn strdup(s: [*c]const u8) -> [*c]u8;
-extern fn free(p: [*c]u8) -> [io]: void;
-extern fn time(out: [*c]c_long) -> [io]: c_long;
+extern fn free(p: [*c]u8) -> void: [io];
+extern fn time(out: [*c]c_long) -> c_long: [io];
 
 const Name = struct {
     text: [*c]u8,
@@ -21,11 +21,11 @@ fn same(a: [*c]u8, b: [*c]u8) -> bool {
 }
 
 // A C pointer is copied for an undo as it is; what it points at isn't
-fn say(s: [*c]const u8) -> [io, undo<unsay>]: void {
+fn say(s: [*c]const u8) -> void: [io, undo<unsay>] {
     puts(s);
 }
 
-fn unsay(s: [*c]const u8) -> [io]: void {
+fn unsay(s: [*c]const u8) -> void: [io] {
     puts("undone");
 }
 
@@ -33,17 +33,17 @@ fn nothing() -> [*c]u8 {
     return null;
 }
 
-fn main() -> [io]: i64 {
-    [*c]u8 copy = strdup("hi");
+fn main() -> i64: [io] {
+    copy: [*c]u8 = strdup("hi");
     puts(copy);
-    Name n = .{ .text = first(nothing(), copy), .length = 2 };
+    n: Name = .{ .text = first(nothing(), copy), .length = 2 };
     puts(n.text);
     free(copy);
-    c_long now = time(null);
-    isize offset = -3;
-    c_ulonglong many = 18446744073709551615;
-    c_ushort port = 65535;
-    i64 lowest = @intFromFloat(-9223372036854775808.0);
+    now: c_long = time(null);
+    offset: isize = -3;
+    many: c_ulonglong = 18446744073709551615;
+    port: c_ushort = 65535;
+    lowest: i64 = @intFromFloat(-9223372036854775808.0);
     say("said");
     return 0;
 }

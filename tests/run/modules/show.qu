@@ -1,8 +1,8 @@
 // Imports go in circles too: this file and `shapes.qu` import each other
 const shapes = @import("shapes.qu");
 
-pub extern fn putchar(c: u8) -> [io]: void;
+pub extern fn putchar(c: u8) -> void: [io];
 
-pub fn digit(n: i64) -> [io]: void {
+pub fn digit(n: i64) -> void: [io] {
     putchar(@intCast(n + 48));
 }

@@ -1,5 +1,5 @@
 // error: `create` takes the type to allocate
 fn main(alloc: Allocator) -> !void {
-    own<*Bar> p = try alloc.create(5);
+    p: own<*Bar> = try alloc.create(5);
     alloc.destroy(p);
 }

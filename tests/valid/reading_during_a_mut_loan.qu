@@ -3,9 +3,9 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 // Reading copies `bar.x` out before `m` writes, so it doesn't conflict
 fn f() -> !void {
-    own<Bar> bar = try alloc();
-    &mut Bar m = &mut bar;
-    i64 x = bar.x;
+    bar: own<Bar> = try alloc();
+    m: &mut Bar = &mut bar;
+    x: i64 = bar.x;
     m.x = 1;
     free(bar);
 }

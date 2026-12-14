@@ -5,7 +5,7 @@ fn both(a: Cursor, b: Cursor) -> void {
 }
 
 fn f(list: &mut List) -> void {
-    Cursor c = .{ .list = list };
+    c: Cursor = .{ .list = list };
     both(c, c);
 }
 

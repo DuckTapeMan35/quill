@@ -1,7 +1,7 @@
 extern fn show(b: &Bar) -> void;
 
 fn view(b: &Bar) -> void {
-    &Bar r = &b;
+    r: &Bar = &b;
     show(r);
 }
 

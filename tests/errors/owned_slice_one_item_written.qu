@@ -1,9 +1,9 @@
 // error: reading it needs every item of `xs` to be written, but some may not be yet
 // Items are tracked together, so writing one leaves the others, and so the slice, undefined
 fn main(alloc: Allocator) -> !i64 {
-    own<[]i64> xs = try alloc.alloc(i64, 1);
+    xs: own<[]i64> = try alloc.alloc(i64, 1);
     xs[0] = 5;
-    i64 first = xs[0];
+    first: i64 = xs[0];
     alloc.free(xs);
     return first;
 }

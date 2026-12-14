@@ -1,6 +1,6 @@
 // error: `@intCast` gives an integer, but `f64` is wanted here
 fn main() -> i64 {
-    i64 n = 2;
-    f64 x = @intCast(n);
+    n: i64 = 2;
+    x: f64 = @intCast(n);
     return 0;
 }

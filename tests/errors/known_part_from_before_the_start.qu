@@ -4,6 +4,6 @@ fn first(items: &[]i64) -> i64 {
 }
 
 fn main() -> i64 {
-    [3]i64 xs = .{ 1, 2, 3 };
+    xs: [3]i64 = .{ 1, 2, 3 };
     return first(&xs[-1..]);
 }

@@ -4,8 +4,8 @@ const Bar = struct {
 };
 
 fn main() -> i64 {
-    Bar a = .{ .x = 1 };
-    [1]&Bar pair = .{ &a };
+    a: Bar = .{ .x = 1 };
+    pair: [1]&Bar = .{ &a };
     a.x = 5;
     return pair[0].x;
 }

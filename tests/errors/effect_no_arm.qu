@@ -1,5 +1,5 @@
 // error: `scale<7>` can't be worked out from `scaled`: its `switch` has no arm for `7`
-fn scaled(x: symbol<i64>, n: i64) -> effect<scale>: void {
+fn scaled(x: symbol<i64>, n: i64) -> void: effect<scale> {
     switch (n) {
         0 => {},
         1, 2 => x * n,

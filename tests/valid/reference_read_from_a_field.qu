@@ -4,12 +4,12 @@ fn head(list: &List) -> &Item from<list> {
 }
 
 fn last(w: &mut Wrapper) -> &mut Item from<w> {
-    &mut Wrapper v = &mut w;
+    v: &mut Wrapper = &mut w;
     return v.list.last;
 }
 
 fn size(list: &mut List) -> i64 {
-    Cursor c = .{ .list = list };
+    c: Cursor = .{ .list = list };
     return c.list.size;
 }
 

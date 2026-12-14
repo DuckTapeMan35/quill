@@ -5,13 +5,13 @@ const Bar = struct {
 };
 
 fn make_then_fail(alloc: Allocator) -> !void {
-    own<*Bar> p = try alloc.create(Bar);
+    p: own<*Bar> = try alloc.create(Bar);
     p.x = 5;
     return error.Nope;
 }
 
 fn main(alloc: Allocator) -> i64 {
-    i64 tries = 0;
+    tries: i64 = 0;
     while (tries < 3) {
         make_then_fail(alloc) catch {};
         tries += 1;

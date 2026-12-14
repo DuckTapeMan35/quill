@@ -3,8 +3,8 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 // `c` keeps the old value, so replacing `b` doesn't leak it
 fn f() -> !void {
-    own<Bar> b = try alloc();
-    own<Bar> c = b;
+    b: own<Bar> = try alloc();
+    c: own<Bar> = b;
     b = try alloc();
     free(c);
     free(b);

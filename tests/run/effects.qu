@@ -3,15 +3,15 @@
 // Definitions only exist at compile time, so nothing of them is in the program
 const std = @import("std");
 
-fn to_stdout(msg: symbol<&[]u8>) -> [effect<log>, io]: void {
+fn to_stdout(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print(msg);
 }
 
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 
-fn logged(msg: [&[]u8, log]) -> [io]: void {
+fn logged(msg: [&[]u8, log]) -> void: [io] {
     std.io.print(msg);
 }
 
@@ -19,7 +19,7 @@ fn doubled(y: [i64, mul<2>]) -> i64 {
     return y * 2;
 }
 
-fn main() -> [io]: i64 {
+fn main() -> i64: [io] {
     logged("logged\n");
     return doubled(21);
 }

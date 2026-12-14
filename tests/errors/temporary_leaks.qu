@@ -4,7 +4,7 @@ extern fn make() -> own<Bar>;
 
 // The temporary holding `make()`'s result is read, but never freed
 fn f() -> void {
-    i64 n = make().x;
+    n: i64 = make().x;
 }
 
 const Bar = struct {

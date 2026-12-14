@@ -1,5 +1,5 @@
 // error: `@floatFromInt` converts an integer, but this is `f64`
 fn main() -> i64 {
-    f64 x = @floatFromInt(2.5);
+    x: f64 = @floatFromInt(2.5);
     return 0;
 }

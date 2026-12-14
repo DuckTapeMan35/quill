@@ -5,8 +5,8 @@ extern fn size(b: &Bar) -> i64;
 
 fn f() -> !void {
     free(make());
-    own<Bar> bar = try alloc();
-    i64 n = size(&bar) * 2 + 1;
+    bar: own<Bar> = try alloc();
+    n: i64 = size(&bar) * 2 + 1;
     free(bar);
 }
 

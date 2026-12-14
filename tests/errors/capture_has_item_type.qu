@@ -1,6 +1,6 @@
 // error: `Point` has no field `z`
 fn f(points: &[]Point) -> i64 {
-    i64 total = 0;
+    total: i64 = 0;
     for (points) |p| {
         total += p.z;
     }

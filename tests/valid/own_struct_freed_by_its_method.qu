@@ -27,8 +27,8 @@ const Handle = struct: own {
 };
 
 fn f(alloc: Allocator) -> !void {
-    ~File file = try File.open();
+    file: ~File = try File.open();
     file.close();
-    ~Handle h = .{ .data = try alloc.create(Bytes) };
+    h: ~Handle = .{ .data = try alloc.create(Bytes) };
     h.deinit(alloc);
 }

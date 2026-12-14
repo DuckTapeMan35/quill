@@ -3,23 +3,23 @@
 // path that succeeds.
 const std = @import("std");
 
-fn to_stdout(msg: symbol<&[]u8>) -> [effect<log>, io]: void {
+fn to_stdout(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print(msg);
 }
 
 // A second way to `log`: either one counts
-fn to_stderr(msg: symbol<&[]u8>) -> [effect<log>, io]: void {
+fn to_stderr(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print("error: ");
     eprint(msg);
 }
 
-extern fn eprint(text: &[]u8) -> [io]: void;
+extern fn eprint(text: &[]u8) -> void: [io];
 
-fn is_logged(msg: [&[]u8, log]) -> [io]: void {
+fn is_logged(msg: [&[]u8, log]) -> void: [io] {
     std.io.print(msg);
 }
 
-fn logged_either_way(msg: [&[]u8, log], failing: bool) -> [io]: void {
+fn logged_either_way(msg: [&[]u8, log], failing: bool) -> void: [io] {
     if (failing) {
         eprint(msg);
         return;
@@ -28,11 +28,11 @@ fn logged_either_way(msg: [&[]u8, log], failing: bool) -> [io]: void {
 }
 
 // Passed on to a parameter with the same effect, which promises to do it
-fn passes_it_on(msg: [&[]u8, log]) -> [io]: void {
+fn passes_it_on(msg: [&[]u8, log]) -> void: [io] {
     is_logged(msg);
 }
 
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 
@@ -51,12 +51,12 @@ fn in_place(y: [i64, mul<100>]) -> i64 {
 }
 
 // The definition's branches and locals are worked out at compile time
-fn scaled(x: symbol<i64>, n: i64, twice: bool) -> effect<scale>: void {
+fn scaled(x: symbol<i64>, n: i64, twice: bool) -> void: effect<scale> {
     switch (n) {
         0 => {},
         -1 => -x,
         else => {
-            i64 m = n * 2;
+            m: i64 = n * 2;
             if (twice) {
                 x * m;
             } else {
@@ -84,8 +84,8 @@ fn negated(y: [i64, scale<-1, false>]) -> i64 {
 
 // A loop's passes may not run, but what's done before it counts
 fn before_loop(y: [i64, mul<2>], times: i64) -> i64 {
-    i64 total = y * 2;
-    i64 i = 0;
+    total: i64 = y * 2;
+    i: i64 = 0;
     while (i < times) {
         total += 1;
         i += 1;
@@ -95,21 +95,21 @@ fn before_loop(y: [i64, mul<2>], times: i64) -> i64 {
 
 // A local's effect starts with its value
 fn with_local() -> i64 {
-    [i64, mul<3>] n = 7;
+    n: [i64, mul<3>] = 7;
     return n * 3;
 }
 
 // `fn name(...) -> [effect]` defines an effect named after the function
-fn shout(msg: symbol<&[]u8>) -> [effect, io]: void {
+fn shout(msg: symbol<&[]u8>) -> void: [effect, io] {
     std.io.print(msg);
     std.io.print("!");
 }
 
-fn shouted(msg: [&[]u8, shout]) -> [io]: void {
+fn shouted(msg: [&[]u8, shout]) -> void: [io] {
     std.io.print(msg);
 }
 
-fn main() -> [io]: i64 {
+fn main() -> i64: [io] {
     is_logged("hi\n");
     return multiply_by_100(1) + by_100(1) + untouched(1);
 }

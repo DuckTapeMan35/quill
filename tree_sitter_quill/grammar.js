@@ -28,13 +28,6 @@ module.exports = grammar({
 
   word: ($) => $.identifier,
 
-  // `Bar bar = ...`, `own<Bar> bar = ...` and `shapes.Point p = ...` start like expressions; the
-  // parser keeps both readings until the token after the name settles it.
-  conflicts: ($) => [
-    [$.effect, $._expression],
-    [$.scoped_name, $._expression],
-  ],
-
   rules: {
     source_file: ($) => repeat($._item),
 
@@ -103,12 +96,13 @@ module.exports = grammar({
       field('effects', $._effects),
     ),
 
-    // -> void    -> !void    -> $void    -> ?own<Item>    -> io: !void    -> [fails, io]: [own<Foo>, fresh]    -> &Item from<list>
+    // -> void    -> !void    -> $void    -> ?own<Item>    -> !void: io    -> [own<Foo>, fresh]: [fails, io]    -> &Item from<list>
+    // The returned value's effects come first, then the call's, as a parameter's name comes before its effects
     return_spec: ($) => seq(
       '->',
-      optional(seq(field('call_effects', choice($.effect_list, $.effect)), ':')),
       optional(field('fails', choice($.fails_marker, $.irrevocable_marker))),
       field('value', $._effects),
+      optional(seq(':', field('call_effects', choice($.effect_list, $.effect)))),
     ),
 
     fails_marker: (_) => '!',
@@ -164,15 +158,15 @@ module.exports = grammar({
     // As in Zig, a `switch` on its own needs no `;`
     switch_statement: ($) => prec(1, $.switch_expression),
 
-    // Bar bar = Bar.init();
-    declaration: ($) => prec.dynamic(1, seq(
-      optional(field('nullable', $.nullable_marker)),
-      field('effects', choice($.effect_list, $.effect)),
+    // bar: Bar = Bar.init();    maybe: ?own<Item> = null;    line: [&[]u8, log] = "hi";
+    declaration: ($) => seq(
       field('name', $.identifier),
+      ':',
+      field('effects', $._effects),
       '=',
       field('value', $._expression),
       ';',
-    )),
+    ),
 
     assignment: ($) => seq(
       field('target', $._expression),

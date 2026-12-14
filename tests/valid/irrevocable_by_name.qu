@@ -1,8 +1,8 @@
 extern fn check(b: &Bar) -> !void;
-extern fn print(b: &Bar) -> [io]: void;
+extern fn print(b: &Bar) -> void: [io];
 
 // The same as `-> $void`: `irrevocable` implies `fails` and `io`
-fn report(b: &Bar) -> irrevocable: void {
+fn report(b: &Bar) -> void: irrevocable {
     print(b);
     try check(b);
 }

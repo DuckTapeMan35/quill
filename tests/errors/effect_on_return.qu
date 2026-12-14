@@ -1,5 +1,5 @@
 // error: `mul` can only be put on parameters and locals for now
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 

@@ -15,13 +15,13 @@ const Bar = struct {
     }
 
     pub fn get(self: &Bar) -> void {
-        i64 x = self.x;
+        x: i64 = self.x;
     }
 };
 
 fn f() -> !void {
-    own<Bar> bar = try alloc();
-    &Bar r = &bar;
+    bar: own<Bar> = try alloc();
+    r: &Bar = &bar;
     bar.deinit();
     r.get();
 }

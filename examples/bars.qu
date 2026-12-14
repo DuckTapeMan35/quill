@@ -7,7 +7,7 @@ const Bar = struct {
     dirty: bool = false,
 
     pub fn init() -> !own<Bar> {
-        own<Bar> bar = try alloc(.{ .x = 1, .y = 2.5 });
+        bar: own<Bar> = try alloc(.{ .x = 1, .y = 2.5 });
         return bar;
     }
 
@@ -32,7 +32,7 @@ fn first(list: &List) -> &Item from<list> {
     return &list.head;
 }
 
-fn flush(b: [own<Bar>, keeps]) -> [fails, io]: void {
+fn flush(b: [own<Bar>, keeps]) -> void: [fails, io] {
     if (b.x > 10 && !b.dirty) {
         return error.TooBig;
     } else if (b.x == 0) {
@@ -41,12 +41,12 @@ fn flush(b: [own<Bar>, keeps]) -> [fails, io]: void {
     b.x += 1;
 }
 
-fn caller() -> [fails, io]: void {
-    own<Bar> bar = try Bar.init();
-    own<Bar> other = try Bar.init();
-    &Bar r = &bar;
-    &mut Bar m = &mut other;
-    i64 total = r.get_x() * 2 + (3 - 1);
+fn caller() -> void: [fails, io] {
+    bar: own<Bar> = try Bar.init();
+    other: own<Bar> = try Bar.init();
+    r: &Bar = &bar;
+    m: &mut Bar = &mut other;
+    total: i64 = r.get_x() * 2 + (3 - 1);
 
     flush(bar) catch {
         bar.deinit();
@@ -58,7 +58,7 @@ fn caller() -> [fails, io]: void {
         total = total + 1;
     }
 
-    ?own<Item> maybe = null;
+    maybe: ?own<Item> = null;
     bar.deinit();
     other.deinit();
 }

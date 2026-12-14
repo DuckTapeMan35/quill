@@ -4,8 +4,8 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 // Only `c` can still reach the value once it has written to it
 fn f() -> !void {
-    own<Bar> b = try alloc();
-    own<Bar> c = b;
+    b: own<Bar> = try alloc();
+    c: own<Bar> = b;
     c.x = 1;
     c = try alloc();
     free(c);

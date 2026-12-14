@@ -4,7 +4,7 @@ const Bar = struct {
 };
 
 fn total(items: &[]&Bar) -> i64 {
-    i64 t = 0;
+    t: i64 = 0;
     for (items) |&r| {
         t += 1;
     }

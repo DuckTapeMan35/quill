@@ -23,14 +23,14 @@ const Pair = struct {
 };
 
 fn handle(alloc: Allocator, n: i64) -> !~Handle {
-    own<*Bytes> data = try alloc.create(Bytes);
+    data: own<*Bytes> = try alloc.create(Bytes);
     data.n = n;
     return .{ .data = data };
 }
 
 fn main(alloc: Allocator) -> !i64 {
-    Pair pair = .{ .left = try handle(alloc, 3), .right = try handle(alloc, 4) };
-    i64 total = pair.left.get() + pair.right.get();
+    pair: Pair = .{ .left = try handle(alloc, 3), .right = try handle(alloc, 4) };
+    total: i64 = pair.left.get() + pair.right.get();
     pair.left.deinit(alloc);
     pair.right.deinit(alloc);
     return total;

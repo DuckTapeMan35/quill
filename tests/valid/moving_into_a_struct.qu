@@ -3,9 +3,9 @@ fn wrap(b: [Buffer, moves]) -> Wrapper {
 }
 
 fn f(alloc: Allocator) -> !void {
-    Buffer buf = .{ .data = try alloc.create(Bytes) };
-    Wrapper w = wrap(buf);
-    i64 n = buf.len;                // `len` was copied, so it's still here
+    buf: Buffer = .{ .data = try alloc.create(Bytes) };
+    w: Wrapper = wrap(buf);
+    n: i64 = buf.len;                // `len` was copied, so it's still here
     Buffer.deinit(w.inner, alloc);
 }
 

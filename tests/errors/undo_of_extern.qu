@@ -1,5 +1,5 @@
 // error: `putchar` is an extern, and nothing could check that `unsay` really undoes it
-extern fn putchar(c: u8) -> [io, undo<unsay>]: void;
+extern fn putchar(c: u8) -> void: [io, undo<unsay>];
 
-fn unsay(c: u8) -> [io]: void {
+fn unsay(c: u8) -> void: [io] {
 }

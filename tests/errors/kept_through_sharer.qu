@@ -5,8 +5,8 @@ extern fn touch(x: [own<Bar>, keeps]) -> void;
 
 // `keeps` may change the value it's given
 fn f() -> !void {
-    own<Bar> b = try alloc();
-    own<Bar> c = b;
+    b: own<Bar> = try alloc();
+    c: own<Bar> = b;
     touch(c);
     free(b);
 }

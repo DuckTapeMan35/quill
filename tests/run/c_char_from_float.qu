@@ -4,6 +4,6 @@ fn small(x: f64) -> c_char {
 }
 
 fn main() -> i64 {
-    c_char c = small(-129.0);
+    c: c_char = small(-129.0);
     return 0;
 }

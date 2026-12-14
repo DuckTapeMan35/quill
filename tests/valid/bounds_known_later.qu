@@ -8,14 +8,14 @@ fn set(n: &mut i64) -> void {
 }
 
 fn main() -> i64 {
-    [3]i64 xs = .{ 1, 2, 3 };
-    i64 i = 5;
+    xs: [3]i64 = .{ 1, 2, 3 };
+    i: i64 = 5;
     i = 1;
-    i64 j = 7;
+    j: i64 = 7;
     set(&mut j);
-    i64 k = 9;
+    k: i64 = 9;
     k -= 8;
-    i64 total = xs[i] + xs[j] + xs[k] + first(&xs[k..xs.len]);
+    total: i64 = xs[i] + xs[j] + xs[k] + first(&xs[k..xs.len]);
     for (xs, 0..xs.len) |x, n| {
         total += x * n;
     }

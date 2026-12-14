@@ -2,7 +2,7 @@
 
 // A struct literal is a plain value in place; an owned one comes from an allocator
 fn f() -> void {
-    own<Point> p = .{ .y = 2.0 };
+    p: own<Point> = .{ .y = 2.0 };
 }
 
 const Point = struct {

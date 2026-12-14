@@ -1426,7 +1426,7 @@
     "named": true,
     "fields": {
       "effects": {
-        "multiple": false,
+        "multiple": true,
         "required": true,
         "types": [
           {
@@ -1435,6 +1435,10 @@
           },
           {
             "type": "effect_list",
+            "named": true
+          },
+          {
+            "type": "nullable_marker",
             "named": true
           }
         ]

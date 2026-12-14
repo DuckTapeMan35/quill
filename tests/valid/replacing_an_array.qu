@@ -3,12 +3,12 @@ extern fn close(f: [~File, frees]) -> void;
 
 // Once its items are taken, `files` can be given new ones
 fn f() -> !void {
-    [2]~File files = .{ try open(), try open() };
+    files: [2]~File = .{ try open(), try open() };
     for (files) |file| {
         close(file);
     }
-    ~File a = try open();
-    ~File b = try open();
+    a: ~File = try open();
+    b: ~File = try open();
     files = .{ a, b };
     for (files) |file| {
         close(file);

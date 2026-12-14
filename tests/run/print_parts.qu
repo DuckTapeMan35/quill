@@ -3,8 +3,8 @@
 // `print` takes any bytes, not only literals: an owned copy, part of one, or nothing at all
 const std = @import("std");
 
-fn main(alloc: Allocator) -> [io]: !void {
-    own<[]u8> word = try alloc.dupe(u8, "quill\n");
+fn main(alloc: Allocator) -> !void: [io] {
+    word: own<[]u8> = try alloc.dupe(u8, "quill\n");
     std.io.print(&word);
     std.io.print(&word[2..]);
     std.io.print(&word[0..0]);

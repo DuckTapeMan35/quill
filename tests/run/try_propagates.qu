@@ -17,7 +17,7 @@ fn grow(bar: &mut Bar, by: i64) -> !void {
 }
 
 fn main() -> i64 {
-    Bar bar = .{ .x = 1 };
+    bar: Bar = .{ .x = 1 };
     grow(&mut bar, 1) catch {};
     grow(&mut bar, 500) catch {};
     return bar.x;

@@ -1,7 +1,7 @@
 // error: `alloc` takes the item type and how many items, such as `alloc(i64, n)`
 fn main(alloc: Allocator) -> !i64 {
-    i64 n = 3;
-    own<[]i64> xs = try alloc.alloc(n, n);
+    n: i64 = 3;
+    xs: own<[]i64> = try alloc.alloc(n, n);
     alloc.free(xs);
     return 0;
 }

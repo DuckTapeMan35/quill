@@ -1,10 +1,10 @@
 // error: `f` can fail after `print` has done `io`, which can't be rolled back
 
 extern fn check(b: &Bar) -> !void;
-extern fn print(b: &Bar) -> [io]: void;
+extern fn print(b: &Bar) -> void: [io];
 
 // The second pass's `check` runs after the first pass's `print`
-fn f(b: &Bar, c: bool) -> [fails, io]: void {
+fn f(b: &Bar, c: bool) -> void: [fails, io] {
     while (c) {
         try check(b);
         print(b);

@@ -1,4 +1,4 @@
 // error: this has an escape that isn't one of \n \t \r \0 \\ \' \" \xNN
 fn f() -> void {
-    &[]u8 s = "a\qb";
+    s: &[]u8 = "a\qb";
 }

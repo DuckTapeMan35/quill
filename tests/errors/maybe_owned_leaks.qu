@@ -2,7 +2,7 @@
 extern fn find() -> ?own<Bar>;
 
 fn f() -> void {
-    ?own<Bar> maybe = find();
+    maybe: ?own<Bar> = find();
 }
 
 const Bar = struct {

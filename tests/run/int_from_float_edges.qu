@@ -13,15 +13,15 @@ fn small(x: f64) -> c_char {
 }
 
 fn main() -> i64 {
-    i64 lowest = whole(-9223372036854775808.0);
+    lowest: i64 = whole(-9223372036854775808.0);
     if (lowest + 1 != -9223372036854775807) {
         return 1;
     }
-    c_uint u = unsigned(3000000000.9);
+    u: c_uint = unsigned(3000000000.9);
     if (u != 3000000000) {
         return 2;
     }
-    c_char c = small(-128.9);
+    c: c_char = small(-128.9);
     if (c != -128) {
         return 3;
     }

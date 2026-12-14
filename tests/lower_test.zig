@@ -86,7 +86,7 @@ test "every expression is evaluated where the body works it out" {
     defer arena.deinit();
     const program = try lower_src(arena.allocator(),
         \\fn f(y: i64) -> i64 {
-        \\    i64 z = y * 2;
+        \\    z: i64 = y * 2;
         \\    z += 1;
         \\    if (z > 3) {
         \\        return z;
@@ -115,7 +115,7 @@ test "a switch on values is lowered only in an effect definition" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const program = try lower_src(arena.allocator(),
-        \\fn scaled(x: symbol<i64>, n: i64) -> effect<scale>: void {
+        \\fn scaled(x: symbol<i64>, n: i64) -> void: effect<scale> {
         \\    switch (n) {
         \\        0 => {},
         \\        1, -2 => x * n,
@@ -142,7 +142,7 @@ test "an owned parameter" {
 }
 
 test "call effects and !" {
-    try expect_lowered("extern fn flush(b: &mut Bar) -> [io]: !void;", .{
+    try expect_lowered("extern fn flush(b: &mut Bar) -> !void: [io];", .{
         .name = "flush",
         .params = &.{.{ .name = "b", .effects = &.{.{ .name = "refmut", .args = &.{"Bar"} }} }},
         .returns = &.{.{ .name = "void" }},
@@ -152,7 +152,7 @@ test "call effects and !" {
 }
 
 test "a single call effect needs no brackets" {
-    try expect_lowered("extern fn print(b: &Bar) -> io: !void;", .{
+    try expect_lowered("extern fn print(b: &Bar) -> !void: io;", .{
         .name = "print",
         .params = &.{.{ .name = "b", .effects = &.{.{ .name = "ref", .args = &.{"Bar"} }} }},
         .returns = &.{.{ .name = "void" }},
@@ -211,7 +211,7 @@ test "a lowered signature is checked" {
 test "declarations, calls and borrows" {
     try expect_body(
         \\fn f() -> !void {
-        \\    Bar bar = try alloc();
+        \\    bar: Bar = try alloc();
         \\    show(&bar);
         \\    free(bar);
         \\}
@@ -225,7 +225,7 @@ test "declarations, calls and borrows" {
 test "both forms of catch" {
     try expect_body(
         \\fn f() -> void {
-        \\    Bar bar = load() catch empty();
+        \\    bar: Bar = load() catch empty();
         \\    flush(bar) catch {
         \\        free(bar);
         \\        return;
@@ -248,7 +248,7 @@ test "both forms of catch" {
 test "local references, reads and writes" {
     try expect_body(
         \\fn f() -> void {
-        \\    &mut Bar m = &mut bar;
+        \\    m: &mut Bar = &mut bar;
         \\    m.x = bar.y + 1;
         \\}
     , &.{
@@ -301,7 +301,7 @@ test "an item loop captures each item at the start of a pass" {
 }
 
 test "an array literal gives every item to the array" {
-    try expect_body("fn f(a: Point) -> void { [2]Point line = .{ a, .{ .x = 1 } }; }", &.{
+    try expect_body("fn f(a: Point) -> void { line: [2]Point = .{ a, .{ .x = 1 } }; }", &.{
         .{ .build = "line" },
         .{ .share = .{ .name = "line[]", .source = "a" } },
         .{ .build = "line[]" },
@@ -309,7 +309,7 @@ test "an array literal gives every item to the array" {
 }
 
 test "a call inside an expression becomes a temporary" {
-    try expect_body("fn f(a: i64) -> void { i64 x = g(a) + 1; }", &.{
+    try expect_body("fn f(a: i64) -> void { x: i64 = g(a) + 1; }", &.{
         .{ .let_call = .{ .name = "g(a)", .call = .{ .func = "g", .args = &.{.{ .value = "a" }} } } },
     });
 }
@@ -341,7 +341,7 @@ test "a returned call is returned by its temporary" {
 test "a value given whole is shared, and an assignment replaces" {
     try expect_body(
         \\fn f(a: Point) -> void {
-        \\    Point b = a;
+        \\    b: Point = a;
         \\    b = a;
         \\    b = .{ .x = a.x };
         \\    b.x = a.x + 1;
@@ -364,7 +364,7 @@ test "a value given whole is shared, and an assignment replaces" {
 test "fields of a literal are given their values one by one" {
     try expect_body(
         \\fn f(p: Bytes) -> !Buffer {
-        \\    Buffer buf = .{ .data = p, .len = 1, .more = try make(), .inner = .{ .x = p.x } };
+        \\    buf: Buffer = .{ .data = p, .len = 1, .more = try make(), .inner = .{ .x = p.x } };
         \\    return .{ .data = buf.data };
         \\}
     , &.{
@@ -411,7 +411,7 @@ test "~T is own<T>, and a struct can have effects" {
 }
 
 test "a borrow given to a field makes the field a reference" {
-    try expect_body("fn f() -> void { Cursor c = .{ .list = &mut list.head, .at = 1 }; }", &.{
+    try expect_body("fn f() -> void { c: Cursor = .{ .list = &mut list.head, .at = 1 }; }", &.{
         .{ .build = "c" },
         .{ .borrow = .{ .ref = "c.list", .target = "list", .exclusive = true } },
     });
@@ -457,7 +457,7 @@ test "structs keep their fields, and functions their declarations" {
         \\    owner: own<Bar>,
         \\};
         \\fn f() -> void {
-        \\    i64 n = 1;
+        \\    n: i64 = 1;
         \\}
     );
     try std.testing.expectEqualDeep(syntax.StructDecl{ .name = "Point", .fields = &.{
@@ -509,7 +509,7 @@ test "methods are named after their struct" {
 test "the receiver is passed the way self asks" {
     try expect_body(
         \\fn f() -> !void {
-        \\    Bar bar = try Bar.init();
+        \\    bar: Bar = try Bar.init();
         \\    bar.show();
         \\    bar.reset();
         \\    bar.deinit();
@@ -607,7 +607,7 @@ test "an if with a capture unwraps on one path, and is null on the other" {
 test "orelse gives what may be null, or else the replacement" {
     try expect_body(
         \\fn f() -> !void {
-        \\    own<Bar> b = find() orelse try make();
+        \\    b: own<Bar> = find() orelse try make();
         \\}
     , &.{
         .{ .let_call = .{ .name = "find()", .call = .{ .func = "find" } } },

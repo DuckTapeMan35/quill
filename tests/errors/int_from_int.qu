@@ -1,6 +1,6 @@
 // error: `@intFromFloat` converts an `f64`, but this is `i64`
 fn main() -> i64 {
-    i64 n = 2;
-    i64 m = @intFromFloat(n);
+    n: i64 = 2;
+    m: i64 = @intFromFloat(n);
     return m;
 }

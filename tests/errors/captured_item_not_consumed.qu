@@ -3,9 +3,9 @@ extern fn open() -> !~File;
 extern fn close(f: [~File, frees]) -> void;
 
 fn f() -> !void {
-    [2]~File files = .{ try open(), try open() };
+    files: [2]~File = .{ try open(), try open() };
     for (files) |file| {
-        i64 n = file.fd;
+        n: i64 = file.fd;
     }
 }
 

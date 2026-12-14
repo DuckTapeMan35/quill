@@ -5,8 +5,8 @@ fn advance(c: &mut Cursor) -> void {
 }
 
 fn f(list: &mut List) -> void {
-    Cursor c = .{ .list = &mut list };
-    Cursor d = c;
+    c: Cursor = .{ .list = &mut list };
+    d: Cursor = c;
     advance(&mut c);
     advance(&mut d);
 }

@@ -12,7 +12,7 @@ const Outer = struct {
     items: [3]i64 = .{ 0, 0, 0 },
 };
 
-fn scramble(o: &mut Outer, fail: bool) -> [snapshot]: !void {
+fn scramble(o: &mut Outer, fail: bool) -> !void: [snapshot] {
     o.a = 100;
     o.inner.x = 200;
     o.items[1] = 300;
@@ -21,7 +21,7 @@ fn scramble(o: &mut Outer, fail: bool) -> [snapshot]: !void {
     }
 }
 
-fn bump(xs: &mut []i64) -> [snapshot]: void {
+fn bump(xs: &mut []i64) -> void: [snapshot] {
     for (xs) |&mut x| {
         x.* += 1;
     }
@@ -35,9 +35,9 @@ fn twice(o: &mut Outer, xs: &mut []i64) -> !void {
 }
 
 fn main(alloc: Allocator) -> !i64 {
-    Outer o = .{ .a = 1, .inner = try alloc.create(Inner) };
+    o: Outer = .{ .a = 1, .inner = try alloc.create(Inner) };
     o.inner.x = 2;
-    [2]i64 ys = .{ 5, 6 };
+    ys: [2]i64 = .{ 5, 6 };
     scramble(&mut o, true) catch |e| switch (e) {
         error.Nope => {
             o.a += 10;
@@ -47,7 +47,7 @@ fn main(alloc: Allocator) -> !i64 {
         o.a += 20;
     };
     bump(&mut ys);
-    i64 total = o.a + o.inner.x + o.items[1] + ys[0] + ys[1];
+    total: i64 = o.a + o.inner.x + o.items[1] + ys[0] + ys[1];
     alloc.destroy(o.inner);
     return total;
 }

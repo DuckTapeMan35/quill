@@ -110,7 +110,7 @@ const Translation = struct {
             "it returns a `{s}`, which has no Quill type yet",
             .{try owned(t.arena, clang.clang_getTypeSpelling(result))},
         ));
-        try t.out.appendSlice(t.arena, try t.print("pub extern fn {s}({s}) -> [io]: {s};\n", .{ name, params.items, returns }));
+        try t.out.appendSlice(t.arena, try t.print("pub extern fn {s}({s}) -> {s}: [io];\n", .{ name, params.items, returns }));
     }
 
     // An array parameter is a pointer to its first item, as C has it

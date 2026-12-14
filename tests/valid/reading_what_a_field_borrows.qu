@@ -5,10 +5,10 @@ fn advance(c: &mut Cursor) -> void {
 
 // Reading `list` while `c.list` borrows it is fine, and so is a `&` that's done before `c` is used again
 fn f(list: &mut List) -> void {
-    Cursor c = .{ .list = &mut list };
-    i64 n = list.len;
-    &List s = &list;
-    i64 m = s.len;
+    c: Cursor = .{ .list = &mut list };
+    n: i64 = list.len;
+    s: &List = &list;
+    m: i64 = s.len;
     advance(&mut c);
 }
 

@@ -5,10 +5,10 @@ const Bar = struct {
 };
 
 fn main() -> i64 {
-    Bar a = .{ .x = 1 };
-    Bar c = .{ .x = 3 };
-    [1]&Bar pair = .{ &a };
-    &Bar last = &c;
+    a: Bar = .{ .x = 1 };
+    c: Bar = .{ .x = 3 };
+    pair: [1]&Bar = .{ &a };
+    last: &Bar = &c;
     for (pair) |r| {
         last = r;
     }

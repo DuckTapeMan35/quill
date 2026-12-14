@@ -1,6 +1,6 @@
 // error: `y` is given a new value before `mul<2>` is done to it
 // What's done to `y` after it's assigned is done to another value
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 

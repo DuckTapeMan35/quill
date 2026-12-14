@@ -3,7 +3,7 @@ extern fn find() -> ?own<Bar>;
 extern fn make() -> !own<Bar>;
 
 fn f() -> !void {
-    own<Bar> b = find() orelse try make();
+    b: own<Bar> = find() orelse try make();
 }
 
 const Bar = struct {

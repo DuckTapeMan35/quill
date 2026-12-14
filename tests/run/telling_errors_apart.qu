@@ -11,7 +11,7 @@ fn load(n: i64) -> !i64 {
 }
 
 fn clamp(n: i64) -> i64 {
-    i64 m = load(n) catch |e| switch (e) {
+    m: i64 = load(n) catch |e| switch (e) {
         error.TooBig => 10,
         error.Negative => 0,
     };
@@ -19,7 +19,7 @@ fn clamp(n: i64) -> i64 {
 }
 
 fn only_big(n: i64) -> !i64 {
-    i64 m = load(n) catch |e| switch (e) {
+    m: i64 = load(n) catch |e| switch (e) {
         error.TooBig => 10,
         else => return e,
     };
@@ -32,14 +32,14 @@ fn bump(x: &mut i64) -> !void {
 }
 
 fn main() -> i64 {
-    i64 total = clamp(5) + clamp(50) + clamp(-3);
-    i64 a = only_big(-1) catch |e| switch (e) {
+    total: i64 = clamp(5) + clamp(50) + clamp(-3);
+    a: i64 = only_big(-1) catch |e| switch (e) {
         error.Negative => 20,
     };
-    i64 b = only_big(99) catch |e| {
+    b: i64 = only_big(99) catch |e| {
         return 1;
     };
-    i64 v = 1;
+    v: i64 = 1;
     bump(&mut v) catch |e| switch (e) {
         error.Nope => {
             v += 1;

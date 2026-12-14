@@ -1,7 +1,7 @@
 // error: `Point` has no field `z`
 
 fn f() -> void {
-    Point p = .{ .y = 1.0, .z = 2.0 };
+    p: Point = .{ .y = 1.0, .z = 2.0 };
 }
 
 const Point = struct {

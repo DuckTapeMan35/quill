@@ -3,7 +3,7 @@ extern fn make() -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn f(b: [own<Bar>, frees]) -> !void {
-    own<Bar> c = b orelse try make();
+    c: own<Bar> = b orelse try make();
     free(c);
 }
 

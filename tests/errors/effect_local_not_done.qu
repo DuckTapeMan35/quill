@@ -1,10 +1,10 @@
 // error: `forgets` says `n` is `mul<2>`, but it can return without doing it
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 
 fn forgets() -> i64 {
-    [i64, mul<2>] n = 21;
+    n: [i64, mul<2>] = 21;
     return n;
 }
 

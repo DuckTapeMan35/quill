@@ -3,7 +3,7 @@
 extern fn alloc() -> !own<Bar>;
 
 fn f() -> !void {
-    own<Bar> bar = try alloc();
+    bar: own<Bar> = try alloc();
     bar.x = 1;
 }
 

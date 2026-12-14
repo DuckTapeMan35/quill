@@ -1,5 +1,5 @@
 fn touch(a: &Bar, m: &mut Bar) -> void {
-    i64 sum = a.x + m.x;
+    sum: i64 = a.x + m.x;
     m.x = 1;
 }
 

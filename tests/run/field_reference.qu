@@ -14,9 +14,9 @@ fn head(list: &mut List) -> &mut Item from<list> {
 }
 
 fn main() -> i64 {
-    Item item = .{ .x = 4 };
-    List list = .{ .head = &mut item };
-    &mut Item h = head(&mut list);
+    item: Item = .{ .x = 4 };
+    list: List = .{ .head = &mut item };
+    h: &mut Item = head(&mut list);
     h.x += 5;
     return item.x;
 }

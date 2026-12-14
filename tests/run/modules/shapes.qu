@@ -19,7 +19,7 @@ pub fn area(p: &Point) -> i64 {
 }
 
 pub fn make(alloc: Allocator) -> !own<*Point> {
-    own<*Point> p = try alloc.create(Point);
+    p: own<*Point> = try alloc.create(Point);
     p.x = 3;
     return p;
 }

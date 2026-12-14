@@ -4,6 +4,6 @@ const Grid = struct {
 };
 
 fn last(g: &Grid) -> i64 {
-    i64 i = g.cells.len - 1;
+    i: i64 = g.cells.len - 1;
     return g.cells[i + 1];
 }

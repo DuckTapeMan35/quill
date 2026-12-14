@@ -4,8 +4,8 @@ extern fn alloc() -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn f() -> !void {
-    own<Bar> bar = try alloc();
-    &Bar r = &bar;
+    bar: own<Bar> = try alloc();
+    r: &Bar = &bar;
     r.x = 1;
     free(bar);
 }

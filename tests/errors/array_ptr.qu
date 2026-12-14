@@ -1,6 +1,6 @@
 // error: `[4]u8` has no fields, so it has no `ptr`
 fn main() -> i64 {
-    [4]u8 bytes = .{ 1, 2, 3, 4 };
-    [*c]const u8 p = bytes.ptr;
+    bytes: [4]u8 = .{ 1, 2, 3, 4 };
+    p: [*c]const u8 = bytes.ptr;
     return 0;
 }

@@ -5,9 +5,9 @@ const Bar = struct {
 };
 
 fn main() -> i64 {
-    Bar a = .{ .x = 1 };
-    Bar b = .{ .x = 2 };
-    [1]&Bar pair = .{ &a };
+    a: Bar = .{ .x = 1 };
+    b: Bar = .{ .x = 2 };
+    pair: [1]&Bar = .{ &a };
     pair[0] = &b;
     a.x = 5;
     return pair[0].x;

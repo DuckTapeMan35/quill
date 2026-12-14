@@ -1,5 +1,5 @@
 // error: returning it needs every item of `xs` to be written, but some may not be yet
 fn make(alloc: Allocator) -> !own<[]i64> {
-    own<[]i64> xs = try alloc.alloc(i64, 3);
+    xs: own<[]i64> = try alloc.alloc(i64, 3);
     return xs;
 }

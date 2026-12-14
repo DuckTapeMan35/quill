@@ -3,11 +3,11 @@ extern fn open() -> !~File;
 extern fn close(f: [~File, frees]) -> void;
 
 fn f() -> !void {
-    [2]~File files = .{ try open(), try open() };
+    files: [2]~File = .{ try open(), try open() };
     for (files) |file| {
         close(file);
     }
-    i64 n = files[0].fd;
+    n: i64 = files[0].fd;
 }
 
 const File = struct: own {

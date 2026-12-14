@@ -4,7 +4,7 @@ const Bar = struct {
 };
 
 fn pick(k: bool, a: &mut Bar, b: &mut Bar) -> i64 {
-    &Bar r = &a;
+    r: &Bar = &a;
     if (k) {
         r = &b;
     }
@@ -13,15 +13,15 @@ fn pick(k: bool, a: &mut Bar, b: &mut Bar) -> i64 {
 
 // At the top of the body every path goes through the rebinding, so `r` no longer borrows `a`
 fn moves_on(a: &mut Bar, b: &mut Bar) -> i64 {
-    &Bar r = &a;
-    i64 n = r.x;
+    r: &Bar = &a;
+    n: i64 = r.x;
     r = &b;
     a.x = n;
     return r.x;
 }
 
 fn names(k: bool) -> static<&[]u8> {
-    static<&[]u8> s = "one";
+    s: static<&[]u8> = "one";
     if (k) {
         s = "two";
     }

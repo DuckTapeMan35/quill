@@ -3,9 +3,9 @@ extern fn alloc() -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn f() -> !void {
-    own<Bar> b = try alloc();
-    own<Bar> c = b;
-    i64 n = c.x;
+    b: own<Bar> = try alloc();
+    c: own<Bar> = b;
+    n: i64 = c.x;
 }
 
 const Bar = struct {

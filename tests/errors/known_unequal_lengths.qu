@@ -1,8 +1,8 @@
 // error: a `for` walks its iterables together, but one has 3 items and another 2
 fn main() -> i64 {
-    [3]i64 a = .{ 1, 2, 3 };
-    [2]i64 b = .{ 1, 2 };
-    i64 total = 0;
+    a: [3]i64 = .{ 1, 2, 3 };
+    b: [2]i64 = .{ 1, 2 };
+    total: i64 = 0;
     for (a, b) |x, y| {
         total += x * y;
     }

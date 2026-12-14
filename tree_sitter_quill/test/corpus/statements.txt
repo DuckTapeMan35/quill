@@ -179,7 +179,7 @@ Catch with value
 ================
 
 fn f() -> void {
-    Bar bar = load() catch empty();
+    bar: Bar = load() catch empty();
 }
 
 ---
@@ -193,9 +193,9 @@ fn f() -> void {
         (identifier)))
     (block
       (declaration
+        (identifier)
         (effect
           (identifier))
-        (identifier)
         (catch_expression
           (call_expression
             (identifier)
@@ -269,7 +269,7 @@ Item loops, arrays and slices
 =================================
 
 fn f(points: &mut []Point) -> void {
-    [2]~File files = .{ a, b };
+    files: [2]~File = .{ a, b };
     for (points, 0..) |&mut p, i| {
         p.x = files[i].fd;
     }
@@ -293,12 +293,12 @@ fn f(points: &mut []Point) -> void {
         (identifier)))
     (block
       (declaration
+        (identifier)
         (effect
           (integer)
           (effect
             (effect
               (identifier))))
-        (identifier)
         (array_literal
           (identifier)
           (identifier)))
@@ -362,7 +362,7 @@ fn f(maybe: [?own<Bar>, frees]) -> void {
     if (maybe) |p| {
         free(p);
     }
-    own<Bar> b = find() orelse try make();
+    b: own<Bar> = find() orelse try make();
 }
 
 --------------------------------------------------------------------------------
@@ -397,12 +397,12 @@ fn f(maybe: [?own<Bar>, frees]) -> void {
               arguments: (arguments
                 (identifier))))))
       (declaration
+        name: (identifier)
         effects: (effect
           name: (identifier)
           (effect_arguments
             (effect
               name: (identifier))))
-        name: (identifier)
         value: (orelse_expression
           value: (call_expression
             function: (identifier)
@@ -417,7 +417,7 @@ Telling errors apart
 ================================================================================
 
 fn f() -> !void {
-    Bar b = load() catch |e| switch (e) {
+    b: Bar = load() catch |e| switch (e) {
         error.NotFound => Bar.empty(),
         error.Full, error.Busy => {},
         else => return e,
@@ -436,9 +436,9 @@ fn f() -> !void {
         name: (identifier)))
     body: (block
       (declaration
+        name: (identifier)
         effects: (effect
           name: (identifier))
-        name: (identifier)
         value: (catch_expression
           value: (call_expression
             function: (identifier)
@@ -469,8 +469,8 @@ String and character literals
 ================================================================================
 
 fn f() -> void {
-    &[]u8 s = "a b\t\"c\"";
-    u8 c = '\x41';
+    s: &[]u8 = "a b\t\"c\"";
+    c: u8 = '\x41';
 }
 
 --------------------------------------------------------------------------------
@@ -484,16 +484,16 @@ fn f() -> void {
         name: (identifier)))
     body: (block
       (declaration
+        name: (identifier)
         effects: (effect
           target: (effect
             element: (effect
               name: (identifier))))
-        name: (identifier)
         value: (string))
       (declaration
+        name: (identifier)
         effects: (effect
           name: (identifier))
-        name: (identifier)
         value: (char)))))
 
 ================================================================================

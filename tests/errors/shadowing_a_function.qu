@@ -4,6 +4,6 @@ fn size() -> i64 {
 }
 
 fn f() -> i64 {
-    i64 size = size();
+    size: i64 = size();
     return size;
 }

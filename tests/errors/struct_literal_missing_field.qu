@@ -1,7 +1,7 @@
 // error: `.{ ... }` leaves out `y`, which `Point` has no default for
 
 fn f() -> void {
-    Point p = .{ .x = 1.0 };
+    p: Point = .{ .x = 1.0 };
 }
 
 const Point = struct {

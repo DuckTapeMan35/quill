@@ -4,5 +4,5 @@ const Token = struct {
 };
 
 fn f(w: &[]u8) -> void {
-    Token t = .{ .text = w };
+    t: Token = .{ .text = w };
 }

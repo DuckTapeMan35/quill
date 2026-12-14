@@ -10,10 +10,10 @@ const Bar = struct {
 
 // `p` points to a Bar; borrowing it, or calling a method on it, reaches that Bar
 fn f(alloc: Allocator) -> !void {
-    own<*Bar> p = try alloc.create(Bar);
-    &Bar r = &p;
+    p: own<*Bar> = try alloc.create(Bar);
+    r: &Bar = &p;
     show(r);
     p.bump();
-    i64 n = p.x;
+    n: i64 = p.x;
     alloc.destroy(p);
 }

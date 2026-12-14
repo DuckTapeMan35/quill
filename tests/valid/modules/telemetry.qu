@@ -1,19 +1,19 @@
 const std = @import("std");
 
-pub fn to_stdout(msg: symbol<&[]u8>) -> [effect<log>, io]: void {
+pub fn to_stdout(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print(msg);
 }
 
-pub fn report(line: [&[]u8, log]) -> [io]: void {
+pub fn report(line: [&[]u8, log]) -> void: [io] {
     std.io.print(line);
 }
 
 // Named after its function, and used in the file that defines it
-pub fn shout(msg: symbol<&[]u8>) -> [effect, io]: void {
+pub fn shout(msg: symbol<&[]u8>) -> void: [effect, io] {
     std.io.print(msg);
     std.io.print("!");
 }
 
-pub fn yell(line: [&[]u8, shout]) -> [io]: void {
+pub fn yell(line: [&[]u8, shout]) -> void: [io] {
     std.io.print(line);
 }

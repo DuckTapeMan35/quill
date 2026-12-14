@@ -4,17 +4,17 @@ fn line(start: Point, end: Point) -> Path {
 }
 
 fn f(c: bool) -> void {
-    Point a = .{ .x = 1 };
-    &Point r = &a;
-    Point b = a;
+    a: Point = .{ .x = 1 };
+    r: &Point = &a;
+    b: Point = a;
     if (c) {
-        Point d = a;
+        d: Point = a;
         d.x = 5;
     }
-    Path p = line(a, a);
-    Path q = .{ .start = a, .end = b };
+    p: Path = line(a, a);
+    q: Path = .{ .start = a, .end = b };
     b.x = 2;
-    i64 n = a.x + r.x + p.start.x + q.end.x;
+    n: i64 = a.x + r.x + p.start.x + q.end.x;
 }
 
 const Point = struct {

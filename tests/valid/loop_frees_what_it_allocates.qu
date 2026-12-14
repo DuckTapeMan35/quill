@@ -4,7 +4,7 @@ extern fn show(b: &Bar) -> void;
 
 fn f(c: bool) -> !void {
     while (c) {
-        own<Bar> b = try alloc();
+        b: own<Bar> = try alloc();
         show(&b);
         free(b);
     }

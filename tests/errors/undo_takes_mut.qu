@@ -1,15 +1,15 @@
 // error: an undo can't change memory, which is put back already, so `c` is taken as `&Counter`
-extern fn putchar(c: u8) -> [io]: void;
+extern fn putchar(c: u8) -> void: [io];
 
 const Counter = struct {
     n: i64 = 0,
 };
 
-fn count(c: &mut Counter) -> [io, undo<uncount>]: void {
+fn count(c: &mut Counter) -> void: [io, undo<uncount>] {
     c.n += 1;
     putchar('+');
 }
 
-fn uncount(c: &mut Counter) -> [io]: void {
+fn uncount(c: &mut Counter) -> void: [io] {
     putchar('-');
 }

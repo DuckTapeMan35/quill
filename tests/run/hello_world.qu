@@ -2,6 +2,6 @@
 // stdout: hello, world\n
 const std = @import("std");
 
-fn main() -> [io]: void {
+fn main() -> void: [io] {
     std.io.print("hello, world\n");
 }

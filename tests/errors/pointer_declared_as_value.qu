@@ -4,7 +4,7 @@ extern fn create() -> !own<*Bar>;
 extern fn destroy(b: [own<*Bar>, frees]) -> void;
 
 fn f() -> !void {
-    own<Bar> p = try create();
+    p: own<Bar> = try create();
     destroy(p);
 }
 

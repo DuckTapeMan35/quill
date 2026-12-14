@@ -3,30 +3,30 @@
 // When `both` fails, the undos of the calls in it that succeeded run, latest first. `mark` and `tick`
 // share one undo. `unshout` is given a copy of `hi` taken when `shout` returned, since `greet` has
 // returned and changed it by then.
-extern fn putchar(c: u8) -> [io]: void;
+extern fn putchar(c: u8) -> void: [io];
 
-fn mark(c: u8) -> [io, undo<unmark>]: !u8 {
+fn mark(c: u8) -> !u8: [io, undo<unmark>] {
     putchar(c);
     return c;
 }
 
-fn tick(c: u8) -> [io, undo<unmark>]: u8 {
+fn tick(c: u8) -> u8: [io, undo<unmark>] {
     putchar(c);
     return c;
 }
 
-fn unmark(c: u8, given: u8) -> [io]: void {
+fn unmark(c: u8, given: u8) -> void: [io] {
     putchar('-');
     putchar(given);
 }
 
-fn shout(word: &[]u8) -> [io, undo<unshout>]: void {
+fn shout(word: &[]u8) -> void: [io, undo<unshout>] {
     for (word) |c| {
         putchar(c);
     }
 }
 
-fn unshout(word: &[]u8) -> [io]: void {
+fn unshout(word: &[]u8) -> void: [io] {
     putchar('-');
     for (word) |c| {
         putchar(c);
@@ -34,22 +34,22 @@ fn unshout(word: &[]u8) -> [io]: void {
 }
 
 // All its `io` is undone by `unshout`, so failing after calling it needs no `$`
-fn greet() -> [io]: void {
-    [2]u8 hi = .{ 'h', 'i' };
+fn greet() -> void: [io] {
+    hi: [2]u8 = .{ 'h', 'i' };
     shout(&hi);
     hi[0] = 'x';
 }
 
-fn both(fail: bool) -> [io]: !void {
-    u8 x = try mark('a');
+fn both(fail: bool) -> !void: [io] {
+    x: u8 = try mark('a');
     greet();
-    u8 y = tick('b');
+    y: u8 = tick('b');
     if (fail) {
         return error.Nope;
     }
 }
 
-fn main() -> [io]: i64 {
+fn main() -> i64: [io] {
     both(true) catch |e| {
         putchar('\n');
     };

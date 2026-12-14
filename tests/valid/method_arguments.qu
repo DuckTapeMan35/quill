@@ -10,6 +10,6 @@ const Point = struct {
 
 // `p` goes to `self`, so `2.0` is checked against `by`
 fn f() -> void {
-    Point p = .{ .y = 1.0 };
+    p: Point = .{ .y = 1.0 };
     p.scale(2.0);
 }

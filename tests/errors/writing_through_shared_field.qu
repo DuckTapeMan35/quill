@@ -1,6 +1,6 @@
 // error: `v.list` is a `&` reference, so it can't be written through
 fn f(list: &mut List) -> void {
-    View v = .{ .list = &list };
+    v: View = .{ .list = &list };
     v.list.len = 3;
 }
 

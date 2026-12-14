@@ -1,11 +1,11 @@
 // error: `to_stdout` defines the effect `log`, so it only exists at compile time and can't be called
 const std = @import("std");
 
-fn to_stdout(msg: symbol<&[]u8>) -> [effect<log>, io]: void {
+fn to_stdout(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print(msg);
 }
 
-fn main() -> [io]: i64 {
+fn main() -> i64: [io] {
     to_stdout("hi");
     return 0;
 }

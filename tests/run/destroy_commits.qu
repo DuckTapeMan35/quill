@@ -9,7 +9,7 @@ fn free_it(alloc: Allocator, p: [own<*Bar>, frees]) -> !void {
 }
 
 fn main(alloc: Allocator) -> !i64 {
-    own<*Bar> p = try alloc.create(Bar);
+    p: own<*Bar> = try alloc.create(Bar);
     try free_it(alloc, p);
     return 0;
 }

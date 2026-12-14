@@ -1,38 +1,38 @@
 // exit: 42
 // stdout: hello from C\n
-extern fn puts(s: [*c]const u8) -> [io]: c_int;
+extern fn puts(s: [*c]const u8) -> c_int: [io];
 extern fn abs(n: c_int) -> c_int;
 extern fn getenv(name: [*c]const u8) -> [*c]u8;
 extern fn strtol(s: [*c]const u8, end: [*c][*c]u8, base: c_int) -> c_long;
 
-fn main() -> [io]: i64 {
+fn main() -> i64: [io] {
     puts("hello from C");
-    c_int n = abs(-40);
-    c_uint big = 4000000000;
+    n: c_int = abs(-40);
+    big: c_uint = 4000000000;
     if (big / 2 != 2000000000) {
         return 1;
     }
-    c_char low = -128;
+    low: c_char = -128;
     if (low >= 0) {
         return 2;
     }
-    usize size = 18446744073709551615;
+    size: usize = 18446744073709551615;
     if (size / 2 != 9223372036854775807) {
         return 3;
     }
-    c_short s = @intFromFloat(-32768.5);
+    s: c_short = @intFromFloat(-32768.5);
     if (s != -32768) {
         return 4;
     }
-    f64 x = @floatFromInt(big);
+    x: f64 = @floatFromInt(big);
     if (x != 4000000000.0) {
         return 5;
     }
-    [*c]u8 missing = getenv("QUILL_SURELY_NOT_SET");
+    missing: [*c]u8 = getenv("QUILL_SURELY_NOT_SET");
     if (missing != null) {
         return 6;
     }
-    c_long two = strtol("2", null, 10);
-    i64 wide = @intCast(n + @intCast(two));
+    two: c_long = strtol("2", null, 10);
+    wide: i64 = @intCast(n + @intCast(two));
     return wide;
 }

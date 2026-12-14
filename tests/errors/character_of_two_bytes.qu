@@ -1,4 +1,4 @@
 // error: `'é'` is 2 bytes, but a character literal is one
 fn f() -> void {
-    u8 c = 'é';
+    c: u8 = 'é';
 }

@@ -1,10 +1,10 @@
 // error: `c` is `i64`, but `say` is given `c` as `u8`
-extern fn putchar(c: u8) -> [io]: void;
+extern fn putchar(c: u8) -> void: [io];
 
-fn say(c: u8) -> [io, undo<unsay>]: void {
+fn say(c: u8) -> void: [io, undo<unsay>] {
     putchar(c);
 }
 
-fn unsay(c: i64) -> [io]: void {
+fn unsay(c: i64) -> void: [io] {
     putchar('-');
 }

@@ -3,12 +3,12 @@
 // `.ptr` is where a slice's items start, for C. Only what's owned or lent mutably can be written through.
 const c = @cImport(@cInclude("stdio.h"), @cInclude("string.h"));
 
-fn main(alloc: Allocator) -> [io]: !i64 {
-    own<[]u8> word = try alloc.dupe(u8, "quill\x00");
-    [*c]u8 p = word.ptr;
+fn main(alloc: Allocator) -> !i64: [io] {
+    word: own<[]u8> = try alloc.dupe(u8, "quill\x00");
+    p: [*c]u8 = word.ptr;
     word[0] = 'Q';
     c.puts(p);
-    usize n = c.strlen(word.ptr);
+    n: usize = c.strlen(word.ptr);
     alloc.free(word);
     if (n != 5) {
         return 1;

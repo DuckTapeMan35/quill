@@ -60,12 +60,12 @@ pub const Stmt = union(enum) {
     share: Share,
     build: []const u8,
     reassign: []const u8,
-    borrow: Borrow, // &Bar r = &x;   &mut Bar r = &mut x;
+    borrow: Borrow, // r: &Bar = &x;   r: &mut Bar = &mut x;
     capture: Capture, // |item|  |&item|  |&mut item|   at the start of each pass of an item loop
     unwrap: Capture, // if (maybe) |p|   on the path where `maybe` isn't null
     none: []const u8, // on the path where `maybe` is null, and after `maybe = null;`
     call: Call,
-    let_call: LetCall, // Bar x = f(args);
+    let_call: LetCall, // x: Bar = f(args);
     if_else: IfElse,
     loop: Loop,
     loop_break,
@@ -256,7 +256,7 @@ pub const FnDecl = struct {
         return f.has_call_effect("irrevocable");
     }
 
-    // `-> effect<log>: void` defines the effect `log`, and `-> [effect, io]: void` one named after the
+    // `-> void: effect<log>` defines the effect `log`, and `-> void: [effect, io]` one named after the
     // function. A definition only exists at compile time.
     pub fn defines(f: FnDecl) ?[]const u8 {
         for (f.effects) |e| {

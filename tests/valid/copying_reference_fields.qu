@@ -5,11 +5,11 @@ fn advance(c: &mut Cursor) -> void {
 
 // `&` fields copy freely; a copy of a `&mut` field reborrows it, so `c` waits until `d` is done
 fn f(list: &mut List) -> void {
-    View a = .{ .list = &list };
-    View b = a;
-    i64 n = a.list.len + b.list.len + list.len;
-    Cursor c = .{ .list = &mut list };
-    Cursor d = c;
+    a: View = .{ .list = &list };
+    b: View = a;
+    n: i64 = a.list.len + b.list.len + list.len;
+    c: Cursor = .{ .list = &mut list };
+    d: Cursor = c;
     advance(&mut d);
     advance(&mut c);
 }

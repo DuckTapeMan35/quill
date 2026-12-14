@@ -2,7 +2,7 @@ extern fn open() -> !~File;
 extern fn close(f: [~File, frees]) -> void;
 
 fn sum(points: &[]Point) -> i64 {
-    i64 total = 0;
+    total: i64 = 0;
     for (points) |p| {
         total += p.x;
     }
@@ -16,15 +16,15 @@ fn shift(points: &mut []Point, by: i64) -> void {
 }
 
 fn f() -> !void {
-    [3]Point line = .{ .{ .x = 1 }, .{ .x = 2 }, .{ .x = 3 } };
+    line: [3]Point = .{ .{ .x = 1 }, .{ .x = 2 }, .{ .x = 3 } };
     shift(&mut line, 1);                // a borrowed array is a slice of all of it
-    &[]Point all = &line;
-    i64 n = sum(all) + line[0].x + line.len;
+    all: &[]Point = &line;
+    n: i64 = sum(all) + line[0].x + line.len;
     line[1] = .{ .x = n };
 
-    [2]~File files = .{ try open(), try open() };
+    files: [2]~File = .{ try open(), try open() };
     for (files) |&file| {               // lending doesn't use them up
-        i64 fd = file.fd;
+        fd: i64 = file.fd;
     }
     for (files) |file| {                // taking does: each pass must consume its item
         close(file);

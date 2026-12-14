@@ -1,14 +1,14 @@
 // error: `backwards` says `x` is `framed`, but it can return without doing it
 // What a definition does to its symbol must be done in the same order
-extern fn open(x: i64) -> [io]: void;
-extern fn close(x: i64) -> [io]: void;
+extern fn open(x: i64) -> void: [io];
+extern fn close(x: i64) -> void: [io];
 
-fn frame(x: symbol<i64>) -> [effect<framed>, io]: void {
+fn frame(x: symbol<i64>) -> void: [effect<framed>, io] {
     open(x);
     close(x);
 }
 
-fn backwards(x: [i64, framed]) -> [io]: void {
+fn backwards(x: [i64, framed]) -> void: [io] {
     close(x);
     open(x);
 }

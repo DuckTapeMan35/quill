@@ -1,11 +1,11 @@
 // error: `saved` says `y` is `mul<2>`, but it can return without doing it
-extern fn save(n: i64) -> [io]: !void;
+extern fn save(n: i64) -> !void: [io];
 
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 
-fn saved(y: [i64, mul<2>]) -> [io]: i64 {
+fn saved(y: [i64, mul<2>]) -> i64: [io] {
     save(1) catch |e| switch (e) {
         else => return 0,
     };

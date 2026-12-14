@@ -56,27 +56,27 @@
   fn free_bar(bar: [own<Bar>, frees]) -> void
   fn flush(b: [own<Bar>, keeps]) -> !void
   fn find(list: [own<List>, keeps]) -> ?own<Item>
-  fn load(path: i64) -> [fails, io]: [own<Foo>, fresh]
-  fn wrap(b: [Buffer, moves]) -> Wrapper
+  fn load(path: i64) -> [own<Foo>, fresh]: [fails, io]
   @end
 
   - `x: [e1, e2]`: effects on parameter `x`
   - `x: e`: a single effect can drop the brackets
-  - `-> [e1, e2]: T`: effects of the call, then the returned value's effects
-  - `-> !T`: shorthand for `-> [fails]: T`
+  - `-> T: [e1, e2]`: the returned value's effects, then the call's, as a name comes before its effects
+  - `-> !T`: shorthand for `-> T: [fails]`; `$` marks an irrevocable call the same way
   - `-> ?T`: the returned value may be null, i.e. `T` plus `nullable`
+  - `&T` and `&mut T`: shorthand for `ref<T>` and `refmut<T>`
+
+  `!` and `?` sit before the value they describe, so they combine like Zig's: `-> !?own<Item>: io`.
+
   - `?` can also go inside brackets, on the type: `x: [?own<Bar>, frees]`.
   - Each shorthand is exactly one effect, and the name can always be written instead: `?` is
     `nullable`, `!` is `fails`, `$` is `irrevocable`.
   - Effects can imply others, wherever they're written: `irrevocable` implies `fails` and `io`. So
-    `-> $void`, `-> irrevocable: void` and `-> [fails, io, irrevocable]: void` all mean the same.
-  - `&T` and `&mut T`: shorthand for `ref<T>` and `refmut<T>`
+    `-> $void`, `-> void: irrevocable` and `-> void: [fails, io, irrevocable]` all mean the same.
   - `static<&T>`: a `&T` to data that's there for the whole run and never changes, like a string
     literal's bytes.
   - `~T`: shorthand for `own<T>`
-  - A single call effect needs no brackets: `-> io: !void` is `-> [io, fails]: void`.
-
-  `!` describes the call and `?` describes the returned value, so they combine like Zig's: `-> !?own<Item>`.
+  - A single call effect needs no brackets: `-> !void: io` is `-> void: [io, fails]`.
 
   Effects that relate two values name the other one, e.g. a returned reference: `-> &Item from<list>`.
 
@@ -163,8 +163,9 @@
 
 * Body syntax
   - Source files use the `.qu` extension.
-  - Local declarations are effects, then a name: `own<Bar> bar = try Bar.init();`,
-    `[own<Bar>, fresh] b = ...;`, `&Bar r = &bar;`, `?own<Item> maybe = null;`.
+  - Local declarations are a name, then effects, as parameters are: `bar: Bar = Bar.init();`,
+    `b: [own<Bar>, fresh] = ...;`, `r: &Bar = &bar;`, `maybe: ?own<Item> = null;`. There's no
+    `var` or `const`: the checker tracks what changes.
   - No shadowing, as in Zig: declaring a name that is already in scope, including a parameter or a
     top-level function or struct, is an error. A name ends with its block, so separate blocks can each
     declare it.

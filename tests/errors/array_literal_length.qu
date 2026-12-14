@@ -1,6 +1,6 @@
 // error: `[3]Point` holds 3 items, but it's given 2
 fn f(a: Point, b: Point) -> void {
-    [3]Point line = .{ a, b };
+    line: [3]Point = .{ a, b };
 }
 
 const Point = struct {

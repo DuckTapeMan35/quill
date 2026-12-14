@@ -1,6 +1,6 @@
 // error: `f` calls `print`, which does `io`, so `f` does `io` too
 
-extern fn print(b: &Bar) -> [io]: void;
+extern fn print(b: &Bar) -> void: [io];
 
 fn f(b: &Bar) -> void {
     print(b);

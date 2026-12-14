@@ -1,5 +1,5 @@
 fn f() -> void {
-    ?own<Bar> maybe = null;
+    maybe: ?own<Bar> = null;
 }
 
 const Bar = struct {

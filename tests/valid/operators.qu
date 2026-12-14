@@ -1,8 +1,8 @@
 fn f(a: i64, b: i64, x: f64, ok: bool) -> bool {
-    i64 sum = a + b * 2 - (a % b);
-    f64 half = x / 2.0;
-    bool bigger = sum > a && half <= x;
-    bool same = a == b || !ok;
-    i64 negative = -a;
+    sum: i64 = a + b * 2 - (a % b);
+    half: f64 = x / 2.0;
+    bigger: bool = sum > a && half <= x;
+    same: bool = a == b || !ok;
+    negative: i64 = -a;
     return bigger && same;
 }

@@ -8,7 +8,7 @@ fn both(b: [Buffer, frees], d: [own<*Bytes>, frees]) -> void {
 }
 
 fn f() -> !void {
-    Buffer buf = .{ .data = try create() };
+    buf: Buffer = .{ .data = try create() };
     both(buf, buf.data);
 }
 

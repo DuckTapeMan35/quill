@@ -1,5 +1,5 @@
 // error: index -1 is out of bounds: the array has 3 items
 fn main() -> i64 {
-    [3]i64 xs = .{ 1, 2, 3 };
+    xs: [3]i64 = .{ 1, 2, 3 };
     return xs[-1];
 }

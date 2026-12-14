@@ -4,9 +4,9 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 // `b` was changed through `c`, so when `c` goes nothing can free the value
 fn f(n: i64) -> !void {
-    own<Bar> b = try alloc();
+    b: own<Bar> = try alloc();
     for (0..n) |i| {
-        own<Bar> c = b;
+        c: own<Bar> = b;
         c.x = i;
     }
 }

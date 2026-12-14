@@ -1,6 +1,6 @@
 // error: write `~File`
 fn f() -> void {
-    File b = .{ .fd = 3 };
+    b: File = .{ .fd = 3 };
 }
 
 const File = struct: own {

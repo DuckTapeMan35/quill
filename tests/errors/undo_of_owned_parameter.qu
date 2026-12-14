@@ -1,14 +1,14 @@
 // error: `close` has an undo, which is given a copy of `f`, so `f` must be a plain value or a reference to one
-extern fn putchar(c: u8) -> [io]: void;
+extern fn putchar(c: u8) -> void: [io];
 
 const File = struct: own {
     fd: i64 = 0,
 };
 
-fn close(f: [~File, frees]) -> [io, undo<unclose>]: void {
+fn close(f: [~File, frees]) -> void: [io, undo<unclose>] {
     putchar('c');
 }
 
-fn unclose(f: [~File, frees]) -> [io]: void {
+fn unclose(f: [~File, frees]) -> void: [io] {
     putchar('-');
 }

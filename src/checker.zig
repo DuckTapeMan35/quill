@@ -29,7 +29,7 @@ pub const Diagnostic = struct {
 
 const Env = struct {
     states: States = .empty,
-    // `own<Bar> c = b;` links `c` to `b`: they hold one value, so one consume pays for both
+    // `c: own<Bar> = b;` links `c` to `b`: they hold one value, so one consume pays for both
     shares: []const Link = &.{},
     rebinding: ?Rebinding = null,
 
@@ -429,7 +429,7 @@ const Checker = struct {
                     try env.put(c.arena, k, .just(.null));
                 };
             },
-            // `~File f = .{ ... };` makes a new owned value; a struct that isn't `own` gets its owned
+            // `f: ~File = .{ ... };` makes a new owned value; a struct that isn't `own` gets its owned
             // values from its fields
             .build => |x| if (try c.effects_of(x)) |effects| if (has_effect(effects, "own")) {
                 try env.put(c.arena, x, .just(.live));
@@ -539,7 +539,7 @@ const Checker = struct {
     // Sharing is a read. Each owned value under the source is shared with the same place under the name;
     // a value with none, like a `Point`, is just copied.
     fn check_share(c: *Checker, env: *Env, sh: Stmt.Share, action: []const u8) Allocator.Error!void {
-        // References given whole are reborrowed: `Cursor d = c;` makes `d.list` borrow `c.list`
+        // References given whole are reborrowed: `d: Cursor = c;` makes `d.list` borrow `c.list`
         c.forget_refs(env.*, sh.name);
         const refs = try c.refs_under(sh.source);
         const exclusive = try c.holds_mut(sh.source);
@@ -740,7 +740,7 @@ const Checker = struct {
         if (declares == null and owned) {
             try c.report(
                 try c.print("`{s}` returns an owned value, but it's dropped here, so it leaks", .{call.func}),
-                "keep it, e.g. `Bar x = ...;`, and free it when you're done",
+                "keep it, e.g. `x: Bar = ...;`, and free it when you're done",
             );
         }
         if (declares) |x| {
@@ -845,7 +845,7 @@ const Checker = struct {
             if (a == .ref and is_string(x) and param_kind(p) == .ref_mut) {
                 try c.report(
                     try c.print("`{s}` is a string literal, which can't be written, but `{s}` may change it", .{ x, callee.name }),
-                    "give it an array of your own, e.g. `[3]u8 bytes = .{ 'a', 'b', 'c' };`",
+                    "give it an array of your own, e.g. `bytes: [3]u8 = .{ 'a', 'b', 'c' };`",
                 );
                 continue;
             }

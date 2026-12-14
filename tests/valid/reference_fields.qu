@@ -9,10 +9,10 @@ fn start(list: &mut List) -> Cursor from<list> {
 }
 
 fn f(list: &mut List) -> void {
-    Cursor c = .{ .list = &mut list };
+    c: Cursor = .{ .list = &mut list };
     advance(&mut c);
-    i64 n = list.len;
-    Cursor d = start(&mut list);
+    n: i64 = list.len;
+    d: Cursor = start(&mut list);
     advance(&mut d);
     list.len = 0;
 }

@@ -1,6 +1,6 @@
 // error: the bounds of a range must be `i64`s, but this one is `bool`
 fn main() -> i64 {
-    i64 total = 0;
+    total: i64 = 0;
     for (0..true) |i| {
         total += i;
     }

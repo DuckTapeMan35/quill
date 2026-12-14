@@ -13,14 +13,14 @@ const Handle = struct {
 };
 
 fn make(alloc: Allocator, n: i64) -> !Handle {
-    own<*Bytes> data = try alloc.create(Bytes);
+    data: own<*Bytes> = try alloc.create(Bytes);
     data.n = n;
     return .{ .data = data };
 }
 
 fn main(alloc: Allocator) -> !i64 {
-    [2]Handle handles = .{ try make(alloc, 2), try make(alloc, 3) };
-    i64 total = 0;
+    handles: [2]Handle = .{ try make(alloc, 2), try make(alloc, 3) };
+    total: i64 = 0;
     for (handles) |&h| {
         total += h.data.n;
     }

@@ -5,7 +5,7 @@ const Bar = struct {
 };
 
 fn total(items: &[]&Bar) -> i64 {
-    i64 t = 0;
+    t: i64 = 0;
     for (items) |r| {
         t += r.x;
     }
@@ -20,12 +20,12 @@ fn bump(items: &mut []&mut Bar) -> void {
 }
 
 fn main() -> i64 {
-    Bar a = .{ .x = 1 };
-    Bar b = .{ .x = 2 };
-    Bar c = .{ .x = 3 };
-    [2]&mut Bar both = .{ &mut a, &mut b };
+    a: Bar = .{ .x = 1 };
+    b: Bar = .{ .x = 2 };
+    c: Bar = .{ .x = 3 };
+    both: [2]&mut Bar = .{ &mut a, &mut b };
     bump(&mut both);
-    [2]&Bar pair = .{ &a, &b };
+    pair: [2]&Bar = .{ &a, &b };
     pair[1] = &c;
     return total(&pair) + pair[0].x;
 }

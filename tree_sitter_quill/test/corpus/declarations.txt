@@ -3,7 +3,7 @@ Type-first declaration
 ======================
 
 fn f() -> void {
-    Bar bar = Bar.init();
+    bar: Bar = Bar.init();
 }
 
 ---
@@ -17,9 +17,9 @@ fn f() -> void {
         (identifier)))
     (block
       (declaration
+        (identifier)
         (effect
           (identifier))
-        (identifier)
         (call_expression
           (field_expression
             (identifier)
@@ -31,7 +31,7 @@ Generic effect declaration
 ==========================
 
 fn f() -> void {
-    own<Bar> bar = x;
+    bar: own<Bar> = x;
 }
 
 ---
@@ -45,12 +45,12 @@ fn f() -> void {
         (identifier)))
     (block
       (declaration
+        (identifier)
         (effect
           (identifier)
           (effect_arguments
             (effect
               (identifier))))
-        (identifier)
         (identifier)))))
 
 =======================
@@ -58,7 +58,7 @@ Effect list declaration
 =======================
 
 fn f() -> void {
-    [own<Bar>, fresh] bar = x;
+    bar: [own<Bar>, fresh] = x;
 }
 
 ---
@@ -72,6 +72,7 @@ fn f() -> void {
         (identifier)))
     (block
       (declaration
+        (identifier)
         (effect_list
           (effect
             (identifier)
@@ -80,7 +81,6 @@ fn f() -> void {
                 (identifier))))
           (effect
             (identifier)))
-        (identifier)
         (identifier)))))
 
 =====================
@@ -88,8 +88,8 @@ Borrowed declarations
 =====================
 
 fn f() -> void {
-    &Bar r = &bar;
-    &mut Bar m = &mut bar;
+    r: &Bar = &bar;
+    m: &mut Bar = &mut bar;
 }
 
 ---
@@ -103,18 +103,18 @@ fn f() -> void {
         (identifier)))
     (block
       (declaration
+        (identifier)
         (effect
           (effect
             (identifier)))
-        (identifier)
         (borrow_expression
           (identifier)))
       (declaration
+        (identifier)
         (effect
           (mutable)
           (effect
             (identifier)))
-        (identifier)
         (borrow_expression
           (mutable)
           (identifier))))))
@@ -124,7 +124,7 @@ Nullable declaration
 ====================
 
 fn f() -> void {
-    ?own<Item> maybe = null;
+    maybe: ?own<Item> = null;
 }
 
 ---
@@ -138,13 +138,13 @@ fn f() -> void {
         (identifier)))
     (block
       (declaration
+        (identifier)
         (nullable_marker)
         (effect
           (identifier)
           (effect_arguments
             (effect
               (identifier))))
-        (identifier)
         (null)))))
 
 ==============================
@@ -175,7 +175,7 @@ Owned pointer
 =================
 
 fn f() -> void {
-    own<*Path> p = try alloc.create(Path);
+    p: own<*Path> = try alloc.create(Path);
 }
 
 ---
@@ -189,13 +189,13 @@ fn f() -> void {
         (identifier)))
     (block
       (declaration
+        (identifier)
         (effect
           (identifier)
           (effect_arguments
             (effect
               (effect
                 (identifier)))))
-        (identifier)
         (try_expression
           (call_expression
             (field_expression
@@ -211,7 +211,7 @@ Imports and names from other files
 pub const shapes = @import("shapes.qu");
 
 fn f(p: &shapes.Point) -> void {
-    shapes.Point q = .{};
+    q: shapes.Point = .{};
 }
 
 --------------------------------------------------------------------------------
@@ -238,9 +238,9 @@ fn f(p: &shapes.Point) -> void {
         name: (identifier)))
     body: (block
       (declaration
+        name: (identifier)
         effects: (effect
           name: (scoped_name
             (identifier)
             (identifier)))
-        name: (identifier)
         value: (struct_literal)))))

@@ -1,10 +1,10 @@
 // error: `say` has an undo, so it can't be irrevocable: it must leave nothing behind when it fails itself
-extern fn putchar(c: u8) -> [io]: void;
+extern fn putchar(c: u8) -> void: [io];
 
-fn say(c: u8) -> [io, undo<unsay>]: $void {
+fn say(c: u8) -> $void: [io, undo<unsay>] {
     putchar(c);
 }
 
-fn unsay(c: u8) -> [io]: void {
+fn unsay(c: u8) -> void: [io] {
     putchar('-');
 }

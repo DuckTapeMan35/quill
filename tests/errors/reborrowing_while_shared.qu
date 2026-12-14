@@ -6,11 +6,11 @@ fn advance(c: &mut Cursor) -> void {
 
 // Copying `c` takes its `&mut`, which `r` still reads through
 fn f(list: &mut List) -> void {
-    Cursor c = .{ .list = &mut list };
-    &Cursor r = &c;
-    Cursor d = c;
+    c: Cursor = .{ .list = &mut list };
+    r: &Cursor = &c;
+    d: Cursor = c;
     advance(&mut d);
-    i64 n = r.list.len;
+    n: i64 = r.list.len;
 }
 
 const List = struct {

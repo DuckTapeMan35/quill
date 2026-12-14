@@ -1,6 +1,6 @@
 // exit: 25
 fn main() -> i64 {
-    i64 sum = 0;
+    sum: i64 = 0;
     for (0..10) |i| {
         if (i == 7) {
             break;
@@ -10,7 +10,7 @@ fn main() -> i64 {
         }
         sum += i;
     }
-    i64 n = 0;
+    n: i64 = 0;
     while (n < 3 || false) {
         n += 1;
     }

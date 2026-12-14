@@ -4,5 +4,5 @@ const Bar = struct {
 };
 
 fn main(alloc: Allocator) -> !void {
-    own<*Bar> p = try alloc.create(Bar);
+    p: own<*Bar> = try alloc.create(Bar);
 }

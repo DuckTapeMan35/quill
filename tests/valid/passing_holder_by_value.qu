@@ -9,9 +9,9 @@ fn touch(c: Cursor) -> void {
 }
 
 fn f(list: &mut List) -> i64 {
-    View v = .{ .list = &list };
-    i64 n = show(v, v);
-    Cursor c = .{ .list = list };
+    v: View = .{ .list = &list };
+    n: i64 = show(v, v);
+    c: Cursor = .{ .list = list };
     touch(c);
     return n + list.len;
 }

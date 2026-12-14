@@ -1,9 +1,9 @@
 // exit: 0
 // stdout: 4 -2 3 9\n
 // `@intFromFloat` rounds toward zero; each conversion's type is the one wanted where it's used
-extern fn putchar(c: u8) -> [io]: void;
+extern fn putchar(c: u8) -> void: [io];
 
-fn digit(n: i64) -> [io]: void {
+fn digit(n: i64) -> void: [io] {
     if (n < 0) {
         putchar('-');
         putchar(@intCast(48 - n));
@@ -13,25 +13,25 @@ fn digit(n: i64) -> [io]: void {
 }
 
 fn mean(items: &[]i64) -> f64 {
-    i64 total = 0;
+    total: i64 = 0;
     for (items) |x| {
         total += x;
     }
     return @floatFromInt(total) / @floatFromInt(items.len);
 }
 
-fn main() -> [io]: i64 {
-    [3]i64 xs = .{ 3, 4, 7 };
-    i64 m = @intFromFloat(mean(&xs));
+fn main() -> i64: [io] {
+    xs: [3]i64 = .{ 3, 4, 7 };
+    m: i64 = @intFromFloat(mean(&xs));
     digit(m);
     putchar(' ');
     digit(@intFromFloat(-2.7));
     putchar(' ');
-    u8 c = '3';
-    i64 n = @intCast(c);
+    c: u8 = '3';
+    n: i64 = @intCast(c);
     digit(n - 48);
     putchar(' ');
-    u8 nine = @intFromFloat(9.99);
+    nine: u8 = @intFromFloat(9.99);
     digit(@intCast(nine));
     putchar('\n');
     return 0;

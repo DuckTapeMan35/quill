@@ -1,11 +1,11 @@
 // A name ends with its block, so separate blocks can each declare it
 fn f(flag: bool, items: &[]i64) -> i64 {
-    i64 total = 0;
+    total: i64 = 0;
     if (flag) {
-        i64 n = 1;
+        n: i64 = 1;
         total += n;
     } else {
-        i64 n = 2;
+        n: i64 = 2;
         total += n;
     }
     for (items) |item| {

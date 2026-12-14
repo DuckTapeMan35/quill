@@ -1,6 +1,6 @@
 // error: `-` needs a signed integer or an `f64`, but this is `c_uint`
 fn main() -> i64 {
-    c_uint u = 3;
-    c_uint v = -u;
+    u: c_uint = 3;
+    v: c_uint = -u;
     return 0;
 }

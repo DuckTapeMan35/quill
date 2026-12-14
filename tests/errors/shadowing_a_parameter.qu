@@ -1,6 +1,6 @@
 // error: `points` is already declared, and names can't be shadowed
 fn sum(points: &[]Point) -> i64 {
-    i64 total = 0;
+    total: i64 = 0;
     for (points) |points| {
         total += points.x;
     }

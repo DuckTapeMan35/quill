@@ -5,9 +5,9 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 extern fn peek_mut(b: &mut Bar) -> &mut Bar from<b>;
 
 fn f() -> !void {
-    own<Bar> bar = try alloc();
-    &mut Bar m = &mut bar;
-    &mut Bar p = peek_mut(m);
+    bar: own<Bar> = try alloc();
+    m: &mut Bar = &mut bar;
+    p: &mut Bar = peek_mut(m);
     m.x = 1;
     p.x = 2;
     free(bar);

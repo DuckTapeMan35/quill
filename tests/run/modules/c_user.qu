@@ -1,5 +1,5 @@
 const c = @cImport(@cInclude("stdio.h"));
 
-pub fn greet() -> [io]: void {
+pub fn greet() -> void: [io] {
     c.puts("hello from another file");
 }

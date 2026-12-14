@@ -9,7 +9,7 @@ const Holder = struct {
 };
 
 fn f(alloc: Allocator) -> !void {
-    own<*Holder> p = try make();
+    p: own<*Holder> = try make();
     alloc.destroy(p.data);
     alloc.destroy(p);
 }

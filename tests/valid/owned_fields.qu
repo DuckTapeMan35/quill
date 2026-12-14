@@ -3,11 +3,11 @@ extern fn destroy(x: [own<*Bytes>, frees]) -> void;
 
 // `buf.data` must be consumed; `len` is only data, and each copy of it is separate
 fn f() -> !void {
-    own<*Bytes> p = try create();
-    Buffer buf = .{ .data = p };
-    Buffer other = buf;
+    p: own<*Bytes> = try create();
+    buf: Buffer = .{ .data = p };
+    other: Buffer = buf;
     other.len = 3;
-    i64 n = buf.len + other.len + p.n;
+    n: i64 = buf.len + other.len + p.n;
     buf.deinit();
 }
 

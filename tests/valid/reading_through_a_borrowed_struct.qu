@@ -5,9 +5,9 @@ fn advance(c: &mut Cursor) -> void {
 
 // `list` can still change through `r`, but a read now happens before that
 fn f(list: &mut List) -> void {
-    Cursor c = .{ .list = &mut list };
-    &mut Cursor r = &mut c;
-    i64 n = list.len;
+    c: Cursor = .{ .list = &mut list };
+    r: &mut Cursor = &mut c;
+    n: i64 = list.len;
     advance(r);
 }
 

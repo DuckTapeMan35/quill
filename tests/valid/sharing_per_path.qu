@@ -3,8 +3,8 @@ extern fn alloc() -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn f(k: bool) -> !void {
-    own<Bar> b = try alloc();
-    own<Bar> c = b;
+    b: own<Bar> = try alloc();
+    c: own<Bar> = b;
     if (k) {
         free(c);
         c = try alloc();
@@ -14,8 +14,8 @@ fn f(k: bool) -> !void {
 
 // Replacing `c` leaves the old value with `b` alone
 fn g() -> !void {
-    own<Bar> b = try alloc();
-    own<Bar> c = b;
+    b: own<Bar> = try alloc();
+    c: own<Bar> = b;
     c = try alloc();
     free(b);
     free(c);

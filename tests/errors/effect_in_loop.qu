@@ -1,12 +1,12 @@
 // error: `maybe_never` says `y` is `mul<2>`, but it can return without doing it
 // A loop may not run at all
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 
 fn maybe_never(y: [i64, mul<2>], times: i64) -> i64 {
-    i64 total = 0;
-    i64 i = 0;
+    total: i64 = 0;
+    i: i64 = 0;
     while (i < times) {
         total += y * 2;
         i += 1;

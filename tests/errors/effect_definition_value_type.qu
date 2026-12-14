@@ -1,7 +1,7 @@
 // error: `prefix` is a value the effect is given, so it must be an integer or a `bool`
 const std = @import("std");
 
-fn tagged(msg: symbol<&[]u8>, prefix: &[]u8) -> [effect<tag>, io]: void {
+fn tagged(msg: symbol<&[]u8>, prefix: &[]u8) -> void: [effect<tag>, io] {
     std.io.print(msg);
 }
 

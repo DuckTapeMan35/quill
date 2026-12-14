@@ -20,7 +20,7 @@ const Counter = struct {
 };
 
 fn main() -> i64 {
-    Counter c = .{};
+    c: Counter = .{};
     c.bump();
     c.bump();
     c.bump_unless(100) catch {};

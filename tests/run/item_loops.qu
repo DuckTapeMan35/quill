@@ -10,9 +10,9 @@ fn shift(points: &mut []Point, by: i64) -> void {
 }
 
 fn main() -> i64 {
-    [4]Point line = .{ .{ .x = 1 }, .{ .x = 2 }, .{ .x = 3 }, .{ .x = 4 } };
+    line: [4]Point = .{ .{ .x = 1 }, .{ .x = 2 }, .{ .x = 3 }, .{ .x = 4 } };
     shift(&mut line, 1);
-    i64 total = 0;
+    total: i64 = 0;
     for (line, 10..14) |p, weight| {
         if (weight == 12) {
             continue;

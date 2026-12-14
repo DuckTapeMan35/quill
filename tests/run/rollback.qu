@@ -11,7 +11,7 @@ fn bump(bar: &mut Bar, fail: bool) -> !void {
 }
 
 fn main() -> i64 {
-    Bar bar = .{ .x = 41 };
+    bar: Bar = .{ .x = 41 };
     bump(&mut bar, false) catch {};
     bump(&mut bar, true) catch {};
     return bar.x;

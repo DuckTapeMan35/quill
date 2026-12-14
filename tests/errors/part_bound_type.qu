@@ -4,6 +4,6 @@ fn sum(items: &[]i64) -> i64 {
 }
 
 fn main() -> i64 {
-    [4]i64 xs = .{ 1, 2, 3, 4 };
+    xs: [4]i64 = .{ 1, 2, 3, 4 };
     return sum(&xs[true..2]);
 }

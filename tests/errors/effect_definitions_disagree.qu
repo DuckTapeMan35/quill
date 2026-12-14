@@ -1,9 +1,9 @@
 // error: `multiplied_by_n` and `doubled` both define `mul`, but take different numbers of values
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 
-fn doubled(x: symbol<i64>) -> effect<mul>: void {
+fn doubled(x: symbol<i64>) -> void: effect<mul> {
     x * 2;
 }
 

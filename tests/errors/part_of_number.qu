@@ -4,6 +4,6 @@ fn sum(items: &[]i64) -> i64 {
 }
 
 fn main() -> i64 {
-    i64 n = 3;
+    n: i64 = 3;
     return sum(&n[0..1]);
 }

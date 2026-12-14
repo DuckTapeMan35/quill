@@ -1,14 +1,14 @@
 // error: lending its items needs every item of `xs` to be written, but some may not be yet
 // A `break` may stop before every item is written
 fn main(alloc: Allocator) -> !i64 {
-    own<[]i64> xs = try alloc.alloc(i64, 3);
+    xs: own<[]i64> = try alloc.alloc(i64, 3);
     for (xs, 0..) |&mut x, i| {
         x.* = i;
         if (i == 1) {
             break;
         }
     }
-    i64 last = xs[2];
+    last: i64 = xs[2];
     alloc.free(xs);
     return last;
 }

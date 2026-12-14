@@ -3,7 +3,7 @@
 extern fn getenv(name: [*c]const u8) -> [*c]u8;
 
 fn main() -> i64 {
-    [*c]u8 home = getenv("HOME");
-    i64 n = home.len;
+    home: [*c]u8 = getenv("HOME");
+    n: i64 = home.len;
     return 0;
 }

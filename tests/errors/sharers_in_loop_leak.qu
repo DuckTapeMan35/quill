@@ -4,8 +4,8 @@ extern fn alloc() -> !own<Bar>;
 // Both holders go at the end of the pass, so neither can carry the value on
 fn f(n: i64) -> !void {
     for (0..n) |i| {
-        own<Bar> b = try alloc();
-        own<Bar> c = b;
+        b: own<Bar> = try alloc();
+        c: own<Bar> = b;
     }
 }
 

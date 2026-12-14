@@ -4,8 +4,8 @@ fn take(b: [Buffer, moves]) -> own<*Bytes> {
 }
 
 fn f(alloc: Allocator) -> !void {
-    Buffer buf = .{ .data = try alloc.create(Bytes) };
-    own<*Bytes> d = take(buf);
+    buf: Buffer = .{ .data = try alloc.create(Bytes) };
+    d: own<*Bytes> = take(buf);
     alloc.destroy(d);
 }
 

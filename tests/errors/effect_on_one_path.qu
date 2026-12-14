@@ -1,5 +1,5 @@
 // error: `sometimes` says `y` is `mul<3>`, but it can return without doing it
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 

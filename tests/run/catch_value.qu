@@ -8,7 +8,7 @@ fn half(n: i64) -> !i64 {
 }
 
 fn main() -> i64 {
-    i64 a = half(100) catch 0;
-    i64 b = half(7) catch 7;
+    a: i64 = half(100) catch 0;
+    b: i64 = half(7) catch 7;
     return a + b;
 }

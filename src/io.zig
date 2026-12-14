@@ -22,7 +22,7 @@ pub fn check(arena: Allocator, fns: []const FnDecl, f: *const FnDecl, diagnostic
     if (s.first_io(f.body.?)) |callee| if (!f.does_io()) {
         try s.report(
             try s.print("`{s}` calls `{s}`, which does `io`, so `{s}` does `io` too", .{ f.name, callee, f.name }),
-            "add `io` to its call effects, e.g. `-> [io]: void`",
+            "add `io` to its call effects, e.g. `-> void: [io]`",
         );
     };
     _ = try s.block(f.body.?, .{});

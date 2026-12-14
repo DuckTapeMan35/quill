@@ -1,6 +1,6 @@
 // error: `multiplied_by_n`'s `symbol<...>` parameter comes first, before the values `mul` is given
 // `mul<100>` gives its values in order, after the value the effect is on
-fn multiplied_by_n(n: i64, x: symbol<i64>) -> effect<mul>: void {
+fn multiplied_by_n(n: i64, x: symbol<i64>) -> void: effect<mul> {
     x * n;
 }
 

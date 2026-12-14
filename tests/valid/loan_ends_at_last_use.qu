@@ -3,8 +3,8 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 extern fn show(b: &Bar) -> void;
 
 fn f() -> !void {
-    own<Bar> bar = try alloc();
-    &Bar r = &bar;
+    bar: own<Bar> = try alloc();
+    r: &Bar = &bar;
     show(r);
     free(bar);
 }

@@ -1,6 +1,6 @@
 // error: `mul<2>` can't be worked out from `positive`: it branches on `x`, which is only known at run time
 // A definition's branches are taken at compile time, so they can only look at its values
-fn positive(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn positive(x: symbol<i64>, n: i64) -> void: effect<mul> {
     if (x > 0) {
         x * n;
     }

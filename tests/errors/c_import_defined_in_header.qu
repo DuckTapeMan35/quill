@@ -1,7 +1,7 @@
 // error: `__bswap_32` from `<stdlib.h>` can't be used yet: the header defines it, and C function bodies can't be brought in yet
 const c = @cImport(@cInclude("stdlib.h"));
 
-fn main() -> [io]: i64 {
+fn main() -> i64: [io] {
     c.__bswap_32(1);
     return 0;
 }

@@ -10,6 +10,6 @@ const Shape = struct {
 };
 
 fn area(s: &Shape, scale: f64) -> f64 {
-    f64 half = scale / 2.0;
+    half: f64 = scale / 2.0;
     return half;
 }

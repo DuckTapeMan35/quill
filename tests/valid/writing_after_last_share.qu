@@ -3,9 +3,9 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 // `b` is never used after `c` writes, so the write is fine
 fn f() -> !void {
-    own<Bar> b = try alloc();
-    own<Bar> c = b;
-    i64 n = b.x;
+    b: own<Bar> = try alloc();
+    c: own<Bar> = b;
+    n: i64 = b.x;
     c.x = n + 1;
     free(c);
 }

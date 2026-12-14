@@ -1,7 +1,7 @@
 // error: `+` needs two numbers of the same type, but got `c_int` and `i64`
 fn main() -> i64 {
-    c_int a = 1;
-    i64 b = 2;
-    i64 c = a + b;
+    a: c_int = 1;
+    b: i64 = 2;
+    c: i64 = a + b;
     return c;
 }

@@ -2,11 +2,11 @@
 // A parameter's effect must be done to it on every path that succeeds
 const std = @import("std");
 
-fn to_stdout(msg: symbol<&[]u8>) -> [effect<log>, io]: void {
+fn to_stdout(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print(msg);
 }
 
-fn isnt_logged(msg: [&[]u8, log]) -> [io]: void {
+fn isnt_logged(msg: [&[]u8, log]) -> void: [io] {
     return;
 }
 

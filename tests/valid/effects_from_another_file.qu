@@ -1,15 +1,15 @@
 // An effect is named as its file's other declarations are
 const telemetry = @import("modules/telemetry.qu");
 
-fn forwards(text: [&[]u8, telemetry.log]) -> [io]: void {
+fn forwards(text: [&[]u8, telemetry.log]) -> void: [io] {
     telemetry.report(text);
 }
 
-fn loud(text: [&[]u8, telemetry.shout]) -> [io]: void {
+fn loud(text: [&[]u8, telemetry.shout]) -> void: [io] {
     telemetry.yell(text);
 }
 
-fn main() -> [io]: i64 {
+fn main() -> i64: [io] {
     forwards("hello\n");
     loud("hey");
     return 0;

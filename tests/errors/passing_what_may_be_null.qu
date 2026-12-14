@@ -3,7 +3,7 @@ extern fn find() -> ?own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn f() -> void {
-    ?own<Bar> maybe = find();
+    maybe: ?own<Bar> = find();
     free(maybe);
 }
 

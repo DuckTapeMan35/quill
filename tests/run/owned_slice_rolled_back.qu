@@ -2,11 +2,11 @@
 // A failed call is undone, so the slice it made is given back; the debug build checks every
 // allocation is freed exactly once
 fn total_of_new(alloc: Allocator, fail: bool) -> !i64 {
-    own<[]i64> xs = try alloc.alloc(i64, 3);
+    xs: own<[]i64> = try alloc.alloc(i64, 3);
     for (xs, 0..) |&mut x, i| {
         x.* = i + 6;
     }
-    i64 total = xs[0] + xs[1] + xs[2];
+    total: i64 = xs[0] + xs[1] + xs[2];
     if (fail) {
         return error.Nope;
     }
@@ -15,7 +15,7 @@ fn total_of_new(alloc: Allocator, fail: bool) -> !i64 {
 }
 
 fn main(alloc: Allocator) -> !i64 {
-    i64 a = total_of_new(alloc, true) catch |e| switch (e) {
+    a: i64 = total_of_new(alloc, true) catch |e| switch (e) {
         error.Nope => 2,
         error.OutOfMemory => 0,
     };

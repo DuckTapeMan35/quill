@@ -83,7 +83,7 @@ fn find(list: &List) -> ?own<Item> {}
 Call effects and value effects
 ==============================
 
-fn load(path: i64) -> [fails, io]: [own<Foo>, fresh] {}
+fn load(path: i64) -> [own<Foo>, fresh]: [fails, io] {}
 
 ---
 
@@ -98,15 +98,15 @@ fn load(path: i64) -> [fails, io]: [own<Foo>, fresh] {}
     (return_spec
       (effect_list
         (effect
-          (identifier))
-        (effect
-          (identifier)))
-      (effect_list
-        (effect
           (identifier)
           (effect_arguments
             (effect
               (identifier))))
+        (effect
+          (identifier)))
+      (effect_list
+        (effect
+          (identifier))
         (effect
           (identifier))))
     (block)))
@@ -208,7 +208,7 @@ extern fn save(b: &Bar) -> $void;
 Single call effect
 ===================
 
-extern fn print(b: &Bar) -> io: !void;
+extern fn print(b: &Bar) -> !void: io;
 
 ---
 
@@ -222,9 +222,9 @@ extern fn print(b: &Bar) -> io: !void;
           (effect
             (identifier)))))
     (return_spec
+      (fails_marker)
       (effect
         (identifier))
-      (fails_marker)
       (effect
         (identifier)))))
 
@@ -259,7 +259,7 @@ extern fn strchr(s: [*c]const u8, c: c_int) -> [*c]u8;
 Effect definitions and their values
 ================================================================================
 
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     switch (n) {
         0, -1 => {},
         else => x * n,
@@ -289,12 +289,12 @@ fn by_100(y: [i64, mul<100>, flag<-2, true>]) -> i64 {
           (identifier))))
     (return_spec
       (effect
+        (identifier))
+      (effect
         (identifier)
         (effect_arguments
           (effect
-            (identifier))))
-      (effect
-        (identifier)))
+            (identifier)))))
     (block
       (switch_statement
         (switch_expression

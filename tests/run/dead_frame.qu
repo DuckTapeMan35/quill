@@ -14,14 +14,14 @@ fn set(bar: &mut Bar, n: i64) -> !void {
 }
 
 fn use_scratch(out: &mut Bar) -> void {
-    Bar scratch = .{ .x = 1 };
+    scratch: Bar = .{ .x = 1 };
     set(&mut scratch, 99) catch {};
     out.x += scratch.x - 98;
 }
 
 // The same, lent as a method's receiver
 fn use_receiver(out: &mut Bar) -> void {
-    Bar scratch = .{ .x = 1 };
+    scratch: Bar = .{ .x = 1 };
     scratch.set_to(2) catch {};
     out.x += scratch.x - 2;
 }
@@ -44,7 +44,7 @@ fn deep(n: i64) -> i64 {
 }
 
 fn main() -> i64 {
-    Bar out = .{ .x = 5 };
+    out: Bar = .{ .x = 5 };
     fails(&mut out) catch {};
     fails_again(&mut out) catch {};
     use_scratch(&mut out);

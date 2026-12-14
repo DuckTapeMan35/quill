@@ -5,9 +5,9 @@
 const c = @cImport(@cInclude("stdio.h"));
 const user = @import("modules/c_user.qu");
 
-extern fn puts(s: [*c]const u8) -> [io]: c_int;
+extern fn puts(s: [*c]const u8) -> c_int: [io];
 
-fn main() -> [io]: i64 {
+fn main() -> i64: [io] {
     user.greet();
     puts("and from this one");
     return 0;

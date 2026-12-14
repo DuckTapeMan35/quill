@@ -1,6 +1,6 @@
 // error: owned parameter `b` has no ownership effect
 fn f(b: Buffer) -> void {
-    i64 n = b.len;
+    n: i64 = b.len;
 }
 
 const Bytes = struct {

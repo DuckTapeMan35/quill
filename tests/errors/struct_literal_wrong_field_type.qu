@@ -1,7 +1,7 @@
 // error: `.y` of `Point` is `f64`, but it's given `i64`
 
 fn f() -> void {
-    Point p = .{ .y = 1 };
+    p: Point = .{ .y = 1 };
 }
 
 const Point = struct {

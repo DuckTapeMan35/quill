@@ -4,10 +4,10 @@ const Point = struct {
 };
 
 fn f(alloc: Allocator) -> !i64 {
-    own<*Point> p = try alloc.create(Point);
-    &Point r = &p;
+    p: own<*Point> = try alloc.create(Point);
+    r: &Point = &p;
     p.* = .{ .x = 1 };
-    i64 x = r.x;
+    x: i64 = r.x;
     alloc.destroy(p);
     return x;
 }

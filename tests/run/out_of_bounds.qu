@@ -4,6 +4,6 @@ fn get(items: &[]i64, i: i64) -> i64 {
 }
 
 fn main() -> i64 {
-    [3]i64 items = .{ 1, 2, 3 };
+    items: [3]i64 = .{ 1, 2, 3 };
     return get(&items, 3);
 }

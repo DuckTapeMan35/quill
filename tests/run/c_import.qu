@@ -3,9 +3,9 @@
 // Headers are imported as in Zig. What they declare is a namespace of externs, and calling one is `io`.
 const c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"), @cInclude("string.h"));
 
-fn main() -> [io]: i64 {
+fn main() -> i64: [io] {
     c.puts("hello from stdio.h");
-    usize n = c.strlen("four");
+    n: usize = c.strlen("four");
     if (n != 4) {
         return 1;
     }
@@ -15,7 +15,7 @@ fn main() -> [io]: i64 {
     if (c.strcmp("a", "b") >= 0) {
         return 3;
     }
-    c_long big = c.strtol("123", null, 10);
+    big: c_long = c.strtol("123", null, 10);
     if (big != 123) {
         return 4;
     }

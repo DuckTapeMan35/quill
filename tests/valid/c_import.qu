@@ -2,9 +2,9 @@
 const c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));
 const again = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));
 
-fn main() -> [io]: i64 {
-    [*c]u8 name = c.tmpnam(null);
-    f64 x = again.erand48(null);
-    c_ulong length = c.strtoul("12", null, 10);
+fn main() -> i64: [io] {
+    name: [*c]u8 = c.tmpnam(null);
+    x: f64 = again.erand48(null);
+    length: c_ulong = c.strtoul("12", null, 10);
     return 0;
 }

@@ -1,7 +1,7 @@
 // exit: 26
 // A string literal is a `&[]u8`, so it's read like any slice; a `u8` is unsigned
 fn count(s: &[]u8, c: u8) -> i64 {
-    i64 n = 0;
+    n: i64 = 0;
     for (s) |b| {
         if (b == c) {
             n += 1;
@@ -23,7 +23,7 @@ fn same(a: &[]u8, b: &[]u8) -> bool {
 }
 
 fn capitals(s: &[]u8) -> i64 {
-    i64 n = 0;
+    n: i64 = 0;
     for (s) |b| {
         if (b >= 'A' && b <= 'Z') {
             n += 1;
@@ -33,8 +33,8 @@ fn capitals(s: &[]u8) -> i64 {
 }
 
 fn main() -> i64 {
-    i64 total = count("banana", 'a');
-    &[]u8 word = "Hello, World";
+    total: i64 = count("banana", 'a');
+    word: &[]u8 = "Hello, World";
     total += capitals(word);
     total += word.len;
     if (same(word, "Hello, World")) {
@@ -43,12 +43,12 @@ fn main() -> i64 {
     if (!same(word, "Hello")) {
         total += 1;
     }
-    &[]u8 escaped = "tab\there\n\x41\\\"";
+    escaped: &[]u8 = "tab\there\n\x41\\\"";
     total += count(escaped, '\t') + count(escaped, '\x41') + count(escaped, '"');
     if (word[4] == 'o') {
         total += 1;
     }
-    u8 big = 200;
+    big: u8 = 200;
     if (big > 100) {
         total += 1;
     }

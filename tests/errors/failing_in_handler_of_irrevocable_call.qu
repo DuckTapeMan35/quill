@@ -3,7 +3,7 @@
 extern fn save(b: &Bar) -> $void;
 
 // The handler runs after `save` failed, and `save` may already have done its io
-fn f(b: &Bar) -> [fails, io]: void {
+fn f(b: &Bar) -> void: [fails, io] {
     save(b) catch {
         return error.SaveFailed;
     };

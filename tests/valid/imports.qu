@@ -2,9 +2,9 @@
 const counter = @import("modules/counter.qu");
 
 fn main(alloc: Allocator) -> !void {
-    own<*counter.Counter> c = try counter.start(alloc);
+    c: own<*counter.Counter> = try counter.start(alloc);
     c.bump();
-    counter.Counter local = .{};
+    local: counter.Counter = .{};
     local.bump();
     counter.finish(alloc, c);
 }

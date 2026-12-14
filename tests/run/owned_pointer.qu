@@ -13,10 +13,10 @@ fn get(b: &Bar) -> i64 {
 }
 
 fn main(alloc: Allocator) -> !i64 {
-    own<*Bar> p = try alloc.create(Bar);
+    p: own<*Bar> = try alloc.create(Bar);
     p.bump();
     p.bump();
-    i64 x = get(&p);
+    x: i64 = get(&p);
     alloc.destroy(p);
     return x;
 }

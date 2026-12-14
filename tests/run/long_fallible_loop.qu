@@ -15,7 +15,7 @@ fn run(x: &mut i64) -> !void {
 }
 
 fn main() -> i64 {
-    i64 x = 7;
+    x: i64 = 7;
     run(&mut x) catch {};
     return x;
 }

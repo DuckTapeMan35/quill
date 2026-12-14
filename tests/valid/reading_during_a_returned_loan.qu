@@ -8,8 +8,8 @@ fn start(list: &mut List) -> Cursor from<list> {
 }
 
 fn f(list: &mut List) -> void {
-    Cursor c = start(&mut list);
-    i64 n = list.len;
+    c: Cursor = start(&mut list);
+    n: i64 = list.len;
     advance(&mut c);
 }
 

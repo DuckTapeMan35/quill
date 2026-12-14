@@ -3,7 +3,7 @@ fn same(b: &Bar) -> &Bar from<b> {
 }
 
 fn first(list: &Bar) -> &Bar from<list> {
-    &Bar r = &list;
+    r: &Bar = &list;
     return r;
 }
 

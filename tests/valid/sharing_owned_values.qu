@@ -3,13 +3,13 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 
 // `b` and `c` hold one value: both can be read, and freeing either pays for both
 fn f(k: bool) -> !void {
-    own<Bar> b = try alloc();
-    own<Bar> c = b;
-    &Bar r = &b;
-    i64 n = b.x + c.x + r.x;
+    b: own<Bar> = try alloc();
+    c: own<Bar> = b;
+    r: &Bar = &b;
+    n: i64 = b.x + c.x + r.x;
     if (k) {
-        own<Bar> d = c;
-        i64 m = d.x;
+        d: own<Bar> = c;
+        m: i64 = d.x;
     }
     free(c);
 }

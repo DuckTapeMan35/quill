@@ -1,6 +1,6 @@
 // error: `s` is declared as `static<&[]u8>`, but it's given `&[]u8`
 fn main() -> i64 {
-    [3]u8 bytes = .{ 'a', 'b', 'c' };
-    static<&[]u8> s = &bytes[1..];
+    bytes: [3]u8 = .{ 'a', 'b', 'c' };
+    s: static<&[]u8> = &bytes[1..];
     return s.len;
 }

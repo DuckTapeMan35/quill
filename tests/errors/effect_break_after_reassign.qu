@@ -1,6 +1,6 @@
 // error: `y` is given a new value before `mul<2>` is done to it
 // A path that leaves a loop with `break` goes on after it
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 

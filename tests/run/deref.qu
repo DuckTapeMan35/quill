@@ -16,13 +16,13 @@ fn reset(p: &mut Point) -> void {
 }
 
 fn main(alloc: Allocator) -> !i64 {
-    i64 n = 5;
+    n: i64 = 5;
     try bump(&mut n, false);
     bump(&mut n, true) catch {};
-    own<*Point> p = try alloc.create(Point);
+    p: own<*Point> = try alloc.create(Point);
     reset(&mut p);
     p.* = .{ .x = p.*.x + n };
-    i64 total = p.x + n;
+    total: i64 = p.x + n;
     alloc.destroy(p);
     return total;
 }

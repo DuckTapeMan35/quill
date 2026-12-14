@@ -1,5 +1,5 @@
 // error: `mul` gives 0 values, but `multiplied_by_n` takes 1
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 

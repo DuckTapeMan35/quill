@@ -1,6 +1,6 @@
 // error: `multiply_by_99` says `y` is `mul<100>`, but it can return without doing it
 // The effect's value is worked into what it requires: `mul<100>` needs `y * 100`
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 

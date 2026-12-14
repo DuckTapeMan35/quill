@@ -14,7 +14,7 @@ const Bar = struct {
     }
 
     pub fn get(self: &Bar) -> void {
-        i64 x = self.x;
+        x: i64 = self.x;
     }
 };
 

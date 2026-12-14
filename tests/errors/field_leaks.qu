@@ -3,8 +3,8 @@ extern fn create() -> !own<*Bytes>;
 extern fn destroy(x: [own<*Bytes>, frees]) -> void;
 
 fn f() -> !void {
-    Buffer buf = .{ .data = try create(), .len = 4 };
-    i64 n = buf.len;
+    buf: Buffer = .{ .data = try create(), .len = 4 };
+    n: i64 = buf.len;
 }
 
 const Bytes = struct {

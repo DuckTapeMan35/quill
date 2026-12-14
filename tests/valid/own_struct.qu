@@ -7,10 +7,10 @@ fn reopen(fd: i64) -> ~File {
 }
 
 fn f() -> !void {
-    ~File a = try open();
-    ~File b = .{ .fd = 3 };
-    ~File c = reopen(a.fd);
-    own<File> d = try open();       // the long form
+    a: ~File = try open();
+    b: ~File = .{ .fd = 3 };
+    c: ~File = reopen(a.fd);
+    d: own<File> = try open();       // the long form
     close(a);
     close(b);
     close(c);

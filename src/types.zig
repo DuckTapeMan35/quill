@@ -159,9 +159,9 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
                 if (g.nullable)
                     unwrap_help
                 else if (g.is_null())
-                    try s.print("declare it as `?{f} {s}`", .{ d, local.name })
+                    try s.print("declare it as `{s}: ?{f}`", .{ local.name, d })
                 else
-                    try s.print("declare it as `{f} {s}`", .{ g, local.name }),
+                    try s.print("declare it as `{s}: {f}`", .{ local.name, g }),
             );
         }
         const returns = s.declared_type(f.returns);
@@ -788,7 +788,7 @@ const System = struct {
         const wanted = want orelse {
             try s.report(
                 try s.print("`{s}` takes its type from where it's used, and nothing here says which", .{c.name()}),
-                try s.print("give it one, e.g. `i64 n = {s}(x);`", .{c.name()}),
+                try s.print("give it one, e.g. `n: i64 = {s}(x);`", .{c.name()}),
             );
             return null;
         };

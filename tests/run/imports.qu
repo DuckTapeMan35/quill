@@ -5,15 +5,15 @@
 const shapes = @import("modules/shapes.qu");
 const show = @import("modules/show.qu");
 
-extern fn putchar(c: u8) -> [io]: void;
+extern fn putchar(c: u8) -> void: [io];
 
 const Point = struct {
     z: i64 = 5,
 };
 
-fn main(alloc: Allocator) -> [io]: !i64 {
-    own<*shapes.Point> q = try shapes.make(alloc);
-    shapes.Point p = .{ .x = 2, .y = 3 };
+fn main(alloc: Allocator) -> !i64: [io] {
+    q: own<*shapes.Point> = try shapes.make(alloc);
+    p: shapes.Point = .{ .x = 2, .y = 3 };
     show.digit(shapes.area(&p));
     shapes.show.putchar(' ');
     show.digit(p.sum());
@@ -21,7 +21,7 @@ fn main(alloc: Allocator) -> [io]: !i64 {
     show.digit(q.x);
     alloc.destroy(q);
     putchar(' ');
-    Point mine = .{};
+    mine: Point = .{};
     show.digit(mine.z);
     show.putchar('\n');
     return 0;

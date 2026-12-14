@@ -17,8 +17,8 @@ fn token(k: i64, line: i64) -> Token {
 }
 
 fn main() -> i64 {
-    [3]Token tokens = .{ token(0, 1), token(1, 2), token(0, 3) };
-    i64 total = 0;
+    tokens: [3]Token = .{ token(0, 1), token(1, 2), token(0, 3) };
+    total: i64 = 0;
     for (tokens) |t| {
         total += t.text.len + t.line;
     }

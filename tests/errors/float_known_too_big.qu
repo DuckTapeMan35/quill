@@ -1,5 +1,5 @@
 // error: `256.5` doesn't fit in `u8`, even rounded toward zero
 fn main() -> i64 {
-    u8 b = @intFromFloat(256.5);
+    b: u8 = @intFromFloat(256.5);
     return 0;
 }

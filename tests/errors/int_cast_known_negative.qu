@@ -1,5 +1,5 @@
 // error: `-1` doesn't fit in `u8`, which holds 0 to 255
 fn main() -> i64 {
-    u8 b = @intCast(-1);
+    b: u8 = @intCast(-1);
     return 0;
 }

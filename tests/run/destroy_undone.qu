@@ -11,9 +11,9 @@ fn change_and_free(alloc: Allocator, p: [own<*Bar>, frees]) -> !void {
 }
 
 fn main(alloc: Allocator) -> !i64 {
-    own<*Bar> p = try alloc.create(Bar);
+    p: own<*Bar> = try alloc.create(Bar);
     p.x = 7;
-    i64 x = 0;
+    x: i64 = 0;
     change_and_free(alloc, p) catch {
         x = p.x;
         alloc.destroy(p);

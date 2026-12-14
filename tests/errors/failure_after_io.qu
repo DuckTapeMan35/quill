@@ -1,9 +1,9 @@
 // error: `report` can fail after `print` has done `io`, which can't be rolled back
 
 extern fn check(b: &Bar) -> !void;
-extern fn print(b: &Bar) -> [io]: void;
+extern fn print(b: &Bar) -> void: [io];
 
-fn report(b: &Bar) -> [fails, io]: void {
+fn report(b: &Bar) -> void: [fails, io] {
     print(b);
     try check(b);
 }

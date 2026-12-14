@@ -1,6 +1,6 @@
 // error: `repeated` loops, but what `rep` requires must be worked out at compile time
-fn repeated(x: symbol<i64>, n: i64) -> effect<rep>: void {
-    i64 i = 0;
+fn repeated(x: symbol<i64>, n: i64) -> void: effect<rep> {
+    i: i64 = 0;
     while (i < n) {
         x * 2;
         i += 1;

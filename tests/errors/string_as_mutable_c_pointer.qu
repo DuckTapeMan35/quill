@@ -1,8 +1,8 @@
 // error: `fill` takes `[*c]u8` as `s`, but it's given `[]u8`
 // C could write through a `[*c]u8`, and a string literal can't be written
-extern fn fill(s: [*c]u8) -> [io]: void;
+extern fn fill(s: [*c]u8) -> void: [io];
 
-fn main() -> [io]: i64 {
+fn main() -> i64: [io] {
     fill("hello");
     return 0;
 }

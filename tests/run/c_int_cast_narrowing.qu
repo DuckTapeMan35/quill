@@ -9,11 +9,11 @@ fn widen(c: c_char) -> c_long {
 }
 
 fn main() -> i64 {
-    c_long back = widen(narrow(-125));
+    back: c_long = widen(narrow(-125));
     if (back != -125) {
         return 1;
     }
-    c_uint big = 4000000000;
+    big: c_uint = 4000000000;
     if (big >= 5) {
         return 3;
     }

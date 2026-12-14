@@ -10,7 +10,7 @@ fn load(n: i64) -> !i64 {
 }
 
 fn f(n: i64) -> i64 {
-    i64 m = load(n) catch |e| switch (e) {
+    m: i64 = load(n) catch |e| switch (e) {
         error.TooBig => {},
         error.Negative => 0,
     };

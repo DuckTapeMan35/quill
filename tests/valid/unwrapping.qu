@@ -10,12 +10,12 @@ fn close(maybe: [?own<Bar>, frees]) -> void {
 }
 
 fn first() -> !void {
-    own<Bar> b = find() orelse try make();
+    b: own<Bar> = find() orelse try make();
     free(b);
 }
 
 fn later(k: bool) -> !void {
-    ?own<Bar> maybe = null;
+    maybe: ?own<Bar> = null;
     if (k) {
         maybe = try make();
     }
@@ -27,7 +27,7 @@ fn later(k: bool) -> !void {
 }
 
 fn hand_over(k: bool) -> !void {
-    ?own<Bar> maybe = null;
+    maybe: ?own<Bar> = null;
     if (k) {
         maybe = try make();
     }

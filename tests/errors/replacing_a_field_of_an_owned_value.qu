@@ -4,8 +4,8 @@ extern fn hold() -> !own<Holder>;
 extern fn drop(h: [own<Holder>, frees]) -> void;
 
 fn f() -> !void {
-    own<*Bytes> p = try create();
-    own<Holder> h = try hold();
+    p: own<*Bytes> = try create();
+    h: own<Holder> = try hold();
     h.data = p;
     drop(h);
 }

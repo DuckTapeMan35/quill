@@ -15,7 +15,7 @@ fn add_then_fail(bar: &mut Bar) -> !void {
 }
 
 fn main() -> i64 {
-    Bar bar = .{ .x = 10 };
+    bar: Bar = .{ .x = 10 };
     add_then_fail(&mut bar) catch {};
     return bar.x;
 }

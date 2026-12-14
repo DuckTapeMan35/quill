@@ -1,11 +1,11 @@
 // What's worked out before a caught call is done whether the call fails or not
-extern fn save(n: i64) -> [io]: !void;
+extern fn save(n: i64) -> !void: [io];
 
-fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 
-fn saved(y: [i64, mul<2>]) -> [io]: void {
+fn saved(y: [i64, mul<2>]) -> void: [io] {
     save(y * 2) catch {};
 }
 

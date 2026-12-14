@@ -3,9 +3,9 @@ extern fn alloc() -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn f(k: bool) -> !void {
-    own<Bar> b = try alloc();
+    b: own<Bar> = try alloc();
     if (k) {
-        own<Bar> c = b;
+        c: own<Bar> = b;
         free(c);
     }
     free(b);

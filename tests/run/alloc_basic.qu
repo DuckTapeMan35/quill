@@ -5,9 +5,9 @@ const Bar = struct {
 };
 
 fn main(alloc: Allocator) -> !i64 {
-    own<*Bar> p = try alloc.create(Bar);
+    p: own<*Bar> = try alloc.create(Bar);
     p.x += 1;
-    i64 x = p.x;
+    x: i64 = p.x;
     alloc.destroy(p);
     return x;
 }

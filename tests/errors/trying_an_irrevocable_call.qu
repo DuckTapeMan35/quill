@@ -3,7 +3,7 @@
 extern fn save(b: &Bar) -> $void;
 
 // If `save` fails, it may already have changed the outside world, and so has `f`
-fn f(b: &Bar) -> [fails, io]: void {
+fn f(b: &Bar) -> void: [fails, io] {
     try save(b);
 }
 

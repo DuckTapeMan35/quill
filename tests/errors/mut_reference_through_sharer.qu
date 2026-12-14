@@ -3,9 +3,9 @@ extern fn alloc() -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 
 fn f() -> !void {
-    own<Bar> b = try alloc();
-    own<Bar> c = b;
-    &mut Bar m = &mut c;
+    b: own<Bar> = try alloc();
+    c: own<Bar> = b;
+    m: &mut Bar = &mut c;
     m.x = 1;
     free(b);
 }

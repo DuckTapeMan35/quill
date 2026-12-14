@@ -32,11 +32,11 @@ fn refill(alloc: Allocator, buf: [Buffer, keeps], n: i64, fail: bool) -> !void {
 }
 
 fn main(alloc: Allocator) -> !i64 {
-    Buffer buf = .{ .data = try alloc.create(Bytes) };
+    buf: Buffer = .{ .data = try alloc.create(Bytes) };
     try refill(alloc, buf, 5, false);
     refill(alloc, buf, 100, true) catch {};
     bump(buf.data);
-    i64 n = buf.data.n + 1;
+    n: i64 = buf.data.n + 1;
     buf.deinit(alloc);
     return n;
 }

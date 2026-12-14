@@ -1,6 +1,6 @@
 // Each `b` takes its item's `data`, which `b.deinit(alloc)` then frees
 fn f(alloc: Allocator) -> !void {
-    [2]Buffer bufs = .{ .{ .data = try alloc.create(Bytes) }, .{ .data = try alloc.create(Bytes) } };
+    bufs: [2]Buffer = .{ .{ .data = try alloc.create(Bytes) }, .{ .data = try alloc.create(Bytes) } };
     for (bufs) |b| {
         b.deinit(alloc);
     }

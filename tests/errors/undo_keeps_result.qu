@@ -1,15 +1,15 @@
 // error: an undo takes what `open` returned, so `f` can't be `keeps`
-extern fn putchar(c: u8) -> [io]: void;
+extern fn putchar(c: u8) -> void: [io];
 
 const File = struct: own {
     fd: i64 = 0,
 };
 
-fn open() -> [io, undo<unopen>]: ~File {
+fn open() -> ~File: [io, undo<unopen>] {
     putchar('o');
     return .{ .fd = 3 };
 }
 
-fn unopen(f: [~File, keeps]) -> [io]: void {
+fn unopen(f: [~File, keeps]) -> void: [io] {
     putchar('-');
 }

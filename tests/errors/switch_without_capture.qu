@@ -10,7 +10,7 @@ fn load(n: i64) -> !i64 {
 }
 
 fn f(n: i64) -> i64 {
-    i64 m = load(n) catch switch (n) {
+    m: i64 = load(n) catch switch (n) {
         else => 0,
     };
     return m;

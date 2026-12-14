@@ -5,8 +5,8 @@ extern fn free(x: [own<Bar>, frees]) -> void;
 extern fn copy_into(to: &mut Bar, from: &Bar) -> void;
 
 fn f() -> !void {
-    own<Bar> bar = try alloc();
-    &Bar r = &bar;
+    bar: own<Bar> = try alloc();
+    r: &Bar = &bar;
     copy_into(&mut bar, r);
     free(bar);
 }

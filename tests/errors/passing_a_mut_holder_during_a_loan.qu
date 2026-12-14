@@ -4,10 +4,10 @@ fn touch(c: Cursor) -> void {
 }
 
 fn f(list: &mut List) -> void {
-    Cursor c = .{ .list = list };
-    &List r = &list;
+    c: Cursor = .{ .list = list };
+    r: &List = &list;
     touch(c);
-    i64 n = r.len;
+    n: i64 = r.len;
 }
 
 const List = struct {
