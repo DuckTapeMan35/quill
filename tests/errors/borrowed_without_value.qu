@@ -1,0 +1,14 @@
+// error: `n` is read, but it may not have a value yet
+// Lending it is using it
+fn show(n: &i64) -> i64 {
+    return n.*;
+}
+
+fn lent() -> i64 {
+    n: i64;
+    return show(&n);
+}
+
+fn main() -> i64 {
+    return 0;
+}

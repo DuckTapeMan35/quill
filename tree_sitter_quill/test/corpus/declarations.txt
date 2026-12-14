@@ -244,3 +244,35 @@ fn f(p: &shapes.Point) -> void {
             (identifier)
             (identifier)))
         value: (struct_literal)))))
+
+==========================
+Declaration without a value
+==========================
+
+fn f() -> void {
+    n: i64;
+    m: own<Bar> = undefined;
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (return_spec
+      (effect
+        (identifier)))
+    (block
+      (declaration
+        (identifier)
+        (effect
+          (identifier)))
+      (declaration
+        (identifier)
+        (effect
+          (identifier)
+          (effect_arguments
+            (effect
+              (identifier))))
+        (undefined)))))

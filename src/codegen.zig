@@ -613,7 +613,13 @@ const Gen = struct {
                 const t = try g.ty_of_effects(effects) orelse {
                     return g.report(node, "a `{s}` can't be compiled yet", .{g.text(node.childByFieldName("effects").?)});
                 };
-                const v = try g.expr(node.childByFieldName("value").?, t) orelse return;
+                // With no value yet, the assigned system makes sure it's written before it's read
+                const value = node.childByFieldName("value");
+                if (value == null or eql(value.?.kind(), "undefined")) {
+                    _ = try g.new_local(name, t);
+                    return;
+                }
+                const v = try g.expr(value.?, t) orelse return;
                 const s = try g.new_local(name, t);
                 try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(t), v.text, s });
             },

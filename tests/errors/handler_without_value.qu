@@ -1,0 +1,15 @@
+// error: `n` is read, but it may not have a value yet
+// A `catch` handler starts where the call was undone, before it gave `n` anything
+extern fn load() -> !i64;
+
+fn loaded() -> i64 {
+    n: i64;
+    n = load() catch {
+        return n;
+    };
+    return n;
+}
+
+fn main() -> i64 {
+    return 0;
+}

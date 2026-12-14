@@ -362,7 +362,8 @@ const System = struct {
         }
         const into = e.into orelse return now;
         if (!std.mem.eql(u8, into, t.name)) return now;
-        if (e.declares) {
+        // A local declared without a value takes on the effect with its first one
+        if (e.declares or now.status == .absent) {
             const fresh = try s.arena.alloc(u16, s.requirements.len);
             @memset(fresh, 0);
             return s.settled(.{ .status = .active, .steps = fresh });

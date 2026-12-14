@@ -111,6 +111,14 @@ test "every expression is evaluated where the body works it out" {
     try std.testing.expectEqualStrings(">", branch.condition.?.binary.op);
 }
 
+test "a local declared without a value" {
+    try expect_body("fn f() -> void { n: i64; m: i64 = undefined; n = 1; }", &.{
+        .{ .undefined = "n" },
+        .{ .undefined = "m" },
+        .{ .reassign = "n" },
+    });
+}
+
 test "a switch on values is lowered only in an effect definition" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

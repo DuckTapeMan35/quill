@@ -78,6 +78,7 @@ pub const Stmt = union(enum) {
     fill: []const u8, // for (xs) |&mut x| { x.* = 0; ... }   writes every item of `xs` before anything reads it
     evaluate: Evaluated, // every expression the body works out, where it does, for the effects system
     choose: Choose, // switch (n) { 0 => ..., else => ... }   only in effect definitions for now
+    undefined: []const u8, // n: i64;   n: i64 = undefined;   declared with no value yet
 
     pub const Borrow = struct { ref: []const u8, target: []const u8, exclusive: bool = false };
     pub const Caught = struct { func: []const u8, errors: []const []const u8 = &.{}, rest: bool = false };
@@ -155,7 +156,7 @@ pub const Use = union(enum) {
 pub const Local = struct {
     name: []const u8,
     effects: []const Effect,
-    value: Expr,
+    value: ?Expr, // null: `n: i64;` or `n: i64 = undefined;`
 };
 
 pub const StructField = struct {

@@ -1,0 +1,15 @@
+// error: `n` is read, but it may not have a value yet
+// A loop's body may not run at all
+fn looped(times: i64) -> i64 {
+    n: i64;
+    i: i64 = 0;
+    while (i < times) {
+        n = i;
+        i += 1;
+    }
+    return n;
+}
+
+fn main() -> i64 {
+    return 0;
+}

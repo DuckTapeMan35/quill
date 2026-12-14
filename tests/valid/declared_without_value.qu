@@ -1,0 +1,76 @@
+// `n: i64;` and `n: i64 = undefined;` are the same: no value yet
+const Point = struct {
+    x: i64,
+    y: i64,
+};
+
+fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
+    x * n;
+}
+
+fn in_a_loop(times: i64) -> i64 {
+    total: i64 = 0;
+    i: i64 = 0;
+    while (i < times) {
+        step: i64;
+        step = i * 2;
+        total += step;
+        i += 1;
+    }
+    return total;
+}
+
+fn returned_early(b: bool) -> i64 {
+    n: i64 = undefined;
+    if (b) {
+        return 0;
+    }
+    n = 3;
+    return n;
+}
+
+// A path that returns doesn't reach the read
+fn returned_in_branch(b: bool) -> i64 {
+    n: i64;
+    if (b) {
+        return 0;
+    } else {
+        n = 1;
+    }
+    return n;
+}
+
+fn whole_first() -> i64 {
+    p: Point;
+    p = .{ .x = 1, .y = 2 };
+    p.x = 5;
+    return p.x + p.y;
+}
+
+// A local's effect starts with its first value
+fn effect_later() -> i64 {
+    n: [i64, mul<2>];
+    n = 21;
+    return n * 2;
+}
+
+// A caught call gives a value either way
+extern fn load() -> !i64;
+
+fn defaulted() -> i64 {
+    n: i64;
+    n = load() catch 0;
+    return n;
+}
+
+fn armed() -> i64 {
+    n: i64;
+    n = load() catch |e| switch (e) {
+        else => 5,
+    };
+    return n;
+}
+
+fn main() -> i64 {
+    return 0;
+}

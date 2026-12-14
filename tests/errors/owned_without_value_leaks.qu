@@ -1,0 +1,15 @@
+// error: `bar` may still be Live at exit, so it leaks
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn leaks(alloc: Allocator, b: bool) -> !void {
+    bar: own<*Bar>;
+    if (b) {
+        bar = try alloc.create(Bar);
+    }
+}
+
+fn main() -> i64 {
+    return 0;
+}

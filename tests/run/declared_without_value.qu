@@ -1,0 +1,32 @@
+// exit: 42
+// A local can be declared without a value, as long as every path gives it one before it's read
+const Bar = struct {
+    x: i64 = 0,
+};
+
+fn pick(b: bool) -> i64 {
+    n: i64;
+    if (b) {
+        n = 40;
+    } else {
+        n = 1;
+    }
+    return n;
+}
+
+fn made(alloc: Allocator, b: bool) -> !i64 {
+    bar: own<*Bar> = undefined;
+    if (b) {
+        bar = try alloc.create(Bar);
+    } else {
+        bar = try alloc.create(Bar);
+    }
+    bar.x = 2;
+    v: i64 = bar.x;
+    alloc.destroy(bar);
+    return v;
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    return pick(true) + try made(alloc, false);
+}

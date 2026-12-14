@@ -123,7 +123,7 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         s.current = f;
         s.changed = .empty;
         for (f.uses) |use| try s.note_changes_in_use(use);
-        for (f.locals) |local| try s.note_changes(local.value);
+        for (f.locals) |local| if (local.value) |v| try s.note_changes(v);
         for (f.captures) |c| if (c.of) |of| {
             try s.note_changes(of);
             if (c.kind == .ref_mut) if (root(of)) |r| try s.changed.put(s.arena, r, {});
@@ -150,7 +150,7 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         try s.check_undo_effect(f);
         for (f.locals) |local| {
             const declared = try s.value(try s.print("`{s}`", .{local.name}), local.effects);
-            const given = try s.type_of(local.value, declared);
+            const given = try s.type_of(local.value orelse continue, declared);
             const d = declared orelse continue;
             const g = given orelse continue;
             if (d.accepts(g)) continue;
@@ -863,7 +863,7 @@ const System = struct {
                 const local = found orelse return null;
                 const t = s.declared_type(local.effects) orelse return null;
                 if (!t.is("i64")) return null;
-                return s.known_within(local.value, depth - 1);
+                return s.known_within(local.value orelse return null, depth - 1);
             },
             .field => |f| {
                 if (!std.mem.eql(u8, f.name, "len")) return null;

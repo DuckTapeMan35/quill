@@ -1,0 +1,16 @@
+// error: `p` may not have a value yet, so part of it can't be written
+const Point = struct {
+    x: i64,
+    y: i64,
+};
+
+fn partial() -> i64 {
+    p: Point;
+    p.x = 1;
+    p = .{ .x = 1, .y = 2 };
+    return p.y;
+}
+
+fn main() -> i64 {
+    return 0;
+}

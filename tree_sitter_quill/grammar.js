@@ -159,14 +159,16 @@ module.exports = grammar({
     switch_statement: ($) => prec(1, $.switch_expression),
 
     // bar: Bar = Bar.init();    maybe: ?own<Item> = null;    line: [&[]u8, log] = "hi";
+    // n: i64;    n: i64 = undefined;    no value yet, so it must be given one before it's read
     declaration: ($) => seq(
       field('name', $.identifier),
       ':',
       field('effects', $._effects),
-      '=',
-      field('value', $._expression),
+      optional(seq('=', field('value', choice($.undefined, $._expression)))),
       ';',
     ),
+
+    undefined: (_) => 'undefined',
 
     assignment: ($) => seq(
       field('target', $._expression),

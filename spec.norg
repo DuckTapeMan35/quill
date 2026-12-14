@@ -166,6 +166,10 @@
   - Local declarations are a name, then effects, as parameters are: `bar: Bar = Bar.init();`,
     `b: [own<Bar>, fresh] = ...;`, `r: &Bar = &bar;`, `maybe: ?own<Item> = null;`. There's no
     `var` or `const`: the checker tracks what changes.
+  - A local can be declared without a value: `n: i64;`, or `n: i64 = undefined;` as in Zig, which
+    means the same. Every path must give it a whole value before anything reads it, lends it out or
+    writes part of it; a loop's body may not run, and a `catch` handler starts before the call gave
+    it anything.
   - No shadowing, as in Zig: declaring a name that is already in scope, including a parameter or a
     top-level function or struct, is an error. A name ends with its block, so separate blocks can each
     declare it.

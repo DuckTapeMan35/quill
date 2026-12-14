@@ -10,6 +10,7 @@ pub const types = @import("types.zig");
 pub const codegen = @import("codegen.zig");
 pub const compile = @import("compile.zig");
 pub const effects = @import("effects.zig");
+pub const assigned = @import("assigned.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

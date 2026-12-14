@@ -133,6 +133,7 @@ const Kind = enum {
     switch_statement,
     switch_arm,
     negative,
+    undefined,
     arm_return,
     range,
     effect,
@@ -653,7 +654,13 @@ const Lowerer = struct {
         try l.introduce(node.childByFieldName("name").?);
         const name = l.text(node.childByFieldName("name").?);
         const effects = try l.field_effects(node, "effects");
-        const value = node.childByFieldName("value").?;
+        const given_value = node.childByFieldName("value");
+        if (given_value == null or kind(given_value.?) == .undefined) {
+            try l.locals.append(l.arena, .{ .name = name, .effects = effects, .value = null });
+            try l.declare(name, effects);
+            return out.append(l.arena, .{ .undefined = name });
+        }
+        const value = given_value.?;
         try l.locals.append(l.arena, .{ .name = name, .effects = effects, .value = try l.expr(value) });
         try l.declare(name, effects);
         try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(value), .into = name, .declares = true } });

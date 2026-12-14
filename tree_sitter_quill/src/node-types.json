@@ -1465,7 +1465,7 @@
       },
       "value": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "array_literal",
@@ -1561,6 +1561,10 @@
           },
           {
             "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "undefined",
             "named": true
           }
         ]
@@ -4724,6 +4728,10 @@
   {
     "type": "try",
     "named": false
+  },
+  {
+    "type": "undefined",
+    "named": true
   },
   {
     "type": "while",

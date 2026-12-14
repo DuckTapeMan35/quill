@@ -1,0 +1,11 @@
+// error: `n` is read, but it may not have a value yet
+// `n += 1` reads `n` first
+fn bumped() -> i64 {
+    n: i64;
+    n += 1;
+    return n;
+}
+
+fn main() -> i64 {
+    return 0;
+}
