@@ -1,0 +1,16 @@
+// exit: 0
+// stdout: hello\n
+// A bundle is only its effects; nothing of it is in the program
+std = @import("std");
+
+Text = [static<&[]u8>];
+printing = [io];
+
+fn say(text: Text) -> void: [printing] {
+    std.io.print(text);
+}
+
+fn main() -> i64: [printing] {
+    say("hello\n");
+    return 0;
+}

@@ -1,0 +1,4 @@
+// error: `printing<1>` is a bundle of effects, which takes no values
+printing = [io];
+
+fn f() -> void: [printing<1>] {}

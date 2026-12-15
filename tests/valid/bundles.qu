@@ -1,0 +1,30 @@
+// A bundle names a list of effects, and stands for all of them wherever it's put: on a call, a
+// parameter, a local or a field. One that brings an effect already there brings it once.
+store = @import("modules/storage.qu");
+
+Text = [static<&[]u8>];
+checked = [store.storage, fails];
+
+Row = struct {
+    name: Text,
+};
+
+fn load(sql: Text) -> !void: [store.storage] {
+    try store.sqlite_exec(sql);
+}
+
+// `store.storage` brings `io` too, which is said once
+fn load_users() -> !void: [checked, io] {
+    try load("select * from users");
+}
+
+fn named(row: Row) -> Text {
+    copy: Text = row.name;
+    return copy;
+}
+
+fn main() -> i64: [store.storage] {
+    load_users() catch {};
+    r: Row = .{ .name = named(.{ .name = "row" }) };
+    return 0;
+}

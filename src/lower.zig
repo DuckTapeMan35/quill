@@ -39,6 +39,7 @@ pub const Program = struct {
 pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Program {
     var l: Lowerer = .{ .arena = arena, .modules = ms };
     try l.types.put(l.arena, syntax.allocator_type, {});
+    for (ms.list) |m| try l.collect_bundles(m.tree.rootNode());
     for (ms.list) |m| try l.collect_structs(m.tree.rootNode());
     var structs: std.ArrayList(StructDecl) = .empty;
     var machines: std.ArrayList(syntax.Machine) = .empty;
@@ -118,6 +119,7 @@ const Kind = enum {
     function_declaration,
     struct_declaration,
     states_declaration,
+    bundle_declaration,
     state,
     field_declaration,
     declaration,
@@ -199,6 +201,8 @@ const Lowerer = struct {
     in_scope: std.array_hash_map.String(void) = .empty,
     catching: std.ArrayList(Catching) = .empty,
     defining: bool = false, // lowering an effect definition, which only runs at compile time
+    bundles: std.array_hash_map.String(ts.Node) = .empty, // "storage" -> `[db, log]`
+    expanding: std.ArrayList([]const u8) = .empty, // the bundles being put in an effect list, innermost last
 
     fn text(l: *Lowerer, node: ts.Node) []const u8 {
         return l.modules.text(node);
@@ -241,7 +245,7 @@ const Lowerer = struct {
         return switch (found) {
             .function => |name| .{ .name = name },
             .problem => |p| .{ .problem = p },
-            .structure, .module, .states, .effect => .{ .problem = try std.fmt.allocPrint(
+            .structure, .module, .states, .bundle, .effect => .{ .problem = try std.fmt.allocPrint(
                 l.arena,
                 "`{s}` isn't a function",
                 .{l.text(node)},
@@ -266,6 +270,13 @@ const Lowerer = struct {
             return l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` is already declared, and names can't be shadowed", .{name}));
         }
         try l.in_scope.put(l.arena, name, {});
+    }
+
+    fn collect_bundles(l: *Lowerer, root: ts.Node) Allocator.Error!void {
+        var i: u32 = 0;
+        while (root.namedChild(i)) |item| : (i += 1) {
+            if (kind(item) == .bundle_declaration) try l.bundles.put(l.arena, try l.global(item), item.childByFieldName("effects").?);
+        }
     }
 
     // Before any body, so a method can be called above where its struct is declared
@@ -1541,12 +1552,47 @@ const Lowerer = struct {
         return out.items;
     }
 
+    // An `effect`, or an `effect_list` of them
     fn append_effects(l: *Lowerer, out: *std.ArrayList(Effect), node: ts.Node) Allocator.Error!void {
-        if (kind(node) == .effect) return out.append(l.arena, try l.effect(node));
+        if (kind(node) == .effect) return l.append_effect(out, node);
         var i: u32 = 0;
         while (node.namedChild(i)) |e| : (i += 1) {
-            try out.append(l.arena, if (kind(e) == .nullable_marker) .{ .name = "nullable" } else try l.effect(e));
+            if (kind(e) == .nullable_marker) {
+                try out.append(l.arena, .{ .name = "nullable" });
+            } else try l.append_effect(out, e);
         }
+    }
+
+    // A bundle is its effects, put in where it's named. One it brings that's already there is left out.
+    fn append_effect(l: *Lowerer, out: *std.ArrayList(Effect), node: ts.Node) Allocator.Error!void {
+        const bundle = try l.bundle_named(node) orelse return out.append(l.arena, try l.effect(node));
+        if (node.namedChild(1) != null) return l.report(node, try std.fmt.allocPrint(
+            l.arena,
+            "`{s}` is a bundle of effects, which takes no values",
+            .{l.text(node)},
+        ));
+        for (l.expanding.items, 0..) |outer, i| if (eql(outer, bundle)) {
+            const through = l.expanding.items[i + 1 ..];
+            if (through.len == 0) return l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` is one of its own effects", .{bundle}));
+            return l.report(node, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` is made of itself, through `{s}`",
+                .{ bundle, try std.mem.join(l.arena, "`, `", through) },
+            ));
+        };
+        try l.expanding.append(l.arena, bundle);
+        defer _ = l.expanding.pop();
+        var brought: std.ArrayList(Effect) = .empty;
+        try l.append_effects(&brought, l.bundles.get(bundle).?);
+        for (brought.items) |e| {
+            if (!has_effect(out.items, e)) try out.append(l.arena, e);
+        }
+    }
+
+    fn bundle_named(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
+        const name = node.childByFieldName("name") orelse return null;
+        const found = try l.modules.resolve(l.arena, l.modules.of(node), l.text(name)) orelse return null;
+        return if (found == .bundle) found.bundle else null;
     }
 
     // own<Bar> is `own` with argument "Bar"; &mut Bar is `refmut` with argument "Bar"
@@ -1599,6 +1645,14 @@ const Lowerer = struct {
                     try args.append(l.arena, "spreads");
                     continue;
                 }
+                if (kind(arg) == .effect) if (try l.bundle_named(arg)) |bundle| {
+                    try l.report(arg, try std.fmt.allocPrint(
+                        l.arena,
+                        "`{s}` is a bundle of effects, so it goes in a list of them, not inside `<...>`",
+                        .{bundle},
+                    ));
+                    continue;
+                };
                 const written = l.text(arg);
                 try args.append(l.arena, if (eql(name, "from") or kind(arg) != .effect)
                     written
@@ -1736,6 +1790,16 @@ fn is_call_form(node: ts.Node) bool {
         .call_expression, .try_expression, .catch_expression => true,
         else => false,
     };
+}
+
+fn has_effect(list: []const Effect, e: Effect) bool {
+    for (list) |x| {
+        if (!eql(x.name, e.name) or x.args.len != e.args.len) continue;
+        for (x.args, e.args) |p, q| {
+            if (!eql(p, q)) break;
+        } else return true;
+    }
+    return false;
 }
 
 fn eql(a: []const u8, b: []const u8) bool {

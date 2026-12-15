@@ -19,6 +19,7 @@
 
 (struct_declaration name: (identifier) @type)
 (states_declaration name: (identifier) @type)
+(bundle_declaration name: (identifier) @type)
 (state name: (identifier) @constant)
 (function_declaration name: (identifier) @function)
 (extern_function name: (identifier) @function)

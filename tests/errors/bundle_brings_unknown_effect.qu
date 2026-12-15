@@ -1,0 +1,4 @@
+// error: unknown call effect `dbx`
+storage = [dbx, io];
+
+fn f() -> void: [storage] {}

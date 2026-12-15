@@ -1,0 +1,4 @@
+// error: `printing` isn't `pub` in `tests/errors/modules/hidden_bundle.qu`
+hidden = @import("modules/hidden_bundle.qu");
+
+fn f() -> void: [hidden.printing] {}

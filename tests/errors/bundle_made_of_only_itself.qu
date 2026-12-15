@@ -1,0 +1,4 @@
+// error: `printing` is one of its own effects
+printing = [printing, io];
+
+fn f() -> void: [printing] {}

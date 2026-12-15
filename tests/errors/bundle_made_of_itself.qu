@@ -1,0 +1,5 @@
+// error: `reading` is made of itself, through `writing`
+reading = [writing, io];
+writing = [reading];
+
+fn f() -> void: [reading] {}

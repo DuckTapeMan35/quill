@@ -215,3 +215,31 @@ fn f(c: [&mut Socket, Conn<retrying<-3> -> closed>]) -> void {}
       (effect
         (identifier)))
     (block)))
+
+================================================================================
+Bundles
+================================================================================
+
+storage = [db, io];
+pub Text = [static<&[]u8>];
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (bundle_declaration
+    (identifier)
+    (effect_list
+      (effect
+        (identifier))
+      (effect
+        (identifier))))
+  (bundle_declaration
+    (identifier)
+    (effect_list
+      (effect
+        (identifier)
+        (effect_arguments
+          (effect
+            (effect
+              (effect
+                (identifier)))))))))

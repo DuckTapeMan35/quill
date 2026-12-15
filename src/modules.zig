@@ -12,11 +12,11 @@ pub const Module = struct {
     tree: *ts.Tree,
     package: Package,
     imports: std.StringArrayHashMapUnmanaged(Import) = .empty, // `shapes = @import(...)`
-    decls: std.StringArrayHashMapUnmanaged(Decl) = .empty, // top-level functions, structs, states and effects, and methods as `Point.area`
+    decls: std.StringArrayHashMapUnmanaged(Decl) = .empty, // top-level functions, structs, states, bundles and effects, and methods as `Point.area`
     untranslated: std.StringArrayHashMapUnmanaged([]const u8) = .empty, // what C declares that can't be used yet, and why
 
     pub const Import = struct { id: []const u8, public: bool };
-    pub const Decl = struct { kind: enum { function, structure, states, effect }, public: bool };
+    pub const Decl = struct { kind: enum { function, structure, states, bundle, effect }, public: bool };
 
     pub fn qualify(m: *const Module, arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
         if (m.id.len == 0) return name;
@@ -136,6 +136,7 @@ pub const Modules = struct {
                 .function => .{ .function = qualified },
                 .structure => .{ .structure = qualified },
                 .states => .{ .states = qualified },
+                .bundle => .{ .bundle = qualified },
                 .effect => .{ .effect = qualified },
             };
             if (d.kind != .structure or std.mem.indexOfScalar(u8, rest, '.') != null) {
@@ -156,6 +157,7 @@ pub const Modules = struct {
         structure: []const u8,
         states: []const u8,
         effect: []const u8,
+        bundle: []const u8,
         module: *const Module,
         problem: []const u8,
     };
@@ -185,7 +187,7 @@ pub const Modules = struct {
                     problem.* = p;
                     try out.appendSlice(arena, name);
                 },
-                .function, .module, .states, .effect => try out.appendSlice(arena, name),
+                .function, .module, .states, .bundle, .effect => try out.appendSlice(arena, name),
             }
         }
         return out.items;
@@ -416,6 +418,8 @@ fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList([]const 
             }
         } else if (kind_is(item, "states_declaration")) {
             try m.decls.put(arena, name, .{ .kind = .states, .public = public });
+        } else if (kind_is(item, "bundle_declaration")) {
+            try m.decls.put(arena, name, .{ .kind = .bundle, .public = public });
         }
     }
     // An effect may have several definitions, and is public if one of them is. One of them can be
@@ -427,7 +431,7 @@ fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList([]const 
         } else switch (d.value_ptr.kind) {
             .effect => d.value_ptr.public = d.value_ptr.public or e.public,
             .function => {},
-            .structure, .states => try problem_at(
+            .structure, .states, .bundle => try problem_at(
                 arena,
                 problems,
                 m,

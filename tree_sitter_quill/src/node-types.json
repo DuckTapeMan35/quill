@@ -1034,6 +1034,42 @@
     }
   },
   {
+    "type": "bundle_declaration",
+    "named": true,
+    "fields": {
+      "effects": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "effect_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "visibility": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "pub",
+            "named": false
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "call_expression",
     "named": true,
     "fields": {
@@ -3806,6 +3842,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "bundle_declaration",
+          "named": true
+        },
         {
           "type": "extern_function",
           "named": true

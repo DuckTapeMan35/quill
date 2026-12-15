@@ -1,0 +1,6 @@
+// error: `Text` is a bundle of effects, so it goes in a list of them, not inside `<...>`
+Text = [static<&[]u8>];
+
+fn shouting(x: symbol<Text>) -> void: effect<shout> {
+    x;
+}

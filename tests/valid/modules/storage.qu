@@ -1,0 +1,7 @@
+pub extern fn sqlite_exec(sql: &[]u8) -> !void: [io];
+
+pub fn querying(sql: symbol<&[]u8>) -> void: effect<spreads<db>> {
+    sqlite_exec(sql);
+}
+
+pub storage = [db, io];

@@ -909,6 +909,27 @@
     effect are alternatives, and they all take the same number of values.
   - An effect is on values, done by calls, or promised by them: only one of those.
 
+* Bundles
+  A bundle names a list of effects, and stands for all of them wherever it's put:
+
+  @code quill
+  storage = [db, io];
+  Text = [static<&[]u8>];
+  checked = [storage, fails];
+
+  fn load(sql: Text) -> !void: [storage] {
+      try sqlite_exec(sql);
+  }
+  @end
+
+  - A bundle can hold any effects, so it can stand for a type, like `Text` above. It can be used in any
+    list of effects: on a call, a parameter, a local, a field or a return value. It can't go inside
+    `<...>`, since it stands for a list, not one effect.
+  - Lowering swaps its name for its effects. An effect it holds that's already in the list is left out.
+  - Bundles can contain bundles, but not themselves, directly or through others.
+  - A bundle takes no values yet.
+  - Bundles are declared at the top of a file and exported with `pub`, like structs: `store.storage`.
+
 * Error messages
   Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering
   and codegen errors give a line and column; the checker's name the function, and will give a line and

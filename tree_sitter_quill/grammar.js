@@ -31,7 +31,7 @@ module.exports = grammar({
   rules: {
     source_file: ($) => repeat($._item),
 
-    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration, $.states_declaration, $.import_declaration),
+    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration, $.states_declaration, $.bundle_declaration, $.import_declaration),
 
     // shapes = @import("shapes.qu");   as in Zig, a file is a namespace of what it declares `pub`. Nothing
     // at the top of a file can be changed, so unlike Zig nothing there says `const`.
@@ -70,6 +70,15 @@ module.exports = grammar({
       '{',
       commaSep($.state),
       '}',
+      ';',
+    ),
+
+    // storage = [db, log];   a name for effects, which stands for all of them wherever it's put
+    bundle_declaration: ($) => seq(
+      optional(field('visibility', 'pub')),
+      field('name', $.identifier),
+      '=',
+      field('effects', $.effect_list),
       ';',
     ),
 

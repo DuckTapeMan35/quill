@@ -1,0 +1,3 @@
+// error: `printing` is declared twice
+printing = [io];
+printing = [fails];

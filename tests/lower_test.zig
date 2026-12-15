@@ -272,6 +272,27 @@ test "effects on calls are named, and marked" {
     try std.testing.expect(program.fns[3].promises());
 }
 
+test "a bundle is its effects, each once" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(),
+        \\storage = [io, fails];
+        \\checked = [storage, irrevocable];
+        \\fn f(n: [i64, storage]) -> void: [io, checked] {}
+        \\scales = [scale<1>, scale<2>];
+        \\fn g(n: [i64, scales, scale<1>]) -> void {}
+    );
+    try std.testing.expectEqual(0, program.diagnostics.len);
+    const f = program.fns[0];
+    try std.testing.expectEqual(3, f.effects.len);
+    try std.testing.expectEqualStrings("io", f.effects[0].name);
+    try std.testing.expectEqualStrings("fails", f.effects[1].name);
+    try std.testing.expectEqualStrings("irrevocable", f.effects[2].name);
+    try std.testing.expectEqualStrings("fails", f.params[0].effects[2].name);
+    // The same effect with other values is another effect
+    try std.testing.expectEqual(4, program.fns[1].params[0].effects.len);
+}
+
 test "declarations, calls and borrows" {
     try expect_body(
         \\fn f() -> !void {
