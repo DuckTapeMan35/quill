@@ -1,0 +1,8 @@
+// error: `Point.of` is a method, which can't take a type yet
+Point = struct {
+    x: i64 = 0,
+
+    pub fn of(T: type, p: &Point) -> i64 {
+        return p.x;
+    }
+};

@@ -31,7 +31,7 @@ module.exports = grammar({
   rules: {
     source_file: ($) => repeat($._item),
 
-    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration, $.states_declaration, $.bundle_declaration, $.import_declaration),
+    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration, $.states_declaration, $.bundle_declaration, $.trait_declaration, $.import_declaration),
 
     // shapes = @import("shapes.qu");   as in Zig, a file is a namespace of what it declares `pub`. Nothing
     // at the top of a file can be changed, so unlike Zig nothing there says `const`.
@@ -74,11 +74,36 @@ module.exports = grammar({
     ),
 
     // storage = [db, log];   a name for effects, which stands for all of them wherever it's put
+    // logged<n> = [audit<n>, io];   with values or types it's given, in place of its parameters
     bundle_declaration: ($) => seq(
       optional(field('visibility', 'pub')),
       field('name', $.identifier),
+      optional(field('parameters', $.bundle_parameters)),
       '=',
       field('effects', $.effect_list),
+      ';',
+    ),
+
+    bundle_parameters: ($) => seq('<', commaSep1($.identifier), '>'),
+
+    // Ordered = trait { fn less(a: &Self, b: &Self) -> bool; };
+    // What a type needs to be used as one: methods, each with its effects. `Self` is the type.
+    trait_declaration: ($) => seq(
+      optional(field('visibility', 'pub')),
+      field('name', $.identifier),
+      '=',
+      'trait',
+      '{',
+      repeat($.trait_method),
+      '}',
+      ';',
+    ),
+
+    trait_method: ($) => seq(
+      'fn',
+      field('name', $.identifier),
+      field('parameters', $.parameters),
+      field('return', $.return_spec),
       ';',
     ),
 

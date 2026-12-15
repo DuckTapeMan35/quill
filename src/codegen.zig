@@ -15,6 +15,7 @@ pub const Output = struct { ir: []const u8, diagnostics: []const Diagnostic };
 pub fn generate(arena: Allocator, ms: *const modules.Modules, program: lower.Program) Allocator.Error!Output {
     var g: Gen = .{ .arena = arena, .modules = ms, .program = program };
     for (ms.list) |m| try g.collect_struct_nodes(m.tree.rootNode());
+    g.subst.clearRetainingCapacity();
     for (program.structs) |st| try g.struct_type(st);
     try g.out.appendSlice(arena, runtime_decls);
     for (program.structs) |st| if (try g.reaches_struct(st.name)) try g.reach_fn(st);
@@ -42,6 +43,12 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, program: lower.Pro
                 else => {},
             }
         }
+    }
+    // Each copy of a generic function is compiled from its declaration, with its types in place
+    for (program.instances) |instance| {
+        g.subst.clearRetainingCapacity();
+        for (instance.bindings) |b| try g.subst.put(arena, b.param, b.type);
+        try g.compile(instance.node, g.find_fn(instance.name).?, instance.name);
     }
     // One runner for each function used as an undo, however many functions it undoes
     var runners: std.StringHashMapUnmanaged(void) = .empty;
@@ -191,6 +198,7 @@ const Gen = struct {
     temp: u32 = 0,
     block: []const u8 = "entry",
     ended: bool = false,
+    subst: std.array_hash_map.String([]const u8) = .empty, // in a copy of a generic function: "T" -> "Point"
 
     fn text(g: *Gen, node: ts.Node) []const u8 {
         return g.modules.text(node);
@@ -495,11 +503,19 @@ const Gen = struct {
 
     fn function(g: *Gen, node: ts.Node, owner: ?[]const u8) Allocator.Error!void {
         const name = g.text(node.childByFieldName("name").?);
-        const qualified = if (owner) |o| try g.print("{s}.{s}", .{ o, name }) else try g.modules.of(node).qualify(
+        const qualified = if (owner) |o| try g.print(
+            "{s}.{s}",
+            .{ o, name },
+        ) else try g.modules.of(node).qualify(
             g.arena,
             name,
         );
-        const f = g.find_fn(qualified).?;
+        // A generic function has no code of its own, only its copies
+        const f = g.find_fn(qualified) orelse return;
+        try g.compile(node, f, qualified);
+    }
+
+    fn compile(g: *Gen, node: ts.Node, f: *const FnDecl, qualified: []const u8) Allocator.Error!void {
         // A definition only exists at compile time
         if (f.compile_time()) return;
         g.begin_function(f);
@@ -1514,35 +1530,19 @@ const Gen = struct {
         const callee_node = node.childByFieldName("function").?;
         var args: std.ArrayList(u8) = .empty;
         var receiver: ?ts.Node = null;
-        const found = try g.resolved(callee_node);
-        const name = if (found) |f| switch (f) {
-            .function => |name| name,
-            else => {
-                try g.unsupported(callee_node, "calling this");
-                return null;
-            },
-        } else switch (kind(callee_node)) {
-            .identifier => g.text(callee_node),
-            .field_expression => blk: {
-                const object = callee_node.childByFieldName("value").?;
-                const method = g.text(callee_node.childByFieldName("field").?);
-                const p = try g.through_refs(try g.place(object) orelse return null);
-                receiver = object;
-                if (p.ty == .allocator) break :blk try g.allocator_method(node, method) orelse {
-                    try g.unsupported(callee_node, "this allocator call");
-                    return null;
-                };
-                if (p.ty != .structure) {
-                    try g.unsupported(callee_node, "calling a method on this");
-                    return null;
-                }
-                break :blk try g.print("{s}.{s}", .{ p.ty.structure, method });
-            },
-            else => {
-                try g.unsupported(callee_node, "calling this");
-                return null;
-            },
-        };
+        const key = try lower.call_key(
+            g.arena,
+            if (g.self) |s| s.name else "",
+            g.modules.of(node).path,
+            node.startByte(),
+        );
+        const instance = g.program.instance_calls.get(key);
+        const name = if (instance) |made|
+            made.name
+        else if (try g.substituted_callee(callee_node)) |subst_name|
+            subst_name
+        else
+            try g.callee(node, callee_node, &receiver) orelse return null;
         const f = g.find_fn(name) orelse {
             try g.report(callee_node, "`{s}` can't be compiled yet", .{name});
             return null;
@@ -1551,14 +1551,22 @@ const Gen = struct {
         var values: std.ArrayList(Value) = .empty;
         // `alloc.alloc(i64, n)`: the type is part of the name, not an argument
         var n: u32 = if (f.builtin != null and takes_type(@tagName(f.builtin.?))) first_index(arg_nodes) + 1 else 0;
+        // `max(Point, p, q)`: the types are part of the copy called, not arguments
+        var ordinal: usize = 0;
         for (f.params, 0..) |p, i| {
             const pt = try g.param_ty(p) orelse return null;
             const given = if (i == 0 and receiver != null) try g.receiver_arg(receiver.?, pt) else blk: {
                 while (arg_nodes.namedChild(n)) |a| : (n += 1) {
-                    if (kind(a) != .comment) break;
+                    if (kind(a) == .comment) continue;
+                    if (instance) |made| if (std.mem.indexOfScalar(usize, made.types, ordinal) != null) {
+                        ordinal += 1;
+                        continue;
+                    };
+                    break;
                 }
                 const a = arg_nodes.namedChild(n) orelse return null;
                 n += 1;
+                ordinal += 1;
                 break :blk if (keeps(p)) try g.address_of(a, pt) else try g.expr(a, pt);
             };
             const v = given orelse return null;
@@ -1582,6 +1590,48 @@ const Gen = struct {
             return v;
         }
         return g.fallible_call(f, args.items, values.items, ret_ty, on_error, want);
+    }
+
+    // `T.less` in a copy made for `Point` is `Point.less`
+    fn substituted_callee(g: *Gen, callee_node: ts.Node) Allocator.Error!?[]const u8 {
+        if (kind(callee_node) != .field_expression) return null;
+        const object = callee_node.childByFieldName("value").?;
+        if (kind(object) != .identifier) return null;
+        const t = g.subst.get(g.text(object)) orelse return null;
+        return try g.print("{s}.{s}", .{ t, g.text(callee_node.childByFieldName("field").?) });
+    }
+
+    // The function a call names, or the method it calls on a value, which `receiver` is set to
+    fn callee(g: *Gen, node: ts.Node, callee_node: ts.Node, receiver: *?ts.Node) Allocator.Error!?[]const u8 {
+        const found = try g.resolved(callee_node);
+        return if (found) |f| switch (f) {
+            .function => |name| name,
+            else => {
+                try g.unsupported(callee_node, "calling this");
+                return null;
+            },
+        } else switch (kind(callee_node)) {
+            .identifier => g.text(callee_node),
+            .field_expression => blk: {
+                const object = callee_node.childByFieldName("value").?;
+                const method = g.text(callee_node.childByFieldName("field").?);
+                const p = try g.through_refs(try g.place(object) orelse return null);
+                receiver.* = object;
+                if (p.ty == .allocator) break :blk try g.allocator_method(node, method) orelse {
+                    try g.unsupported(callee_node, "this allocator call");
+                    return null;
+                };
+                if (p.ty != .structure) {
+                    try g.unsupported(callee_node, "calling a method on this");
+                    return null;
+                }
+                break :blk try g.print("{s}.{s}", .{ p.ty.structure, method });
+            },
+            else => {
+                try g.unsupported(callee_node, "calling this");
+                return null;
+            },
+        };
     }
 
     // What an undo is given, laid out one after another
@@ -1685,7 +1735,9 @@ const Gen = struct {
     fn allocator_method(g: *Gen, node: ts.Node, method: []const u8) Allocator.Error!?[]const u8 {
         const arg = first_argument(node) orelse return null;
         if (takes_type(method)) {
-            const t = if (try g.resolved(arg)) |found| switch (found) {
+            const t = if (kind(arg) == .identifier and g.subst.contains(g.text(arg)))
+                g.subst.get(g.text(arg)).?
+            else if (try g.resolved(arg)) |found| switch (found) {
                 .structure => |name| name,
                 else => g.text(arg),
             } else g.text(arg);

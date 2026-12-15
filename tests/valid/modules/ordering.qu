@@ -1,0 +1,25 @@
+pub Ordered = trait {
+    fn less(a: &Self, b: &Self) -> bool;
+};
+
+pub fn largest(T: [type, Ordered], items: &[]T) -> T {
+    best: T = items[0];
+    for (items) |item| {
+        if (best.less(&item)) {
+            best = item;
+        }
+    }
+    return best;
+}
+
+pub fn max(T: [type, Ordered], a: T, b: T) -> T {
+    if (a.less(&b)) {
+        return b;
+    }
+    return a;
+}
+
+// A copy of one generic function calls a copy of another, made for the same type
+pub fn max3(T: [type, Ordered], a: T, b: T, c: T) -> T {
+    return max(T, max(T, a, b), c);
+}

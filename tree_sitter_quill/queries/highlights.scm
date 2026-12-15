@@ -20,6 +20,8 @@
 (struct_declaration name: (identifier) @type)
 (states_declaration name: (identifier) @type)
 (bundle_declaration name: (identifier) @type)
+(trait_declaration name: (identifier) @type)
+(trait_method name: (identifier) @function.method)
 (state name: (identifier) @constant)
 (function_declaration name: (identifier) @function)
 (extern_function name: (identifier) @function)
@@ -36,7 +38,7 @@
 (error_value name: (identifier) @constant)
 
 "fn" @keyword.function
-["struct" "states"] @keyword.type
+["struct" "states" "trait"] @keyword.type
 ["pub" "extern"] @keyword.modifier
 (constant) @keyword.modifier
 ["if" "else" "switch"] @keyword.conditional

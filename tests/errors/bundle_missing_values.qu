@@ -1,0 +1,4 @@
+// error: `logged` takes 1 value, but is given 0
+logged<n> = [audit<n>, io];
+
+fn f() -> void: [logged] {}

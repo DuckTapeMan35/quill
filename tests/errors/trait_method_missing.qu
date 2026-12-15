@@ -1,0 +1,20 @@
+// error: `Point` isn't `Ordered`: it has no method `less`
+Ordered = trait {
+    fn less(a: &Self, b: &Self) -> bool;
+};
+
+fn max(T: [type, Ordered], a: T, b: T) -> T {
+    if (T.less(&a, &b)) {
+        return b;
+    }
+    return a;
+}
+
+Point = struct {
+    x: i64 = 0,
+};
+
+fn main() -> i64 {
+    p: Point = max(Point, .{}, .{});
+    return p.x;
+}

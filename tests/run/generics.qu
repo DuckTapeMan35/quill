@@ -1,0 +1,51 @@
+// exit: 42
+// Each copy of `max` calls its own type's `less`
+Ordered = trait {
+    fn less(a: &Self, b: &Self) -> bool;
+};
+
+Point = struct {
+    x: i64 = 0,
+    y: i64 = 0,
+
+    pub fn less(a: &Point, b: &Point) -> bool {
+        return a.x + a.y < b.x + b.y;
+    }
+};
+
+Money = struct {
+    cents: i64 = 0,
+
+    pub fn less(a: &Money, b: &Money) -> bool {
+        return a.cents < b.cents;
+    }
+};
+
+fn max(T: [type, Ordered], a: T, b: T) -> T {
+    if (T.less(&a, &b)) {
+        return b;
+    }
+    return a;
+}
+
+fn first(T: type, a: T, b: T) -> T {
+    return a;
+}
+
+fn boxed(T: type, alloc: Allocator) -> !own<*T> {
+    return try alloc.create(T);
+}
+
+fn made(alloc: Allocator) -> !i64 {
+    p: own<*Point> = try boxed(Point, alloc);
+    n: i64 = p.y;
+    alloc.destroy(p);
+    return n;
+}
+
+fn main(alloc: Allocator) -> i64 {
+    p: Point = max(Point, .{ .x = 1, .y = 2 }, .{ .x = 5, .y = 1 });
+    m: Money = max(Money, .{ .cents = 30 }, .{ .cents = 20 });
+    n: i64 = first(i64, 7, 8);
+    return p.x + m.cents + n + (made(alloc) catch 100);
+}

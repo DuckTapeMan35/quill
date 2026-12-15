@@ -243,3 +243,48 @@ pub Text = [static<&[]u8>];
             (effect
               (effect
                 (identifier)))))))))
+
+================================================================================
+Traits and generic bundles
+================================================================================
+
+Ordered = trait {
+    fn less(a: &Self, b: &Self) -> bool;
+};
+
+logged<n, T> = [audit<n>, io];
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (trait_declaration
+    (identifier)
+    (trait_method
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (effect
+            (effect
+              (identifier))))
+        (parameter
+          (identifier)
+          (effect
+            (effect
+              (identifier)))))
+      (return_spec
+        (effect
+          (identifier)))))
+  (bundle_declaration
+    (identifier)
+    (bundle_parameters
+      (identifier)
+      (identifier))
+    (effect_list
+      (effect
+        (identifier)
+        (effect_arguments
+          (effect
+            (identifier))))
+      (effect
+        (identifier)))))

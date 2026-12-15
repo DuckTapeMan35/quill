@@ -293,6 +293,34 @@ test "a bundle is its effects, each once" {
     try std.testing.expectEqual(4, program.fns[1].params[0].effects.len);
 }
 
+test "a generic function is lowered as a copy for each type it's called with" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const program = try lower_src(arena.allocator(),
+        \\fn first(T: type, a: T, b: T) -> T {
+        \\    return a;
+        \\}
+        \\fn f() -> i64 {
+        \\    x: i64 = first(i64, 1, 2);
+        \\    y: bool = first(bool, true, false);
+        \\    z: i64 = first(i64, 3, 4);
+        \\    return x;
+        \\}
+    );
+    try std.testing.expectEqual(0, program.diagnostics.len);
+    try std.testing.expectEqual(2, program.instances.len);
+    const copy = program.fns[1];
+    try std.testing.expectEqualStrings("first<i64>", copy.name);
+    // The type is given by the copy's name, so it isn't a parameter
+    try std.testing.expectEqual(2, copy.params.len);
+    try std.testing.expectEqualStrings("i64", copy.params[0].effects[0].name);
+    try std.testing.expectEqualStrings("i64", copy.returns[0].name);
+    // Nor an argument
+    const call = program.fns[0].body.?[0].evaluate.value.call;
+    try std.testing.expectEqualStrings("first<i64>", call.func.?);
+    try std.testing.expectEqual(2, call.args.len);
+}
+
 test "declarations, calls and borrows" {
     try expect_body(
         \\fn f() -> !void {

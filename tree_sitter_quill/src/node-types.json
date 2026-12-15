@@ -1057,6 +1057,16 @@
           }
         ]
       },
+      "parameters": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "bundle_parameters",
+            "named": true
+          }
+        ]
+      },
       "visibility": {
         "multiple": false,
         "required": false,
@@ -1067,6 +1077,21 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "bundle_parameters",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -3865,6 +3890,10 @@
         {
           "type": "struct_declaration",
           "named": true
+        },
+        {
+          "type": "trait_declaration",
+          "named": true
         }
       ]
     }
@@ -4287,6 +4316,78 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "trait_declaration",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "visibility": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "pub",
+            "named": false
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "trait_method",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "trait_method",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "parameters": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "parameters",
+            "named": true
+          }
+        ]
+      },
+      "return": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "return_spec",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -4902,6 +5003,10 @@
   },
   {
     "type": "switch",
+    "named": false
+  },
+  {
+    "type": "trait",
     "named": false
   },
   {

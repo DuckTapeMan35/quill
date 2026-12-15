@@ -1,0 +1,19 @@
+// error: `Point` isn't `Shown`: its `show` is `fn show(self: &Point) -> void`, but `Shown` needs `fn show(self: &Point) -> void: io`
+Shown = trait {
+    fn show(self: &Self) -> void: [io];
+};
+
+Point = struct {
+    x: i64 = 0,
+
+    pub fn show(self: &Point) -> void {}
+};
+
+fn display(T: [type, Shown], x: T) -> void: [io] {
+    x.show();
+}
+
+fn main() -> i64: [io] {
+    display(Point, .{});
+    return 0;
+}

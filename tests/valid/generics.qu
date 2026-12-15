@@ -1,0 +1,77 @@
+// A function that takes a type, as Zig's do, is compiled once for each type it's given. A trait it
+// asks for is checked where it's called: the type must have each method the trait lists, with the
+// same parameters, value and effects.
+ordering = @import("modules/ordering.qu");
+std = @import("std");
+
+Score = struct {
+    points: i64 = 0,
+
+    pub fn less(a: &Score, b: &Score) -> bool {
+        return a.points < b.points;
+    }
+};
+
+Shown = trait {
+    fn show(self: &Self) -> void: [io];
+};
+
+Label = struct {
+    text: static<&[]u8> = "label\n",
+
+    pub fn show(self: &Label) -> void: [io] {
+        std.io.print(self.text);
+    }
+};
+
+// A copy has the effects its body has with the type it's given
+fn display(T: [type, Shown], x: T) -> void: [io] {
+    x.show();
+}
+
+fn first(T: type, a: T, b: T) -> T {
+    return a;
+}
+
+// A copy passes on the type it was given, whatever it is
+fn first_of_three(T: type, a: T, b: T, c: T) -> T {
+    return first(T, first(T, a, b), c);
+}
+
+fn boxed(T: type, alloc: Allocator) -> !own<*T> {
+    return try alloc.create(T);
+}
+
+// A bundle can take values and types too
+fn audited(n: i64) -> void: effect<audit> {
+    std.io.print("audit\n");
+}
+
+logged<n> = [audit<n>, io];
+Items<T> = [&[]T];
+
+fn total(xs: Items<i64>) -> i64: [logged<1>] {
+    std.io.print("audit\n");
+    n: i64 = 0;
+    for (xs) |x| {
+        n += x;
+    }
+    return n;
+}
+
+fn made(alloc: Allocator) -> !i64 {
+    b: own<*Score> = try boxed(Score, alloc);
+    n: i64 = b.points;
+    alloc.destroy(b);
+    return n;
+}
+
+fn main(alloc: Allocator) -> i64: [io] {
+    scores: [3]Score = .{ .{ .points = 4 }, .{ .points = 9 }, .{ .points = 2 } };
+    best: Score = ordering.largest(Score, &scores);
+    top: Score = ordering.max3(Score, .{ .points = 1 }, .{ .points = 12 }, .{ .points = 3 });
+    display(Label, .{});
+    a: [3]i64 = .{ 1, 2, 3 };
+    n: i64 = made(alloc) catch 100;
+    return best.points + top.points + first_of_three(i64, n, 7, 8) + total(&a);
+}

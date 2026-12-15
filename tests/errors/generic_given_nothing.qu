@@ -1,0 +1,15 @@
+// error: `max` takes a type for `T`
+Ordered = trait {
+    fn less(a: &Self, b: &Self) -> bool;
+};
+
+fn max(T: [type, Ordered], a: T, b: T) -> T {
+    if (T.less(&a, &b)) {
+        return b;
+    }
+    return a;
+}
+
+fn main() -> i64 {
+    return max();
+}

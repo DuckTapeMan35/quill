@@ -930,6 +930,37 @@
   - A bundle takes no values yet.
   - Bundles are declared at the top of a file and exported with `pub`, like structs: `store.storage`.
 
+* Traits and generics
+  A trait is what a type needs to be used as one: methods, each with its effects. `Self` is the type.
+  A function takes a type as Zig's do, as a parameter that's `type`, with any traits it needs:
+
+  @code quill
+  Ordered = trait {
+      fn less(a: &Self, b: &Self) -> bool;
+  };
+
+  fn max(T: [type, Ordered], a: T, b: T) -> T {
+      if (T.less(&a, &b)) {
+          return b;
+      }
+      return a;
+  }
+
+  p: Point = max(Point, p1, p2);
+  @end
+
+  - Each type a generic function is called with gets its own copy, `max<Point>`, which is checked and
+    compiled like any other function. Its effects are those of its body with that type. A generic
+    function nothing calls isn't checked, as in Zig.
+  - Where it's called, the type must have each method the trait lists, with the same parameters, value
+    and effects, `Self` being the type. A trait is checked there, not against the body, which can call
+    any method the type has.
+  - The body calls a method on the type, `T.less(&a, &b)`, or on a value of it, `a.less(&b)`. It can
+    pass its `T` on to another generic function.
+  - Numbers have no methods yet, so they have no traits that list one. Methods can't take types yet.
+  - A bundle can take values and types too: `logged<n> = [audit<n>, io];`, `Items<T> = [&[]T];`.
+    Each use gives all of them: `logged<1>`, `Items<i64>`.
+
 * Error messages
   Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering
   and codegen errors give a line and column; the checker's name the function, and will give a line and
