@@ -1,0 +1,24 @@
+// error: it can return with `m` still `unlocked`
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+// Every arm must lock `m`, but `else` doesn't
+fn lock(m: [&mut Mutex, Lock<unlocked -> locked>], n: i64) -> void {
+    switch (n) {
+        0 => m.held = true,
+        1 => {
+            m.held = true;
+        },
+        else => {},
+    }
+}

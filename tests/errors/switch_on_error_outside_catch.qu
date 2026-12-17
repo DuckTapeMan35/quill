@@ -1,0 +1,7 @@
+// error: an error is only matched by a `switch` in a `catch`
+fn size(n: i64) -> i64 {
+    return switch (n) {
+        error.TooBig => 1,
+        else => 2,
+    };
+}

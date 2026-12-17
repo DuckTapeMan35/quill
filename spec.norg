@@ -178,6 +178,11 @@
   - Struct effects go after `struct`: `File = struct: own { fd: i64 };`.
   - Construction and cleanup are ordinary methods: `Bar.init()` and `bar.deinit()`.
   - `if` and `while` take a parenthesised condition. `try f(x);` and `f(x) catch { ... };` are expressions.
+  - `switch` is on an integer, a byte or a `bool`, as a statement or anywhere a value goes. Each value
+    is named by one arm, and `else` takes the rest; it's needed unless the arms name every value, as
+    `true` and `false` do. An arm gives a value, assigns (`'a', 'e' => vowels += 1,`), returns, or is a
+    block, which must leave with `return`, `break` or `continue` where the `switch` gives a value.
+  - A `switch` on errors is only in a `catch`: `f() catch |e| switch (e) { ... }`.
   - *One grammar.* The tree-sitter grammar in `tree_sitter_quill/` is the only definition of the syntax.
     The editor highlights with it, and the checker reads its tree through tree-sitter's C API instead
     of having its own parser.

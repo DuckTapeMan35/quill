@@ -564,3 +564,53 @@ fn f(x: f64) -> i64 {
           name: (builtin_name)
           arguments: (arguments
             (identifier)))))))
+
+================================================================================
+Switch on a value, giving one or assigning in an arm
+================================================================================
+
+fn f(n: i64) -> i64 {
+    switch (n) {
+        0, -1 => count += 1,
+        else => {},
+    }
+    return switch (n) {
+        'a' => 1,
+        else => 2,
+    };
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        effects: (effect
+          name: (identifier))))
+    return: (return_spec
+      value: (effect
+        name: (identifier)))
+    body: (block
+      (switch_statement
+        (switch_expression
+          value: (identifier)
+          (switch_arm
+            pattern: (integer)
+            pattern: (negative
+              (integer))
+            body: (arm_assignment
+              target: (identifier)
+              value: (integer)))
+          (switch_arm
+            body: (block))))
+      (return_statement
+        (switch_expression
+          value: (identifier)
+          (switch_arm
+            pattern: (char)
+            body: (integer))
+          (switch_arm
+            body: (integer)))))))

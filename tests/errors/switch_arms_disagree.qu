@@ -1,0 +1,8 @@
+// error: the arms of this `switch` give `i64` and `bool`, which aren't the same type
+fn size(n: i64) -> i64 {
+    x: i64 = switch (n) {
+        0 => 1,
+        else => true,
+    };
+    return x;
+}

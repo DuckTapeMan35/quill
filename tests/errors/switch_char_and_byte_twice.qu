@@ -1,0 +1,8 @@
+// error: `97` is matched by more than one arm
+fn kind(c: u8) -> i64 {
+    return switch (c) {
+        'a' => 1,
+        97 => 2,
+        else => 3,
+    };
+}

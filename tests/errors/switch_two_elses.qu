@@ -1,0 +1,8 @@
+// error: a `switch` has one `else` arm at most
+fn size(n: i64) -> i64 {
+    return switch (n) {
+        0 => 1,
+        else => 2,
+        else => 3,
+    };
+}

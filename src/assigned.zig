@@ -193,6 +193,10 @@ fn read_names(arena: Allocator, out: *std.ArrayList([]const u8), e: Expr) Alloca
             try read_names(arena, out, f.value);
             try read_names(arena, out, f.other);
         },
+        .choice => |c| {
+            try read_names(arena, out, c.value);
+            for (c.arms) |arm| if (arm.gives) |g| try read_names(arena, out, g);
+        },
         .call => |c| {
             if (c.receiver) |receiver| try read_names(arena, out, receiver.*);
             for (c.args) |arg| try read_names(arena, out, arg);

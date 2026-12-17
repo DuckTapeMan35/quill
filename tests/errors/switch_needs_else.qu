@@ -1,0 +1,7 @@
+// error: this `switch` needs an `else` arm, for the values no arm names
+fn size(n: i64) -> i64 {
+    return switch (n) {
+        0 => 1,
+        1 => 2,
+    };
+}

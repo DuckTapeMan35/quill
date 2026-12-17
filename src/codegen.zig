@@ -128,10 +128,13 @@ const Kind = enum {
     catch_expression,
     orelse_expression,
     switch_expression,
+    switch_statement,
     switch_arm,
     arm_return,
+    arm_assignment,
     range,
     other,
+    negative,
 };
 
 fn kind(node: ts.Node) Kind {
@@ -639,7 +642,15 @@ const Gen = struct {
                 const s = try g.new_local(name, t);
                 try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(t), v.text, s });
             },
-            .expression_statement => _ = try g.expr(node.namedChild(0).?, null),
+            .expression_statement => {
+                const e = node.namedChild(0).?;
+                if (kind(e) == .switch_expression) {
+                    _ = try g.switched(e, null);
+                    return;
+                }
+                _ = try g.expr(e, null);
+            },
+            .switch_statement => _ = try g.switched(node.namedChild(0).?, null),
             .assignment => try g.assignment(node),
             .if_statement => try g.if_statement(node),
             .while_statement => {
@@ -1183,6 +1194,10 @@ const Gen = struct {
                 return .{ .text = if (w.optional.* == .ref) "null" else "zeroinitializer", .ty = w };
             },
             .orelse_expression => return g.fallback(node, want),
+            .switch_expression => {
+                var gives = want;
+                return g.switched(node, &gives);
+            },
             .identifier, .self, .index_expression, .dereference_expression => return g.read(try g.place(node) orelse return null, want),
             .field_expression => {
                 const base = try g.base_of(node) orelse return null;
@@ -1449,6 +1464,79 @@ const Gen = struct {
         const out = try g.fresh("t");
         try g.emit("{s} = phi {s} [ {s}, {s} ], [ {s}, {s} ]", .{ out, try g.llvm(t), held.text, from_some, other.text, from_none });
         return .{ .text = out, .ty = t };
+    }
+
+    // `switch (n) { 0 => ..., 1, 2 => ..., else => ... }`. With `gives`, the arms' values are what it gives,
+    // of the type `gives` holds, or the first arm's when that's null. Lowering made sure the patterns
+    // name each value once and, with no `else`, every value.
+    fn switched(g: *Gen, node: ts.Node, gives: ?*?Ty) Allocator.Error!?Value {
+        const v = try g.expr(node.childByFieldName("value").?, null) orelse return null;
+        const t = try g.llvm(v.ty);
+        var cases: std.ArrayList(u8) = .empty;
+        var arms: std.ArrayList(struct { body: ts.Node, label: []const u8 }) = .empty;
+        var otherwise: ?[]const u8 = null;
+        var i: u32 = 0;
+        while (node.namedChild(i)) |arm_node| : (i += 1) {
+            if (kind(arm_node) != .switch_arm) continue;
+            const label_name = try g.fresh("arm");
+            try arms.append(g.arena, .{ .body = arm_node.childByFieldName("body").?, .label = label_name });
+            if (arm_node.childByFieldName("default") != null) otherwise = label_name;
+            var j: u32 = 0;
+            while (arm_node.namedChild(j)) |pattern| : (j += 1) {
+                if (!eql(arm_node.fieldNameForNamedChild(j) orelse "", "pattern")) continue;
+                const p = if (kind(pattern) == .negative)
+                    try g.print("-{s}", .{try std.mem.replaceOwned(
+                        u8,
+                        g.arena,
+                        g.text(pattern.namedChild(0).?),
+                        "_",
+                        "",
+                    )})
+                else
+                    (try g.expr(pattern, v.ty) orelse return null).text;
+                try cases.appendSlice(g.arena, try g.print("{s} {s}, label {s} ", .{ t, p, label_name }));
+            }
+        }
+        const unmatched = otherwise orelse try g.fresh("unmatched");
+        const join = try g.fresh("switched");
+        try g.terminate("switch {s} {s}, label {s} [ {s}]", .{ t, v.text, unmatched, cases.items });
+        var incoming: std.ArrayList(Incoming) = .empty;
+        for (arms.items) |a| {
+            try g.label(a.label);
+            switch (kind(a.body)) {
+                .block => try g.block_stmts(a.body),
+                .arm_return => try g.return_statement(a.body),
+                .arm_assignment => try g.assignment(a.body),
+                else => if (gives) |want| {
+                    const r = try g.expr(a.body, want.*) orelse return null;
+                    if (want.* == null) want.* = r.ty;
+                    if (!g.ended) try incoming.append(g.arena, .{ .value = r.text, .block = g.block });
+                } else {
+                    _ = try g.expr(a.body, null);
+                },
+            }
+            if (!g.ended) try g.terminate("br label {s}", .{join});
+        }
+        if (otherwise == null) {
+            try g.label(unmatched);
+            try g.terminate("unreachable", .{});
+        }
+        try g.label(join);
+        const want = gives orelse return .{ .text = "", .ty = .void };
+        const result = want.* orelse return .{ .text = "", .ty = .void };
+        // Every arm left, so nothing gets here
+        if (incoming.items.len == 0) {
+            try g.terminate("unreachable", .{});
+            return .{ .text = "poison", .ty = result };
+        }
+        var phi: std.ArrayList(u8) = .empty;
+        for (incoming.items, 0..) |in, n| {
+            if (n > 0) try phi.appendSlice(g.arena, ", ");
+            try phi.appendSlice(g.arena, try g.print("[ {s}, {s} ]", .{ in.value, in.block }));
+        }
+        const out = try g.fresh("t");
+        try g.emit("{s} = phi {s} {s}", .{ out, try g.llvm(result), phi.items });
+        return .{ .text = out, .ty = result };
     }
 
     fn short_circuit(g: *Gen, node: ts.Node, is_and: bool) Allocator.Error!?Value {
@@ -1866,6 +1954,7 @@ const Gen = struct {
         switch (kind(body)) {
             .block => try g.block_stmts(body),
             .arm_return => try g.return_statement(body),
+            .arm_assignment => try g.assignment(body),
             else => if (try g.expr(body, want)) |v| {
                 if (v.ty != .void and !g.ended) try incoming.append(g.arena, .{ .value = v.text, .block = g.block });
             },

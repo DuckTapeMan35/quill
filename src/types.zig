@@ -761,11 +761,39 @@ const System = struct {
                 try s.report(try s.print("`orelse` gives `{f}` or `{f}`, which aren't the same type", .{ inner, other }), null);
                 return null;
             },
+            .choice => |c| return s.type_of_choice(c.*, want),
             .other => |parts| {
                 for (parts) |p| _ = try s.type_of(p, null);
                 return null;
             },
         }
+    }
+
+    // A `switch` is on an integer or a `bool`, matched by values of its type, and gives what its arms give
+    fn type_of_choice(s: *System, c: Expr.Choice, want: ?Type) Allocator.Error!?Type {
+        const on = try s.type_of(c.value, null);
+        if (on) |t| if (!(is_integer(t) or t.is("bool"))) {
+            try s.report(
+                try s.print("a `switch` is on an integer, a byte or a `bool`, but this one is `{f}`", .{t}),
+                if (t.nullable) unwrap_help else null,
+            );
+        };
+        var given: ?Type = null;
+        for (c.arms) |arm| {
+            for (arm.patterns) |p| {
+                const matched = try s.type_of(p, on) orelse continue;
+                const t = on orelse continue;
+                if (!t.eql(matched)) try s.report(try s.print("a `{f}` can't match a `{f}`", .{ matched, t }), null);
+            }
+            const gives = try s.type_of(arm.gives orelse continue, want orelse given) orelse continue;
+            if (given) |g| {
+                if (!g.accepts(gives)) try s.report(
+                    try s.print("the arms of this `switch` give `{f}` and `{f}`, which aren't the same type", .{ g, gives }),
+                    null,
+                );
+            } else given = gives;
+        }
+        return given;
     }
 
     // A borrowed part of an array or a slice is a slice of its items
@@ -958,6 +986,10 @@ const System = struct {
             .fallback => |f| {
                 try s.note_changes(f.value);
                 try s.note_changes(f.other);
+            },
+            .choice => |c| {
+                try s.note_changes(c.value);
+                for (c.arms) |arm| if (arm.gives) |g| try s.note_changes(g);
             },
         }
     }

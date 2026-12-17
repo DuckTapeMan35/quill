@@ -1,0 +1,6 @@
+// error: this `switch` needs an `else` arm, for the values no arm names
+fn sign(on: bool) -> i64 {
+    return switch (on) {
+        true => 1,
+    };
+}

@@ -1,0 +1,9 @@
+// error: this arm gives no value, so it can't be an assignment
+fn size(n: i64) -> i64 {
+    y: i64 = 0;
+    x: i64 = switch (n) {
+        0 => y = 1,
+        else => 2,
+    };
+    return x;
+}

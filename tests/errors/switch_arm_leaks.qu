@@ -1,0 +1,17 @@
+// error: `b` may still be Live at exit, so it leaks
+extern fn make() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn f(n: i64) -> !void {
+    b: own<Bar> = try make();
+    switch (n) {
+        0 => free(b),
+        else => {},
+    }
+}
+
+Bar = struct {
+    x: i64 = 0,
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {}
+};

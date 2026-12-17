@@ -1,0 +1,56 @@
+// exit: 0
+// An arm can assign, in a `switch` on a value or on a caught error, and a `switch` can give a field its value
+
+Size = struct {
+    width: i64 = 0,
+    height: i64 = 0,
+};
+
+fn load(n: i64) -> !i64 {
+    if (n > 10) {
+        return error.TooBig;
+    }
+    if (n < 0) {
+        return error.Negative;
+    }
+    return n;
+}
+
+fn main() -> i64 {
+    small: i64 = 0;
+    big: i64 = 0;
+    for (0..6) |i| {
+        switch (i) {
+            0, 1, 2 => small += 1,
+            else => big += 10,
+        }
+    }
+    if (small + big != 33) {
+        return 1;
+    }
+    too_big: i64 = 0;
+    negative: i64 = 0;
+    for (0..3) |i| {
+        n: i64 = switch (i) {
+            0 => 11,
+            1 => -1,
+            else => 5,
+        };
+        load(n) catch |e| switch (e) {
+            error.TooBig => too_big += 1,
+            error.Negative => negative = 7,
+        };
+    }
+    if (too_big != 1 || negative != 7) {
+        return 2;
+    }
+    wide: bool = true;
+    s: Size = .{
+        .width = switch (wide) {
+            true => 16,
+            false => 4,
+        },
+        .height = 9,
+    };
+    return s.width - 16 + s.height - 9;
+}

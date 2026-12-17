@@ -1,0 +1,7 @@
+// error: a `switch` is on an integer, a byte or a `bool`, but this one is `f64`
+fn size(x: f64) -> i64 {
+    return switch (x) {
+        0 => 1,
+        else => 2,
+    };
+}

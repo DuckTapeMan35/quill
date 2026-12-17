@@ -535,6 +535,20 @@ pub const Run = struct {
                 out.* = .{ .value = try r.fold(f.value) orelse return null, .other = try r.fold(f.other) orelse return null };
                 return .{ .fallback = out };
             },
+            // Known at compile time, a `switch` is what its arm gives
+            .choice => |c| {
+                const value = try r.fold(c.value) orelse return null;
+                const v = constant(value) orelse return e;
+                var otherwise: ?Expr = null;
+                for (c.arms) |arm| {
+                    if (arm.patterns.len == 0) otherwise = arm.gives;
+                    for (arm.patterns) |pattern| {
+                        const folded = try r.fold(pattern) orelse return null;
+                        if (constant(folded)) |p| if (p.eql(v)) return r.fold(arm.gives orelse return e);
+                    }
+                }
+                return r.fold(otherwise orelse return e);
+            },
             .call => |c| {
                 var out = c;
                 out.args = try r.fold_all(c.args) orelse return null;
@@ -736,6 +750,9 @@ pub fn mentions(e: Expr, name: []const u8) bool {
         ) else false),
         .conversion => |c| mentions(c.value, name),
         .fallback => |f| mentions(f.value, name) or mentions(f.other, name),
+        .choice => |c| mentions(c.value, name) or for (c.arms) |arm| {
+            if (arm.gives) |g| if (mentions(g, name)) break true;
+        } else false,
         .call => |c| any_mentions(c.args, name) or (if (c.receiver) |receiver| mentions(receiver.*, name) else false),
         .array_literal, .other => |items| any_mentions(items, name),
         .struct_literal => |fields| for (fields) |f| {
@@ -776,6 +793,10 @@ pub fn collect(arena: Allocator, out: *std.ArrayList(Expr), e: Expr) Allocator.E
         .fallback => |f| {
             try collect(arena, out, f.value);
             try collect(arena, out, f.other);
+        },
+        .choice => |c| {
+            try collect(arena, out, c.value);
+            for (c.arms) |arm| if (arm.gives) |g| try collect(arena, out, g);
         },
         .call => |c| {
             if (c.receiver) |receiver| try collect(arena, out, receiver.*);
@@ -868,6 +889,7 @@ pub fn same(op: Expr, e: Expr, symbol: []const u8, target: []const u8) bool {
             symbol,
             target,
         ),
+        .choice => return false,
         // A call that's caught may have been undone where it failed, so it never counts
         .call => |c| {
             if (e != .call or e.call.handled) return false;
@@ -961,6 +983,7 @@ fn write_expr(x: Shown, w: *std.Io.Writer) std.Io.Writer.Error!void {
         },
         .conversion => |c| try w.print("{s}({f})", .{ c.name(), fmt_shown(sub(c.value, x)) }),
         .fallback => |f| try w.print("{f} orelse {f}", .{ fmt_shown(sub(f.value, x)), fmt_shown(sub(f.other, x)) }),
+        .choice => |c| try w.print("switch ({f}) {{ ... }}", .{fmt_shown(sub(c.value, x))}),
         .call => |c| {
             const func = c.func orelse "?";
             if (c.receiver) |receiver| {

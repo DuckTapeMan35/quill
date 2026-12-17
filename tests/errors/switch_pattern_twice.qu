@@ -1,0 +1,8 @@
+// error: `2` is matched by more than one arm
+fn size(n: i64) -> i64 {
+    return switch (n) {
+        1, 2 => 1,
+        2 => 2,
+        else => 3,
+    };
+}

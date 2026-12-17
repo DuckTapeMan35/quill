@@ -1,0 +1,10 @@
+// error: this arm gives no value, so it must leave with `return`, `break` or `continue`
+fn size(n: i64) -> i64 {
+    x: i64 = switch (n) {
+        0 => {
+            n += 1;
+        },
+        else => 2,
+    };
+    return x;
+}

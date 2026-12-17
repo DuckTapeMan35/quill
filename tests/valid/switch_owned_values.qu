@@ -1,0 +1,57 @@
+// A `switch` gives away one owned value or another, and each arm frees what it doesn't give
+extern fn make() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+fn pick(n: i64) -> !own<Bar> {
+    a: own<Bar> = try make();
+    b: own<Bar> = try make();
+    return switch (n) {
+        0 => {
+            free(b);
+            return a;
+        },
+        else => {
+            free(a);
+            return b;
+        },
+    };
+}
+
+fn drop_some(n: i64) -> !void {
+    b: own<Bar> = try make();
+    switch (n) {
+        0, 1 => free(b),
+        else => {
+            free(b);
+        },
+    }
+}
+
+Bar = struct {
+    x: i64 = 0,
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {}
+};
+
+// An arm that gives no value leaves on every branch
+fn size(n: i64, small: bool) -> i64 {
+    x: i64 = switch (n) {
+        0 => {
+            if (small) {
+                return 1;
+            } else {
+                return 2;
+            }
+        },
+        1 => {
+            switch (small) {
+                true => return 3,
+                false => {
+                    return 4;
+                },
+            }
+        },
+        else => 5,
+    };
+    return x;
+}

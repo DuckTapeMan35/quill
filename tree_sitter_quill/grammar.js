@@ -383,11 +383,18 @@ module.exports = grammar({
     switch_arm: ($) => seq(
       choice(field('default', 'else'), commaSep1(field('pattern', choice($.error_value, $.integer, $.negative, $.boolean, $.char)))),
       '=>',
-      field('body', choice($.block, $.arm_return, $._expression)),
+      field('body', choice($.block, $.arm_return, $.arm_assignment, $._expression)),
     ),
 
     // An arm can leave the function: `else => return e,`
     arm_return: ($) => seq('return', optional($._expression)),
+
+    // or change something: `'a', 'e' => vowels += 1,`
+    arm_assignment: ($) => seq(
+      field('target', $._expression),
+      field('operator', choice('=', '+=', '-=', '*=', '/=')),
+      field('value', $._expression),
+    ),
 
     // maybe orelse fallback
     orelse_expression: ($) => prec.left(seq(

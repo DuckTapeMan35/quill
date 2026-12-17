@@ -659,6 +659,7 @@ fn matches(op: Expr, e: Expr, any: []const []const u8, bound: []?Expr) bool {
             any,
             bound,
         ),
+        .choice => return false,
         .call => |c| {
             if (e != .call) return false;
             const func = c.func orelse return false;

@@ -77,7 +77,7 @@ pub const Stmt = union(enum) {
     ret_caught: Caught, // return e;   passes on the error a `catch` caught
     fill: []const u8, // for (xs) |&mut x| { x.* = 0; ... }   writes every item of `xs` before anything reads it
     evaluate: Evaluated, // every expression the body works out, where it does, for the effects system
-    choose: Choose, // switch (n) { 0 => ..., else => ... }   only in effect definitions for now
+    choose: Choose, // switch (n) { 0 => ..., else => ... }   n effect definitions; elsewhere it's an if per arm
     undefined: []const u8, // n: i64;   n: i64 = undefined;   declared with no value yet
 
     pub const Borrow = struct { ref: []const u8, target: []const u8, exclusive: bool = false };
@@ -107,6 +107,7 @@ pub const Expr = union(enum) {
     part: *const Part, // items[1..3], which only means something borrowed
     deref: *const Expr, // value.*
     fallback: *const Fallback, // maybe orelse other
+    choice: *const Choice, // switch (n) { 0 => a, else => b }
     other: []const Expr,
 
     pub const Literal = union(enum) { integer: []const u8, float: []const u8, string: []const u8, char: []const u8, boolean: bool, null }; // as written
@@ -118,6 +119,13 @@ pub const Expr = union(enum) {
     pub const Index = struct { value: Expr, index: Expr };
     pub const Part = struct { value: Expr, start: Expr, end: ?Expr };
     pub const Fallback = struct { value: Expr, other: Expr };
+    pub const Choice = struct {
+        value: Expr,
+        arms: []const Arm,
+
+        // `patterns` empty: `else`. `gives` null: a block or a `return`, or the `switch` gives no value.
+        pub const Arm = struct { patterns: []const Expr, gives: ?Expr };
+    };
     pub const Called = struct {
         func: ?[]const u8, // null when it can't be named
         args: []const Expr,
