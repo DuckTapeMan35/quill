@@ -5,11 +5,13 @@ const lower = @import("lower.zig");
 const checker = @import("checker.zig");
 const codegen = @import("codegen.zig");
 const backend = @import("backend.zig");
+const link = @import("link.zig");
 
 pub const Result = union(enum) {
     built,
     rejected: []const []const u8,
     backend_failed: []const u8, // the IR or the runtime is wrong, not the program
+    link_failed: []const u8,
 };
 
 pub const Options = struct {
@@ -41,10 +43,13 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
         return .{ .backend_failed = message };
     }
     defer Io.Dir.cwd().deleteFile(io, object_path) catch {};
-    const result = try std.process.run(alloc, io, .{ .argv = &.{ tools.zig_exe, "cc", "-o", out, object_path } });
-    const linked = switch (result.term) {
-        .exited => |code| code == 0,
-        else => false,
+    if (try link.link(
+        alloc,
+        io,
+        object_path,
+        try alloc.dupeSentinel(u8, out, 0),
+    )) |message| return .{
+        .link_failed = message,
     };
-    return if (linked) .built else .{ .backend_failed = result.stderr };
+    return .built;
 }

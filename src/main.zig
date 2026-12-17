@@ -48,10 +48,14 @@ fn parse(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
     try out.flush();
 }
 
-// Installed, quill is `bin/quill` and the standard library `lib/std`, under the same prefix
+// Installed, quill is `bin/quill`, the standard library `lib/std` and the C headers `lib/include`, under
+// the same prefix
 fn tools(init: std.process.Init, alloc: std.mem.Allocator) !quill.modules.Tools {
     const bin = try std.process.executableDirPathAlloc(init.io, alloc);
-    return .{ .zig_exe = "zig", .std_dir = try std.fs.path.resolve(alloc, &.{ bin, "..", "lib", "std" }) };
+    return .{
+        .std_dir = try std.fs.path.resolve(alloc, &.{ bin, "..", "lib", "std" }),
+        .c_headers_dir = try std.fs.path.resolve(alloc, &.{ bin, "..", "lib", "include" }),
+    };
 }
 
 fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !void {
@@ -87,6 +91,10 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
         },
         .backend_failed => |message| {
             std.debug.print("{s}: the generated code didn't compile, which is a bug in quill:\n{s}", .{ path, message });
+            return error.Reported;
+        },
+        .link_failed => |message| {
+            std.debug.print("{s}: couldn't be linked into `{s}`:\n{s}", .{ path, out, message });
             return error.Reported;
         },
     }

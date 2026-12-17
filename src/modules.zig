@@ -48,9 +48,9 @@ pub const Package = struct {
     }
 };
 
-// What loading needs from outside the program: `zig_exe`'s `zig cc` says where C headers are, and
-// `std_dir` holds the standard library
-pub const Tools = struct { zig_exe: []const u8, std_dir: []const u8 };
+// What loading needs from outside the program: `std_dir` holds the standard library, and
+// `c_headers_dir` the compiler's own C headers, like `stddef.h`
+pub const Tools = struct { std_dir: []const u8, c_headers_dir: []const u8 };
 
 pub const Modules = struct {
     list: []const Module,
@@ -254,7 +254,6 @@ const Loader = struct {
     tools: Tools,
     list: std.ArrayList(Module) = .empty,
     problems: std.ArrayList([]const u8) = .empty,
-    c_include_dirs: ?[]const []const u8 = null,
 
     // Importing reads more files onto `list`, so the importing file is known by its index
     fn import(l: *Loader, index: usize, item: ts.Node) !void {
@@ -330,11 +329,7 @@ const Loader = struct {
         if (headers.items.len == 0) return l.problem(m, where, c_import_usage);
         const id = try std.fmt.allocPrint(l.arena, "<{s}>", .{try std.mem.join(l.arena, ", ", headers.items)});
         if (try l.imported(index, item, id)) return;
-        const dirs = l.c_include_dirs orelse try cimport.include_dirs(l.arena, l.io, l.tools.zig_exe) orelse {
-            return l.problem(m, where, "C headers are found by asking `zig cc` where it looks, and it couldn't be run");
-        };
-        l.c_include_dirs = dirs;
-        switch (try cimport.translate(l.arena, dirs, headers.items)) {
+        switch (try cimport.translate(l.arena, l.tools.c_headers_dir, headers.items)) {
             .failed => |why| return l.problem(m, where, try std.fmt.allocPrint(
                 l.arena,
                 "`{s}` can't be imported: {s}",

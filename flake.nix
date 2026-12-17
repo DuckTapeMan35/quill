@@ -59,6 +59,10 @@
             buildInputs = [
               pkgs.llvmPackages_22.llvm.dev
               pkgs.llvmPackages_22.libclang.lib
+              pkgs.llvmPackages_22.lld.lib
+              pkgs.llvmPackages_22.lld.dev
+              pkgs.zstd
+              pkgs.zlib
             ];
           };
         }

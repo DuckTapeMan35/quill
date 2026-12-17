@@ -1,7 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Io = std.Io;
 const clang = @import("clang.zig");
+const libc = @import("libc");
 
 // As Zig's translate-c, what headers declare becomes Quill source: each C function a `pub extern fn`.
 // C can do anything, so every one does `io`, and like any extern it's irrevocable. What can't be
@@ -13,15 +13,15 @@ pub const Translated = union(enum) {
 
 const source_name = "quill_cimport.c";
 
-pub fn translate(arena: Allocator, dirs: []const []const u8, headers: []const []const u8) Allocator.Error!Translated {
+pub fn translate(arena: Allocator, c_headers_dir: []const u8, headers: []const []const u8) Allocator.Error!Translated {
     var code: std.ArrayList(u8) = .empty;
     for (headers) |h| try code.appendSlice(arena, try std.fmt.allocPrint(arena, "#include <{s}>\n", .{h}));
     // Without builtins, `strlen` returns the `size_t` its header says rather than the `unsigned long`
-    // clang knows it by
+    // clang knows it by. The C library's headers are those of the one programs are linked against.
     var args: std.ArrayList([*:0]const u8) = .empty;
     try args.append(arena, "-nostdinc");
     try args.append(arena, "-fno-builtin");
-    for (dirs) |d| {
+    for ([_][]const u8{c_headers_dir} ++ libc.include_dirs) |d| {
         try args.append(arena, "-isystem");
         try args.append(arena, try arena.dupeSentinel(u8, d, 0));
     }
@@ -47,22 +47,6 @@ pub fn translate(arena: Allocator, dirs: []const []const u8, headers: []const []
     _ = clang.clang_visitChildren(clang.clang_getTranslationUnitCursor(tu), visit, &t);
     if (t.out_of_memory) return error.OutOfMemory;
     return .{ .source = .{ .src = t.out.items, .untranslated = t.untranslated } };
-}
-
-// Where `zig cc` looks for `<...>`. Programs are linked with it, so the headers are those of the C
-// library they get.
-pub fn include_dirs(arena: Allocator, io: Io, zig_exe: []const u8) Allocator.Error!?[]const []const u8 {
-    const result = std.process.run(arena, io, .{ .argv = &.{ zig_exe, "cc", "-E", "-v", "-x", "c", "/dev/null" } }) catch return null;
-    var dirs: std.ArrayList([]const u8) = .empty;
-    var lines = std.mem.splitScalar(u8, result.stderr, '\n');
-    while (lines.next()) |line| {
-        if (std.mem.startsWith(u8, line, "#include <...>")) break;
-    }
-    while (lines.next()) |line| {
-        if (!std.mem.startsWith(u8, line, " ")) break;
-        try dirs.append(arena, std.mem.trim(u8, line, " "));
-    }
-    return if (dirs.items.len == 0) null else dirs.items;
 }
 
 const Translation = struct {

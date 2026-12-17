@@ -672,12 +672,13 @@
 
 * Code generation
 ** Built
-   - `quill build prog.qu` checks the program and generates its LLVM IR. Through LLVM's C API, quill puts
-     the runtime into the same module, optimizes the two together, writes an object file, and links it
-     with `zig cc`, giving the executable `prog`.
-   - The runtime is written in Zig and compiled to bitcode when quill is built, once for debug builds and
-     once for release. Everything in the module except `main` is made internal, so LLVM inlines the
-     runtime into the program and drops whatever isn't used.
+   - Target: *LLVM*. The compiler emits textual LLVM IR, which the LLVM C API turns into an object.
+   - The runtime (allocation and the memory log) is written in Zig and goes into every program's module
+     as bitcode, so LLVM can inline it.
+   - Programs are linked by LLD inside the compiler's own process, against the C library found when
+     quill was built, with Zig's compiler-rt built into quill. C imports use the C library's headers and
+     the compiler's own, installed as `lib/include` beside `lib/std`. Building a program needs nothing
+     but `quill`.
    - Every fallible call is a transaction. The caller opens it in the runtime's undo log, and on failure
      undoes it before the `catch` runs or `try` passes the error on.
    - A write through a reference saves the old bytes first. A write to a function's own locals is never

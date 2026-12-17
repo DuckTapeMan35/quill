@@ -1,5 +1,14 @@
 const std = @import("std");
 
+// A line of what `zig libc` says, like `crt_dir=/usr/lib/x86_64-linux-gnu`
+fn libc_field(b: *std.Build, name: []const u8) []const u8 {
+    var lines = std.mem.splitScalar(u8, b.run(&.{ b.graph.zig_exe, "libc" }), '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, name) and line.len > name.len and line[name.len] == '=') return line[name.len + 1 ..];
+    }
+    std.debug.panic("`zig libc` doesn't say where `{s}` is", .{name});
+}
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -40,6 +49,29 @@ pub fn build(b: *std.Build) void {
     mod.linkSystemLibrary("LLVM", .{});
     mod.linkSystemLibrary("clang", .{});
 
+    // Programs are linked by LLD in quill's own process, through a C++ shim, since LLD has no C API.
+    // LLD and LLVM are built against libstdc++, so the shim is built by the system's C++ compiler and
+    // linked with libstdc++, not Zig's libc++.
+    const cxx = b.graph.environ_map.get("CXX") orelse "c++";
+    const shim = b.addSystemCommand(&.{ cxx, "-c", "-std=c++17", "-fno-rtti", "-fno-exceptions", "-fPIC", "-O2" });
+    shim.addFileArg(b.path("src/link.cpp"));
+    shim.addArg("-o");
+    mod.addObjectFile(shim.addOutputFileArg("link.o"));
+    mod.linkSystemLibrary("lldELF", .{ .preferred_link_mode = .static });
+    mod.linkSystemLibrary("lldCommon", .{ .preferred_link_mode = .static });
+    mod.linkSystemLibrary("zstd", .{});
+    mod.linkSystemLibrary("z", .{});
+    const libstdcxx = std.mem.trim(u8, b.run(&.{ cxx, "-print-file-name=libstdc++.so" }), "\n");
+    mod.addObjectFile(.{ .cwd_relative = libstdcxx });
+    mod.addRPath(.{ .cwd_relative = std.fs.path.dirname(libstdcxx).? });
+
+    // Where the C library is, found once here, so building a program needs nothing but quill
+    const libc = b.addOptions();
+    libc.addOption([]const u8, "crt_dir", libc_field(b, "crt_dir"));
+    libc.addOption([]const []const u8, "include_dirs", &.{ libc_field(b, "include_dir"), libc_field(b, "sys_include_dir") });
+    libc.addOption([]const u8, "dynamic_linker", target.result.dynamic_linker.get() orelse @panic("no dynamic linker for this target"));
+    mod.addOptions("libc", libc);
+
     // The runtime goes into every program's module as bitcode, one for each mode. It's built for the
     // baseline CPU, so LLVM can inline it into code built for this machine's.
     const runtime_target = b.resolveTargetQuery(.{
@@ -62,6 +94,22 @@ pub fn build(b: *std.Build) void {
         mod.addAnonymousImport(b.fmt("runtime_{t}.bc", .{mode}), .{ .root_source_file = runtime.getEmittedLlvmBc() });
     }
 
+    // Zig's compiler-rt, linked into every program for what the runtime and LLVM's code call on, like
+    // 128-bit division and stack probes, which a C toolchain would otherwise bring
+    const compiler_rt = b.addLibrary(.{
+        .name = "compiler_rt",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .root_source_file = b.addWriteFiles().add("empty.zig", ""),
+            .target = runtime_target,
+            .optimize = .fast,
+            .strip = true,
+            .pic = true,
+        }),
+    });
+    compiler_rt.bundle_compiler_rt = true;
+    mod.addAnonymousImport("compiler_rt.a", .{ .root_source_file = compiler_rt.getEmittedBin() });
+
     const exe = b.addExecutable(.{
         .name = "quill",
         .root_module = b.createModule(.{
@@ -73,14 +121,18 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(exe);
     b.installDirectory(.{ .source_dir = b.path("lib/std"), .install_dir = .prefix, .install_subdir = "lib/std" });
+    // The compiler's own C headers, like `stddef.h`, which the C library's headers include
+    const c_headers = std.Build.LazyPath.zig_lib.path(b, "include");
+    b.installDirectory(.{ .source_dir = c_headers, .install_dir = .prefix, .install_subdir = "lib/include" });
 
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Run quill").dependOn(&run.step);
 
-    // The run tests compile programs with the same zig that builds quill
+    // The tests use zig's C headers where they are. Options take files, not directories, so this names
+    // one of them.
     const test_config = b.addOptions();
-    test_config.addOption([]const u8, "zig_exe", b.graph.zig_exe);
+    test_config.addOptionPath("stddef_h", c_headers.path(b, "stddef.h"));
 
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);

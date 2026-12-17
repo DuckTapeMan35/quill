@@ -5,7 +5,7 @@ const config = @import("config");
 const io = std.testing.io;
 
 // The repository's own standard library
-const tools: quill.modules.Tools = .{ .zig_exe = config.zig_exe, .std_dir = "lib/std" };
+const tools: quill.modules.Tools = .{ .std_dir = "lib/std", .c_headers_dir = std.fs.path.dirname(config.stddef_h).? };
 
 const File = struct { name: []const u8, path: []const u8, src: []const u8 };
 

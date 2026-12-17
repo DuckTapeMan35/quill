@@ -5,7 +5,7 @@ const config = @import("config");
 const io = std.testing.io;
 
 // The repository's own standard library
-const tools: quill.modules.Tools = .{ .zig_exe = config.zig_exe, .std_dir = "lib/std" };
+const tools: quill.modules.Tools = .{ .std_dir = "lib/std", .c_headers_dir = std.fs.path.dirname(config.stddef_h).? };
 
 // A program that hangs fails, rather than stopping the whole run
 const seconds_allowed = 10;
@@ -91,6 +91,11 @@ test "each run program exits as its first line says" {
                     failures += 1;
                     break;
                 },
+                .link_failed => |message| {
+                    std.debug.print("FAIL run/{s}: didn't link\n{s}\n", .{ name, message });
+                    failures += 1;
+                    break;
+                },
             }
             const allowed: std.Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(seconds_allowed), .clock = .awake } };
             const result = std.process.run(
@@ -117,4 +122,40 @@ test "each run program exits as its first line says" {
     }
     try std.testing.expect(count > 0);
     try std.testing.expectEqual(0, failures);
+}
+
+test "a program that can't be linked says what LLD said" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // The executable's name is taken by a directory
+    const out = ".zig-cache/quill-run/taken";
+    try std.Io.Dir.cwd().createDirPath(io, out);
+    switch (try quill.compile.compile(alloc, io, tools, "tests/run/arrays.qu", out, .{})) {
+        .link_failed => |message| try std.testing.expect(std.mem.indexOf(u8, message, "cannot open output file") != null),
+        else => |result| {
+            std.debug.print("expected the link to fail, got {t}\n", .{result});
+            return error.TestUnexpectedResult;
+        },
+    }
+}
+
+test "a program is linked as a position-independent executable, with a table to unwind by" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const out = ".zig-cache/quill-run/linked";
+    try std.Io.Dir.cwd().createDirPath(io, ".zig-cache/quill-run");
+    try std.testing.expectEqual(.built, std.meta.activeTag(try quill.compile.compile(alloc, io, tools, "tests/run/arrays.qu", out, .{})));
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, out, alloc, .limited(1 << 24));
+    var reader: std.Io.Reader = .fixed(bytes);
+    const header = try std.elf.Header.read(&reader);
+    try std.testing.expectEqual(std.elf.ET.DYN, header.type);
+    var headers = header.iterateProgramHeadersBuffer(bytes);
+    const unwinding = while (try headers.next()) |h| {
+        if (h.type == std.elf.PT.GNU_EH_FRAME) break true;
+    } else false;
+    try std.testing.expect(unwinding);
 }
