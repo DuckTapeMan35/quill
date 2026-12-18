@@ -1,0 +1,6 @@
+// error: `Bad` returns `type`, so its body is `return struct { ... };`, or another type a function makes
+fn Bad(T: type) -> type {
+    return 1;
+}
+
+fn f(b: Bad(i64)) -> void {}

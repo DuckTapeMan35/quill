@@ -32,7 +32,12 @@ const Entry = union(enum) {
     created: Block, // undone by freeing it
     destroyed: Block, // freed once nothing can undo it
     undo: Undo, // a call that succeeded, whose undo runs if a call around it fails
+    opened: Closer, // an allocator made, closed if its call is undone
+    closed: Closer, // an allocator closed once nothing can undo it
 };
+
+// What closes an allocator the runtime keeps for a program, and its state
+const Closer = struct { run: *const fn (*anyopaque) void, state: *anyopaque };
 
 const Copy = []align(16) u8;
 
@@ -150,7 +155,7 @@ const Cancel = struct {
             .created => i == c.made,
             .destroyed => |b| @intFromPtr(b.memory) == c.start,
             .write => |w| @intFromPtr(w.addr) >= c.start and @intFromPtr(w.addr) < c.end,
-            .undo => false,
+            .undo, .opened, .closed => false,
         };
     }
 };
@@ -171,6 +176,7 @@ fn close_call() void {
     for (entries.items) |*e| switch (e.*) {
         .destroyed => |block| release(block),
         .undo => |*u| u.discard(),
+        .closed => |c| c.run(c.state),
         else => {},
     };
     entries.clearRetainingCapacity();
@@ -269,8 +275,9 @@ export fn quill_undo(mark: usize) void {
                 relink(entries.items.len, w.addr, w.before);
             },
             .created => |block| release(block),
-            // It was never freed, so dropping the entry is the whole undo
-            .destroyed => {},
+            .opened => |c| c.run(c.state),
+            // It was never freed or closed, so dropping the entry is the whole undo
+            .destroyed, .closed => {},
         }
     }
     close_call();
@@ -335,6 +342,73 @@ export fn quill_exit() void {
         std.debug.panic("{d} calls still open and {d} entries still logged at exit", .{ marks.items.len, entries.items.len });
     }
     if (live_blocks != 0) std.debug.panic("{d} allocations never freed", .{live_blocks});
+}
+
+// The allocators of `std.heap`: Zig's own, kept by the runtime. Each one's interface stays where it is,
+// so a program can hold a pointer to it as its `Allocator`.
+const page: Allocator = std.heap.page_allocator;
+
+export fn quill_page() *const Allocator {
+    return &page;
+}
+
+const Arena = struct { arena: std.heap.ArenaAllocator, interface: Allocator };
+
+export fn quill_arena_init(parent: *const Allocator) ?*Arena {
+    const a = gpa.create(Arena) catch return null;
+    a.arena = .init(parent.*);
+    a.interface = a.arena.allocator();
+    open(.{ .run = close_arena, .state = a });
+    return a;
+}
+
+export fn quill_arena_allocator(a: *Arena) *const Allocator {
+    return &a.interface;
+}
+
+export fn quill_arena_deinit(a: *Arena) void {
+    close(.{ .run = close_arena, .state = a });
+}
+
+fn close_arena(state: *anyopaque) void {
+    const a: *Arena = @ptrCast(@alignCast(state));
+    a.arena.deinit();
+    gpa.destroy(a);
+}
+
+const FixedBuffer = struct { fixed: std.heap.FixedBufferAllocator, interface: Allocator };
+
+export fn quill_fixed_buffer_init(buffer: [*]u8, len: usize) ?*FixedBuffer {
+    const f = gpa.create(FixedBuffer) catch return null;
+    f.fixed = .init(buffer[0..len]);
+    f.interface = f.fixed.allocator();
+    open(.{ .run = close_fixed_buffer, .state = f });
+    return f;
+}
+
+export fn quill_fixed_buffer_allocator(f: *FixedBuffer) *const Allocator {
+    return &f.interface;
+}
+
+export fn quill_fixed_buffer_deinit(f: *FixedBuffer) void {
+    close(.{ .run = close_fixed_buffer, .state = f });
+}
+
+fn close_fixed_buffer(state: *anyopaque) void {
+    const f: *FixedBuffer = @ptrCast(@alignCast(state));
+    gpa.destroy(f);
+}
+
+// Made inside a call, an allocator is closed again if that call is undone
+fn open(c: Closer) void {
+    if (marks.items.len > 0) log(.{ .opened = c });
+}
+
+// Inside a call, closing waits until nothing can undo it, since memory from the allocator may be
+// written back by an undo
+fn close(c: Closer) void {
+    if (marks.items.len == 0) return c.run(c.state);
+    log(.{ .closed = c });
 }
 
 // Just below the undoing call's frame are the frames of calls that have returned. The window keeps heap

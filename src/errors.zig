@@ -67,7 +67,7 @@ const System = struct {
     fn initial(f: FnDecl) Set {
         if (!f.can_fail()) return .{};
         if (f.builtin) |b| return switch (b) {
-            .create, .alloc, .dupe => .{ .names = &.{"OutOfMemory"} },
+            .create, .alloc, .dupe, .realloc => .{ .names = &.{"OutOfMemory"} },
             .destroy, .free => .{},
         };
         return .{ .any = f.body == null };

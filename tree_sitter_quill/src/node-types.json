@@ -92,6 +92,10 @@
           "named": true
         },
         {
+          "type": "struct_expression",
+          "named": true
+        },
+        {
           "type": "struct_literal",
           "named": true
         },
@@ -203,6 +207,10 @@
           "named": true
         },
         {
+          "type": "struct_expression",
+          "named": true
+        },
+        {
           "type": "struct_literal",
           "named": true
         },
@@ -311,6 +319,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "struct_expression",
           "named": true
         },
         {
@@ -451,6 +463,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -554,6 +570,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -695,6 +715,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -798,6 +822,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -910,6 +938,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -1074,6 +1106,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -1246,6 +1282,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -1473,6 +1513,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -1635,6 +1679,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -1738,6 +1786,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -1896,6 +1948,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -2012,6 +2068,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -2115,6 +2175,16 @@
         "types": [
           {
             "type": "effect",
+            "named": true
+          }
+        ]
+      },
+      "types": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "type_arguments",
             "named": true
           }
         ]
@@ -2298,6 +2368,10 @@
           "named": true
         },
         {
+          "type": "struct_expression",
+          "named": true
+        },
+        {
           "type": "struct_literal",
           "named": true
         },
@@ -2457,6 +2531,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -2620,6 +2698,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -2739,6 +2821,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -2875,6 +2961,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -3046,6 +3136,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -3162,6 +3256,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -3265,6 +3363,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -3401,6 +3503,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -3566,6 +3672,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -3669,6 +3779,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -3839,6 +3953,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -3942,6 +4060,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -4120,6 +4242,10 @@
           "named": true
         },
         {
+          "type": "struct_expression",
+          "named": true
+        },
+        {
           "type": "struct_literal",
           "named": true
         },
@@ -4231,6 +4357,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -4334,6 +4464,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -4508,6 +4642,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "struct_expression",
           "named": true
         },
         {
@@ -4705,6 +4843,40 @@
     }
   },
   {
+    "type": "struct_expression",
+    "named": true,
+    "fields": {
+      "effects": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "effect",
+            "named": true
+          },
+          {
+            "type": "effect_list",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "field_declaration",
+          "named": true
+        },
+        {
+          "type": "function_declaration",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "struct_literal",
     "named": true,
     "fields": {},
@@ -4821,6 +4993,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -4969,6 +5145,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -5207,6 +5387,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -5224,6 +5408,21 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "type_arguments",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "effect",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -5330,6 +5529,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {
@@ -5455,6 +5658,10 @@
             "named": true
           },
           {
+            "type": "struct_expression",
+            "named": true
+          },
+          {
             "type": "struct_literal",
             "named": true
           },
@@ -5562,6 +5769,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_expression",
             "named": true
           },
           {

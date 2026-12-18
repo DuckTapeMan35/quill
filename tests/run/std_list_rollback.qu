@@ -1,0 +1,21 @@
+// exit: 3
+// A list that grew in a call that failed is as it was before the call: the bigger buffer is undone,
+// and the list still has its old one
+std = @import("std");
+
+fn grow_then_fail(xs: &mut std.list.List(i64), gpa: Allocator) -> !void {
+    for (0..100) |i| {
+        try xs.append(gpa, i);
+    }
+    return error.Planned;
+}
+
+fn main(gpa: Allocator) -> !i64 {
+    xs: std.list.List(i64) = try std.list.List(i64).init(gpa);
+    try xs.append(gpa, 1);
+    try xs.append(gpa, 2);
+    grow_then_fail(&mut xs, gpa) catch {};
+    total: i64 = xs.len + xs.get(0) - xs.get(1) + xs.buffer.len - 8;
+    xs.deinit(gpa);
+    return total + 2;
+}

@@ -1,0 +1,8 @@
+// error: is only borrowed, so it can't be given to
+Buffer = struct {
+    items: own<[]i64>,
+};
+
+fn grow(b: &Buffer, gpa: Allocator) -> !void {
+    try gpa.realloc(b.items, 10);
+}

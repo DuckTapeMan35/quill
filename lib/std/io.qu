@@ -1,8 +1,9 @@
+fmt = @import("fmt.qu");
+
 // Declared by hand, since `@cImport` doesn't translate `void *` yet
 extern fn write(fd: c_int, bytes: [*c]const u8, count: usize) -> isize: [io];
 
-// Writes `text` to standard output. Unlike Zig's `std.debug.print` it doesn't format yet, and what
-// can't be written is dropped.
+// Writes textto standard output. It doesn't format and what can't written is dropped
 pub fn print(text: &[]u8) -> void: [io] {
     done: i64 = 0;
     while (done < text.len) {
@@ -13,4 +14,16 @@ pub fn print(text: &[]u8) -> void: [io] {
         }
         done += @intCast(wrote);
     }
+}
+
+pub fn print_int(n: i64) -> void: [io] {
+    buffer: [20]u8 = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    length: i64 = fmt.int(&mut buffer, n) catch 0;
+    print(&buffer[0..length]);
+}
+
+pub fn print_float(x: f64, decimals: i64) -> void: [io] {
+    buffer: [64]u8 = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    length: i64 = fmt.float(&mut buffer, x, decimals) catch 0;
+    print(&buffer[0..length]);
 }

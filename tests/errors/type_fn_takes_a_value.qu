@@ -1,0 +1,8 @@
+// error: a function that makes a type only takes types, but `n` isn't one
+fn Sized(n: i64) -> type {
+    return struct {
+        x: i64 = 0,
+    };
+}
+
+fn f(s: Sized(i64)) -> void {}

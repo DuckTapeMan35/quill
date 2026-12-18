@@ -1,0 +1,28 @@
+// exit: 0
+// stdout: 0 -1234 9223372036854775807 -9223372036854775808\n3.14 -0.50 2 10.0\n
+// `std.fmt` writes numbers as text, and `std.io` prints them
+std = @import("std");
+
+fn main() -> !i64: io {
+    std.io.print_int(0);
+    std.io.print(" ");
+    std.io.print_int(-1234);
+    std.io.print(" ");
+    std.io.print_int(9223372036854775807);
+    std.io.print(" ");
+    std.io.print_int(-9223372036854775807 - 1);
+    std.io.print("\n");
+    std.io.print_float(3.14159, 2);
+    std.io.print(" ");
+    std.io.print_float(-0.5, 2);
+    std.io.print(" ");
+    std.io.print_float(1.5, 0);
+    std.io.print(" ");
+    std.io.print_float(9.96, 1);
+    std.io.print("\n");
+    small: [3]u8 = .{ 0, 0, 0 };
+    std.fmt.int(&mut small, 1234) catch |e| switch (e) {
+        error.NoSpaceLeft => return 0,
+    };
+    return 1;
+}

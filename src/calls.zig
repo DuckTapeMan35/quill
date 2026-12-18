@@ -49,6 +49,8 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         if (f.compile_time()) continue;
         const body = f.body orelse continue;
         for (s.spreading.keys(), s.spreading.values()) |name, definitions| {
+            // The standard library can't say an effect a program defines, so it isn't held to one
+            if (in_std(f.name) and !in_std(name)) continue;
             if (!f.has_call_effect(name)) try s.check_undeclared(f, name, definitions.items, body);
         }
         for (f.effects) |e| if (s.promised.get(e.name)) |definitions| try s.check_promise(
@@ -58,6 +60,11 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
             body,
         );
     }
+}
+
+// No file of a program can be named `std`, so only the standard library's names start with `std.`
+fn in_std(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "std.");
 }
 
 const Kind = enum {

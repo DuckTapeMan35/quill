@@ -130,6 +130,10 @@ fn find_effect(effects: []const Effect, name: []const u8) ?Effect {
     return null;
 }
 
+fn computed(name: []const u8) bool {
+    return std.mem.indexOfScalar(u8, name, '(') == null and std.mem.indexOfAny(u8, name, " +-/%<>=!|") != null;
+}
+
 fn has_effect(effects: []const Effect, name: []const u8) bool {
     return find_effect(effects, name) != null;
 }
@@ -753,11 +757,9 @@ const Checker = struct {
         }
         if (declares) |x| {
             if (callee) |f| for (try c.leaves(f.returns, x)) |k| try env.put(c.arena, k, .just(.live));
-            if (callee) |f| if (f.builtin) |b| if (b == .alloc) try env.put(
-                c.arena,
-                try c.print("{s}[]", .{x}),
-                .just(.undefined),
-            );
+            if (callee) |f| if (f.builtin) |b| if (b == .alloc and !std.mem.eql(u8, call.args[1].name(), "0")) {
+                try env.put(c.arena, try c.print("{s}[]", .{x}), .just(.undefined));
+            };
             if (callee) |f| if (from_index(f)) |i| if (i < call.args.len) {
                 for (try c.ref_fields(f.returns, x)) |r| try c.bind(env, r.path, r.kind, call.args[i].name());
             };
@@ -836,7 +838,7 @@ const Checker = struct {
             const x = a.name();
             const held = c.ref_kind(x);
             const owned = (try c.leaves(p.effects, x)).len > 0;
-            if (held != null and owned) {
+            if (held != null and owned and !(held == .ref_mut and has_effect(p.effects, "keeps"))) {
                 try c.report(
                     try c.print("`{s}` is only borrowed, so it can't be given to `{s}`", .{ x, callee.name }),
                     try c.print("`{s}` takes ownership of it, and only the owner of a value can give it away", .{callee.name}),
@@ -896,7 +898,7 @@ const Checker = struct {
     fn check_aliasing(c: *Checker, env: Env, callee: *const FnDecl, args: []const Arg) Allocator.Error!void {
         for (args, 0..) |a, i| {
             for (args[i + 1 ..]) |b| {
-                if (!overlaps(a.name(), b.name())) continue;
+                if (!overlaps(a.name(), b.name()) or computed(a.name()) or computed(b.name())) continue;
                 if (!try c.exclusive_use(env, a) and !try c.exclusive_use(env, b)) continue;
                 try c.report(
                     try c.print("`{s}` is passed to `{s}` twice, as `{f}` and `{f}`", .{ a.name(), callee.name, a, b }),

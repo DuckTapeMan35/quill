@@ -34,7 +34,14 @@ pub const Program = struct {
     diagnostics: []const Diagnostic,
     instances: []const Instance = &.{},
     instance_calls: std.array_hash_map.String(InstanceCall) = .empty,
+    made_types: []const MadeType = &.{},
+    // `List(i64)` written as a call, as in `alloc.create(List(i64))`, by `call_key`: the struct it names
+    made_names: std.array_hash_map.String([]const u8) = .empty,
 };
+
+// The struct a function that makes types made for some types: `List(i64)`, from
+// `fn List(T: type) -> type { return struct { ... }; }`. `node` is the `struct { ... }`.
+pub const MadeType = struct { name: []const u8, node: ts.Node, bindings: []const Binding };
 
 // A generic function compiled for some types: `max<Point>`, from `fn max(T: [type, Ordered], ...)`
 pub const Instance = struct { name: []const u8, node: ts.Node, bindings: []const Binding };
@@ -60,16 +67,44 @@ pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Progr
     var machines: std.ArrayList(syntax.Machine) = .empty;
     var fns: std.ArrayList(FnDecl) = .empty;
     for (ms.list) |m| try lower_file(&l, m.tree.rootNode(), &structs, &machines, &fns);
-    // Each copy of a generic function is lowered once something calls it, in that order, and may call more
+    // Each copy of a generic function is lowered once something calls it, in that order, and may call
+    // more. Each struct a function makes has its methods lowered the same way, and they may name more.
     var next: usize = 0;
-    while (next < l.pending.items.len) : (next += 1) {
-        const instance = l.instances.get(l.pending.items[next]).?;
+    var next_made: usize = 0;
+    while (next < l.pending.items.len or next_made < l.made_types.items.len) {
+        if (next < l.pending.items.len) {
+            const instance = l.instances.get(l.pending.items[next]).?;
+            next += 1;
+            l.subst.clearRetainingCapacity();
+            for (instance.bindings) |b| try l.subst.put(arena, b.param, b.type);
+            l.naming = instance.name;
+            try fns.append(arena, try l.function(instance.node, null));
+            l.naming = null;
+            continue;
+        }
+        const made = l.made_types.items[next_made];
+        next_made += 1;
         l.subst.clearRetainingCapacity();
-        for (instance.bindings) |b| try l.subst.put(arena, b.param, b.type);
-        l.naming = instance.name;
-        try fns.append(arena, try l.function(instance.node, null));
+        for (made.bindings) |b| try l.subst.put(arena, b.param, b.type);
+        var fields: std.ArrayList(syntax.StructField) = .empty;
+        var j: u32 = 0;
+        while (made.node.namedChild(j)) |member| : (j += 1) {
+            switch (kind(member)) {
+                .field_declaration => try fields.append(arena, .{
+                    .name = l.text(member.childByFieldName("name").?),
+                    .effects = try l.field_effects(member, "effects"),
+                    .has_default = member.childByFieldName("default") != null,
+                }),
+                .function_declaration => try fns.append(arena, try l.function(member, made.name)),
+                else => {},
+            }
+        }
+        try structs.append(arena, .{
+            .name = made.name,
+            .fields = fields.items,
+            .effects = try l.field_effects(made.node, "effects"),
+        });
     }
-    l.naming = null;
     l.subst.clearRetainingCapacity();
     try structs.append(arena, .{ .name = syntax.allocator_type, .fields = &.{} });
     try fns.appendSlice(arena, l.builtins.values());
@@ -80,6 +115,8 @@ pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Progr
         .diagnostics = l.diagnostics.items,
         .instances = l.instances.values(),
         .instance_calls = l.instance_calls,
+        .made_types = l.made_types.items,
+        .made_names = l.made_names,
     };
 }
 
@@ -101,8 +138,10 @@ fn lower_file(
                 f.link_name = l.text(item.childByFieldName("name").?);
                 try fns.append(arena, f);
             },
-            // A generic function is lowered for each set of types it's called with
-            .function_declaration => if (!l.generics.contains(try l.global(item))) try fns.append(arena, try l.function(item, null)),
+            .function_declaration => {
+                const name = try l.global(item);
+                if (!l.generics.contains(name) and !l.type_fns.contains(name)) try fns.append(arena, try l.function(item, null));
+            },
             .struct_declaration => {
                 const owner = try l.global(item);
                 var fields: std.ArrayList(syntax.StructField) = .empty;
@@ -201,6 +240,7 @@ const Kind = enum {
     switch_expression,
     switch_statement,
     if_expression,
+    struct_expression,
     switch_arm,
     bare_assignment,
     negative,
@@ -247,6 +287,9 @@ const Lowerer = struct {
     bundles: std.array_hash_map.String(ts.Node) = .empty, // "storage" -> `storage = [db, log];`
     traits: std.array_hash_map.String(ts.Node) = .empty, // "Ordered" -> `Ordered = trait { ... };`
     generics: std.array_hash_map.String(ts.Node) = .empty, // "max" -> `fn max(T: [type, Ordered], ...)`
+    type_fns: std.array_hash_map.String(ts.Node) = .empty, // "List" -> `fn List(T: type) -> type { ... }`
+    made_types: std.ArrayList(MadeType) = .empty, // in the order they're first named
+    made_names: std.array_hash_map.String([]const u8) = .empty,
     methods: std.array_hash_map.String(ts.Node) = .empty, // "Point.less" -> its declaration
     returning: std.array_hash_map.String([]const Effect) = .empty, // "make" -> what it returns, for methods called on it
     // While a copy of a generic function is lowered: "T" -> "Point", and its name
@@ -278,6 +321,7 @@ const Lowerer = struct {
 
     // `Point` or `shapes.Point`, as it's named across the program
     fn struct_named(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
+        if (kind(node) == .call_expression) return l.made_by_call(node);
         if (kind(node) != .identifier and kind(node) != .field_expression) return null;
         if (kind(node) == .identifier) if (l.subst.get(l.text(node))) |t| return if (l.types.contains(t)) t else null;
         const found = try l.modules.resolve(l.arena, l.modules.of(node), l.text(node)) orelse return null;
@@ -298,14 +342,18 @@ const Lowerer = struct {
         // `T.less` in a copy made for `Point` is `Point.less`
         if (kind(node) == .field_expression) {
             const object = node.childByFieldName("value").?;
-            if (kind(object) == .identifier) if (l.subst.get(l.text(object))) |t| {
+            // `List(i64).init`: a function of the struct a function made
+            const owner = if (kind(object) == .identifier) l.subst.get(l.text(object)) else if (kind(object) == .call_expression) try l.made_by_call(object) else null;
+            if (owner) |t| {
                 const method = l.text(node.childByFieldName("field").?);
                 const name = try l.qualified(t, method);
-                if (!l.receivers.contains(name)) return .{
-                    .problem = try std.fmt.allocPrint(l.arena, "`{s}` has no method `{s}`", .{ t, method }),
-                };
+                if (!l.receivers.contains(name)) return .{ .problem = try std.fmt.allocPrint(
+                    l.arena,
+                    "`{s}` has no method `{s}`",
+                    .{ t, method },
+                ) };
                 return .{ .name = name };
-            };
+            }
         }
         if (kind(node) == .field_expression and !is_path(node.childByFieldName("value").?)) return null;
         const found = try l.modules.resolve(l.arena, l.modules.of(node), l.text(node)) orelse return null;
@@ -322,12 +370,165 @@ const Lowerer = struct {
 
     const Named = union(enum) { name: []const u8, problem: []const u8 };
 
+    // `List(i64)` written as a call, as the struct it names
+    fn made_by_call(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
+        const callee = node.childByFieldName("function").?;
+        if (!is_path(callee)) return null;
+        const found = try l.modules.resolve(l.arena, l.modules.of(node), l.text(callee)) orelse return null;
+        if (found != .function or !l.type_fns.contains(found.function)) return null;
+        const name = try l.typed(node, l.text(node));
+        try l.made_names.put(l.arena, try call_key(l.arena, l.current, l.modules.of(node).path, node.startByte()), name);
+        return name;
+    }
+
     // A type as written where `node` is, with its structs named as they are across the program
     fn typed(l: *Lowerer, node: ts.Node, written: []const u8) Allocator.Error![]const u8 {
         var problem: ?[]const u8 = null;
         const resolved = try l.modules.resolve_type(l.arena, l.modules.of(node), written, &problem);
         if (problem) |p| try l.report(node, p);
-        return replaced(l.arena, resolved, &l.subst);
+        const substituted = try replaced(l.arena, resolved, &l.subst);
+        if (std.mem.indexOfScalar(u8, substituted, '(') == null) return substituted;
+        return l.made_in(node, substituted);
+    }
+
+    // `List(i64)` where a type is written, as the struct `List` makes for `i64`. Each one is made the
+    // first time it's named, and the types it's given may be made too: `List(List(u8))`.
+    fn made_in(l: *Lowerer, node: ts.Node, written: []const u8) Allocator.Error![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        var i: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, written, i, '(')) |open| {
+            var start = open;
+            while (start > i and (is_name_char(written[start - 1]) or written[start - 1] == '.')) start -= 1;
+            try out.appendSlice(l.arena, written[i..start]);
+            var args: std.ArrayList([]const u8) = .empty;
+            var depth: usize = 0;
+            var from = open + 1;
+            var close = open;
+            while (close < written.len) : (close += 1) {
+                switch (written[close]) {
+                    '(', '<', '[' => depth += 1,
+                    ')', '>', ']' => {
+                        depth -= 1;
+                        if (depth == 0) break;
+                    },
+                    ',' => if (depth == 1) {
+                        try args.append(l.arena, try l.made_in(node, std.mem.trim(u8, written[from..close], " ")));
+                        from = close + 1;
+                    },
+                    else => {},
+                }
+            }
+            try args.append(l.arena, try l.made_in(node, std.mem.trim(u8, written[from..@min(close, written.len)], " ")));
+            try out.appendSlice(l.arena, try l.make_type(node, written[start..open], args.items));
+            i = @min(close + 1, written.len);
+        }
+        try out.appendSlice(l.arena, written[i..]);
+        return out.items;
+    }
+
+    // The struct `name` makes for `args`, named `List(i64)` across the program. Its fields, methods and
+    // what they return are known as soon as it's made; its methods are lowered after every file.
+    fn make_type(l: *Lowerer, node: ts.Node, name: []const u8, args: []const []const u8) Allocator.Error![]const u8 {
+        const made_name = try std.fmt.allocPrint(
+            l.arena,
+            "{s}({s})",
+            .{ name, try std.mem.join(l.arena, ", ", args) },
+        );
+        if (l.types.contains(made_name)) return made_name;
+        const decl = l.type_fns.get(name) orelse {
+            try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` isn't a function that makes a type", .{name}));
+            return made_name;
+        };
+        const made_struct = struct_made_by(decl) orelse {
+            try l.report(decl.childByFieldName("name").?, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` returns `type`, so its body is `return struct {{ ... }};`, or another type a function makes",
+                .{name},
+            ));
+            return made_name;
+        };
+        var declared_params: std.ArrayList(ts.Node) = .empty;
+        const declared = decl.childByFieldName("parameters").?;
+        var i: u32 = 0;
+        while (declared.namedChild(i)) |p| : (i += 1) {
+            if (kind(p) == .parameter) try declared_params.append(l.arena, p);
+        }
+        if (declared_params.items.len != args.len) {
+            try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` takes {d} type{s}, but is given {d}", .{
+                name, declared_params.items.len, if (declared_params.items.len == 1) "" else "s", args.len,
+            }));
+            return made_name;
+        }
+        var bindings: std.ArrayList(Binding) = .empty;
+        for (declared_params.items, args) |p, arg| {
+            const param = l.text(p.childByFieldName("name").?);
+            const effects = try l.field_effects(p, "effects");
+            if (!takes_a_type(effects)) {
+                try l.report(p, try std.fmt.allocPrint(
+                    l.arena,
+                    "a function that makes a type only takes types, but `{s}` isn't one",
+                    .{param},
+                ));
+                return made_name;
+            }
+            for (effects) |e| {
+                if (eql(e.name, "type")) continue;
+                if (!l.traits.contains(e.name)) {
+                    try l.report(p, try std.fmt.allocPrint(
+                        l.arena,
+                        "`{s}` is a type, so what else it says must be traits it has, and `{s}` isn't a trait",
+                        .{ param, e.name },
+                    ));
+                    return made_name;
+                }
+                if (try l.unfitting(arg, e.name)) |why| {
+                    try l.report(node, why);
+                    return made_name;
+                }
+            }
+            try bindings.append(l.arena, .{ .param = param, .type = arg });
+        }
+        const outer = l.subst;
+        l.subst = .empty;
+        defer l.subst = outer;
+        // `return HashMap(K, V, AutoContext(K));` names a type another function makes
+        if (kind(made_struct) != .struct_expression) {
+            for (bindings.items) |b| try l.subst.put(l.arena, b.param, b.type);
+            return l.typed(made_struct, l.text(made_struct));
+        }
+        try bindings.append(l.arena, .{ .param = "Self", .type = made_name });
+        try l.types.put(l.arena, made_name, {});
+        for (bindings.items) |b| try l.subst.put(l.arena, b.param, b.type);
+        var fields: std.ArrayList(syntax.StructField) = .empty;
+        var defaulted = true;
+        i = 0;
+        while (made_struct.namedChild(i)) |member| : (i += 1) {
+            switch (kind(member)) {
+                .field_declaration => {
+                    defaulted = defaulted and member.childByFieldName("default") != null;
+                    try fields.append(l.arena, .{
+                        .name = l.text(member.childByFieldName("name").?),
+                        .effects = try l.field_effects(member, "effects"),
+                        .has_default = member.childByFieldName("default") != null,
+                    });
+                },
+                .function_declaration => {
+                    const f = try l.signature(member);
+                    const method = try l.qualified(made_name, f.name);
+                    try l.receivers.put(l.arena, method, if (f.params.len == 0) null else .{
+                        .type = if (l.type_of(f.params[0].effects)) |v| v.type else null,
+                        .kind = ref_kind_of(f.params[0].effects),
+                    });
+                    try l.methods.put(l.arena, method, member);
+                    try l.returning.put(l.arena, method, f.returns);
+                },
+                else => {},
+            }
+        }
+        try l.fields.put(l.arena, made_name, fields.items);
+        if (defaulted) try l.defaulted.put(l.arena, made_name, {});
+        try l.made_types.append(l.arena, .{ .name = made_name, .node = made_struct, .bindings = bindings.items });
+        return made_name;
     }
 
     fn introduce(l: *Lowerer, node: ts.Node) Allocator.Error!void {
@@ -345,7 +546,9 @@ const Lowerer = struct {
             switch (kind(item)) {
                 .bundle_declaration => try l.bundles.put(l.arena, try l.global(item), item),
                 .trait_declaration => try l.traits.put(l.arena, try l.global(item), item),
-                .function_declaration => if (l.is_generic(item)) try l.generics.put(l.arena, try l.global(item), item),
+                .function_declaration => if (l.makes_type(item)) {
+                    try l.type_fns.put(l.arena, try l.global(item), item);
+                } else if (l.is_generic(item)) try l.generics.put(l.arena, try l.global(item), item),
                 else => {},
             }
         }
@@ -395,7 +598,7 @@ const Lowerer = struct {
         while (root.namedChild(i)) |item| : (i += 1) {
             if (kind(item) != .function_declaration and kind(item) != .extern_function) continue;
             const name = try l.global(item);
-            if (!l.generics.contains(name)) try l.returning.put(l.arena, name, (try l.signature(item)).returns);
+            if (!l.generics.contains(name) and !l.type_fns.contains(name)) try l.returning.put(l.arena, name, (try l.signature(item)).returns);
         }
     }
 
@@ -427,6 +630,12 @@ const Lowerer = struct {
         f.uses = l.uses.items;
         f.captures = l.captures.items;
         return f;
+    }
+
+    // `fn List(T: type) -> type`
+    fn makes_type(l: *Lowerer, node: ts.Node) bool {
+        const value = node.childByFieldName("return").?.childByFieldName("value") orelse return false;
+        return kind(value) == .effect and eql(l.text(value), "type");
     }
 
     // `fn max(T: [type, Ordered], ...)`
@@ -1460,7 +1669,17 @@ const Lowerer = struct {
         var args: std.ArrayList(Arg) = .empty;
         var func = l.text(callee);
         if (try l.function_named(callee)) |named| switch (named) {
-            .name => |name| func = name,
+            .name => |name| {
+                func = name;
+                // Codegen can't name the struct in `List(i64).init` from its text, so it's told
+                if (kind(callee) == .field_expression and kind(callee.childByFieldName("value").?) == .call_expression) {
+                    try l.instance_calls.put(
+                        l.arena,
+                        try call_key(l.arena, l.current, l.modules.of(node).path, node.startByte()),
+                        .{ .name = name, .types = &.{} },
+                    );
+                }
+            },
             .problem => |p| {
                 try l.report(callee, p);
                 return null;
@@ -1508,7 +1727,9 @@ const Lowerer = struct {
                 }
                 // A reference is passed on as it is; the checker compares its kind with the parameter's
                 const path = try l.reached(out, object, "methods are called on names, fields, items and what calls give") orelse return null;
-                try args.append(l.arena, if (v.is_ref) .{ .value = path } else Arg.of(receiver.kind, path));
+                // A reference is passed on as it is, and the checker compares its kind with the parameter's,
+                // except that a method that only reads is lent it again: `get` works on a `&mut self`
+                try args.append(l.arena, if (v.is_ref and receiver.kind != .ref) .{ .value = path } else Arg.of(receiver.kind, path));
             },
             else => {
                 try l.report(callee, "only named functions can be called for now");
@@ -1657,6 +1878,31 @@ const Lowerer = struct {
             const freed = try l.operand(out, args.items[0]) orelse return null;
             return .{ .func = f.name, .args = try l.arena.dupe(Arg, &.{ .{ .value = allocator }, freed }) };
         }
+        // `alloc.realloc(xs, n)` changes the owned slice in place, so its owner keeps it
+        if (eql(method, "realloc")) {
+            const found = if (args.items.len == 2) try l.allocator_fn(method, args.items) else null;
+            const f = found orelse {
+                try l.report(arguments, "`realloc` takes the owned slice to resize and its new length, such as `realloc(xs, n)`");
+                return null;
+            };
+            const items: Param = .{ .name = "items", .effects = try l.arena.dupe(Effect, &.{
+                .{
+                    .name = "own",
+                    .args = try l.arena.dupe([]const u8, &.{try std.fmt.allocPrint(l.arena, "[]{s}", .{f.item})}),
+                },
+                .{ .name = "keeps" },
+            }) };
+            const len: Param = .{ .name = "len", .effects = try l.arena.dupe(Effect, &.{.{ .name = "i64" }}) };
+            try l.builtin(.{
+                .name = f.name,
+                .params = try l.arena.dupe(Param, &.{ self, items, len }),
+                .effects = try l.arena.dupe(Effect, &.{.{ .name = "fails" }}),
+                .builtin = .{ .realloc = f.item },
+            });
+            const resized = try l.operand(out, args.items[0]) orelse return null;
+            const n = try l.operand(out, args.items[1]) orelse return null;
+            return .{ .func = f.name, .args = try l.arena.dupe(Arg, &.{ .{ .value = allocator }, resized, n }) };
+        }
         try l.report(node.childByFieldName("function").?, try std.fmt.allocPrint(
             l.arena,
             "`{s}` has no method `{s}`",
@@ -1685,9 +1931,12 @@ const Lowerer = struct {
             "{s}.destroy({s})",
             .{ syntax.allocator_type, v.type },
         ) };
-        if (!eql(method, "free") or !std.mem.startsWith(u8, v.type, "[]")) return null;
+        if ((!eql(method, "free") and !eql(method, "realloc")) or !std.mem.startsWith(u8, v.type, "[]")) return null;
         const item = v.type[2..];
-        return .{ .name = try std.fmt.allocPrint(l.arena, "{s}.free({s})", .{ syntax.allocator_type, item }), .item = item };
+        return .{
+            .name = try std.fmt.allocPrint(l.arena, "{s}.{s}({s})", .{ syntax.allocator_type, method, item }),
+            .item = item,
+        };
     }
 
     fn item_type(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
@@ -1860,6 +2109,10 @@ const Lowerer = struct {
             .orelse_expression => try l.fallback(out, l.text(node), node, null),
             .switch_expression => try l.choose(out, node, l.text(node), null),
             .if_expression => try l.branch(out, node, l.text(node), null),
+            .struct_expression => try l.report(
+                node,
+                "a `struct { ... }` is what a function that makes a type returns: `fn List(T: type) -> type { return struct { ... }; }`",
+            ),
             else => try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` isn't lowered yet", .{node.kind()})),
         }
     }
@@ -2189,6 +2442,7 @@ const Lowerer = struct {
     fn effect(l: *Lowerer, node: ts.Node) Allocator.Error!Effect {
         // A pointer is a type of its own: `*Path`
         if (node.childByFieldName("pointee") != null) return .{ .name = try l.typed(node, l.text(node)) };
+        if (node.childByFieldName("types") != null) return .{ .name = try l.typed(node, l.text(node)) };
         // `[4]Point`, `[]Point`, `[2]~File`: the whole text names the type
         if (node.childByFieldName("element")) |element| {
             const length = if (node.childByFieldName("length")) |n| l.text(n) else "";
@@ -2412,6 +2666,19 @@ fn pattern_value(arena: Allocator, text: []const u8, k: Kind) ?i128 {
         .char => if (syntax.unescape(arena, text) catch null) |bytes| (if (bytes.len == 1) bytes[0] else null) else null,
         else => null,
     };
+}
+
+// The `struct { ... }` in `return struct { ... };`, or the call in `return HashMap(K, V, Auto(K));`
+fn struct_made_by(decl: ts.Node) ?ts.Node {
+    const body = decl.childByFieldName("body").?;
+    var i: u32 = 0;
+    while (body.namedChild(i)) |s| : (i += 1) {
+        if (kind(s) == .comment) continue;
+        if (kind(s) != .return_statement) return null;
+        const value = s.namedChild(0) orelse return null;
+        return if (kind(value) == .struct_expression or kind(value) == .call_expression) value else null;
+    }
+    return null;
 }
 
 fn is_call_form(node: ts.Node) bool {

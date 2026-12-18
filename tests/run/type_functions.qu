@@ -1,0 +1,40 @@
+// exit: 91
+// A function that makes a type makes a struct for each set of types it's named with, here and in
+// another file, checking the traits it needs and making the types it's given first. An allocator can
+// make one too.
+boxes = @import("modules/boxes.qu");
+
+fn Pair(T: type) -> type {
+    return struct {
+        first: T,
+        second: T,
+
+        pub fn swapped(self: &Self) -> Pair(T) {
+            return .{ .first = self.second, .second = self.first };
+        }
+
+        pub fn sum(self: &Pair(T)) -> T {
+            return self.first + self.second;
+        }
+    };
+}
+
+Score = struct {
+    points: i64 = 0,
+
+    pub fn less(a: &Score, b: &Score) -> bool {
+        return a.points < b.points;
+    }
+};
+
+fn main(gpa: Allocator) -> !i64 {
+    p: Pair(i64) = .{ .first = 1, .second = 40 };
+    q: Pair(u8) = .{ .first = 1, .second = 0 };
+    total: i64 = p.swapped().first + p.sum() - 40 + @intCast(q.sum());
+    pair: boxes.Best(Score) = .{ .a = .{ .points = 30 }, .b = .{ .points = 12 } };
+    nested: boxes.Wrapped(boxes.Wrapped(i64)) = .{ .inner = .{ .inner = 12 } };
+    counter: own<*boxes.Counter(i64)> = try gpa.create(boxes.Counter(i64));
+    total += counter.n;
+    gpa.destroy(counter);
+    return total + pair.best().points + nested.get().get();
+}

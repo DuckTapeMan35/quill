@@ -1,0 +1,4 @@
+// error: `realloc` takes the owned slice to resize and its new length, such as `realloc(xs, n)`
+fn grow(xs: [own<[]i64>, keeps], gpa: Allocator) -> !void {
+    try gpa.realloc(xs);
+}

@@ -1,3 +1,8 @@
 // The standard library: Quill files like any other, installed next to the compiler and imported as
 // `@import("std")`. It's split by effect, so what does `io` is in `std.io`.
 pub io = @import("io.qu");
+pub heap = @import("heap.qu");
+pub mem = @import("mem.qu");
+pub list = @import("list.qu");
+pub hash_map = @import("hash_map.qu");
+pub fmt = @import("fmt.qu");

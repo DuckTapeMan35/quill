@@ -1,0 +1,139 @@
+// A map from keys to values, like Zig's `std.HashMap`: each key goes in the slot `Context.hash` gives
+// it, or the next free one after, and keys are compared with `Context.eql`. Whatever may allocate is
+// given the allocator, and `deinit` gives its memory back. Keys and values can't need cleanup yet.
+pub fn HashMap(K: type, V: type, Context: type) -> type {
+    return struct {
+        // Each slot's key and value mean something only where it's `used`
+        keys: own<[]K>,
+        values: own<[]V>,
+        used: own<[]bool>,
+        count: i64 = 0,
+
+        pub fn init(gpa: Allocator) -> !Self {
+            return .{ .keys = try gpa.alloc(K, 0), .values = try gpa.alloc(V, 0), .used = try gpa.alloc(bool, 0) };
+        }
+
+        pub fn deinit(self: [Self, frees], gpa: Allocator) -> void {
+            gpa.free(self.keys);
+            gpa.free(self.values);
+            gpa.free(self.used);
+        }
+
+        pub fn put(self: &mut Self, gpa: Allocator, key: K, value: V) -> !void {
+            // At most three slots in four are used, so a free one is never far
+            if ((self.count + 1) * 4 > self.used.len * 3) {
+                try self.grow(gpa);
+            }
+            i: i64 = self.slot(key);
+            if (!self.used[i]) {
+                self.count += 1;
+            }
+            self.used[i] = true;
+            self.keys[i] = key;
+            self.values[i] = value;
+        }
+
+        pub fn get(self: &Self, key: K) -> ?V {
+            if (self.count == 0) {
+                return null;
+            }
+            i: i64 = self.slot(key);
+            if (self.used[i]) {
+                return self.values[i];
+            }
+            return null;
+        }
+
+        pub fn contains(self: &Self, key: K) -> bool {
+            if (self.count == 0) {
+                return false;
+            }
+            return self.used[self.slot(key)];
+        }
+
+        // Takes `key` out. A key after it that couldn't go in its own slot moves back, so no key is
+        // ever past a free slot from where it belongs.
+        pub fn remove(self: &mut Self, key: K) -> bool {
+            if (self.count == 0) {
+                return false;
+            }
+            i: i64 = self.slot(key);
+            if (!self.used[i]) {
+                return false;
+            }
+            self.used[i] = false;
+            self.count -= 1;
+            j: i64 = (i + 1) % self.used.len;
+            while (self.used[j]) : (j = (j + 1) % self.used.len) {
+                home: i64 = self.home(self.keys[j]);
+                // It can move to `i` if `i` is between where it belongs and where it is, going round
+                if ((j > i && (home <= i || home > j)) || (j < i && home <= i && home > j)) {
+                    self.keys[i] = self.keys[j];
+                    self.values[i] = self.values[j];
+                    self.used[i] = true;
+                    self.used[j] = false;
+                    i = j;
+                }
+            }
+            return true;
+        }
+
+        fn home(self: &Self, key: K) -> i64 {
+            h: i64 = Context.hash(key) % self.used.len;
+            return if (h < 0) h + self.used.len else h;
+        }
+
+        // Where `key` is, or the free slot it would go in
+        fn slot(self: &Self, key: K) -> i64 {
+            i: i64 = self.home(key);
+            while (self.used[i] && !Context.eql(self.keys[i], key)) {
+                i = (i + 1) % self.used.len;
+            }
+            return i;
+        }
+
+        // Twice the slots, with every key put again where it now belongs
+        fn grow(self: &mut Self, gpa: Allocator) -> !void {
+            old_keys: own<[]K> = try gpa.dupe(K, &self.keys);
+            old_values: own<[]V> = try gpa.dupe(V, &self.values);
+            old_used: own<[]bool> = try gpa.dupe(bool, &self.used);
+            n: i64 = if (self.used.len == 0) 8 else self.used.len * 2;
+            try gpa.realloc(self.keys, n);
+            try gpa.realloc(self.values, n);
+            try gpa.realloc(self.used, n);
+            for (self.used) |&mut u| {
+                u.* = false;
+            }
+            for (old_used, old_keys, old_values) |was_used, k, v| {
+                if (was_used) {
+                    i: i64 = self.slot(k);
+                    self.used[i] = true;
+                    self.keys[i] = k;
+                    self.values[i] = v;
+                }
+            }
+            gpa.free(old_keys);
+            gpa.free(old_values);
+            gpa.free(old_used);
+        }
+    };
+}
+
+// Hashes and compares integer keys, as Zig's `AutoContext` does
+pub fn AutoContext(K: type) -> type {
+    return struct {
+        pub fn hash(key: K) -> i64 {
+            h: i64 = @intCast(key);
+            h = h * -7046029254386353131;
+            return h + h / 4294967296;
+        }
+
+        pub fn eql(a: K, b: K) -> bool {
+            return a == b;
+        }
+    };
+}
+
+pub fn AutoHashMap(K: type, V: type) -> type {
+    return HashMap(K, V, AutoContext(K));
+}

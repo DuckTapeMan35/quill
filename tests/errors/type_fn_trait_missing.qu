@@ -1,0 +1,17 @@
+// error: `Plain` isn't `Ordered`: it has no method `less`
+Ordered = trait {
+    fn less(a: &Self, b: &Self) -> bool;
+};
+
+fn Best(T: [type, Ordered]) -> type {
+    return struct {
+        a: T,
+        b: T,
+    };
+}
+
+Plain = struct {
+    x: i64 = 0,
+};
+
+fn f(b: Best(Plain)) -> void {}

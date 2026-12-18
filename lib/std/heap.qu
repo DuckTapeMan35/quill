@@ -1,0 +1,59 @@
+// Zig's own allocators, which the runtime keeps. As in Zig, whatever allocates is given an allocator,
+// and these make one from memory somewhere else. What they hand out is undone with the call that took
+// it, and so is making or closing one.
+extern fn quill_page() -> Allocator;
+extern fn quill_arena_init(parent: Allocator) -> [*c]u8;
+extern fn quill_arena_allocator(state: [*c]u8) -> Allocator;
+extern fn quill_arena_deinit(state: [*c]u8) -> void;
+extern fn quill_fixed_buffer_init(buffer: [*c]u8, len: usize) -> [*c]u8;
+extern fn quill_fixed_buffer_allocator(state: [*c]u8) -> Allocator;
+extern fn quill_fixed_buffer_deinit(state: [*c]u8) -> void;
+
+// Whole pages from the system for each allocation, like Zig's `std.heap.page_allocator`
+pub fn page() -> Allocator {
+    return quill_page();
+}
+
+// Takes memory from `parent` in growing chunks, and gives it all back at once in `deinit`. What its
+// allocator hands out must not be used after that.
+pub Arena = struct: own {
+    state: [*c]u8,
+
+    pub fn init(parent: Allocator) -> !~Arena {
+        state: [*c]u8 = quill_arena_init(parent);
+        if (state == null) {
+            return error.OutOfMemory;
+        }
+        return .{ .state = state };
+    }
+
+    pub fn allocator(self: &Arena) -> Allocator {
+        return quill_arena_allocator(self.state);
+    }
+
+    pub fn deinit(self: [~Arena, frees]) -> void {
+        quill_arena_deinit(self.state);
+    }
+};
+
+// Hands out parts of `buffer` until it's used up, then fails with `OutOfMemory`. The buffer must
+// outlive what's allocated from it.
+pub FixedBuffer = struct: own {
+    state: [*c]u8,
+
+    pub fn init(buffer: &mut []u8) -> !~FixedBuffer {
+        state: [*c]u8 = quill_fixed_buffer_init(buffer.ptr, @intCast(buffer.len));
+        if (state == null) {
+            return error.OutOfMemory;
+        }
+        return .{ .state = state };
+    }
+
+    pub fn allocator(self: &FixedBuffer) -> Allocator {
+        return quill_fixed_buffer_allocator(self.state);
+    }
+
+    pub fn deinit(self: [~FixedBuffer, frees]) -> void {
+        quill_fixed_buffer_deinit(self.state);
+    }
+};

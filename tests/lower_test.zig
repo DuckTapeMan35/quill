@@ -657,7 +657,7 @@ test "the receiver is the first parameter, whatever its name" {
         \\    pub fn size(bar: &Bar) -> void {}
         \\};
     , &.{
-        .{ .call = .{ .func = "Bar.size", .args = &.{.{ .value = "r" }} } },
+        .{ .call = .{ .func = "Bar.size", .args = &.{.{ .ref = "r" }} } },
     });
 }
 

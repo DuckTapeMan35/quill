@@ -1,0 +1,9 @@
+// error: `Pair` takes 1 type, but is given 2
+fn Pair(T: type) -> type {
+    return struct {
+        first: T,
+        second: T,
+    };
+}
+
+fn f(p: Pair(i64, u8)) -> void {}

@@ -1,0 +1,34 @@
+// exit: 0
+// `std.hash_map.AutoHashMap` keeps what's put in it as it grows, and finds what's left after half of it
+// is taken out
+std = @import("std");
+
+fn main(gpa: Allocator) -> !i64 {
+    squares: std.hash_map.AutoHashMap(i64, i64) = try std.hash_map.AutoHashMap(i64, i64).init(gpa);
+    for (0..1000) |i| {
+        try squares.put(gpa, i * 7919, i * i);
+    }
+    for (0..500) |i| {
+        if (!squares.remove(i * 2 * 7919)) {
+            squares.deinit(gpa);
+            return 1;
+        }
+    }
+    wrong: i64 = 0;
+    for (0..1000) |i| {
+        if (i % 2 == 0) {
+            if (squares.contains(i * 7919)) {
+                wrong += 1;
+            }
+        } else if ((squares.get(i * 7919) orelse -1) != i * i) {
+            wrong += 1;
+        }
+    }
+    try squares.put(gpa, 7919, 5);
+    if (wrong > 0 || squares.count != 500 || (squares.get(7919) orelse 0) != 5 || squares.remove(-3)) {
+        squares.deinit(gpa);
+        return 2;
+    }
+    squares.deinit(gpa);
+    return 0;
+}

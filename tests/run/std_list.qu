@@ -1,0 +1,29 @@
+// exit: 166
+// `std.list.List` grows as it's added to, and `std.mem` compares, searches and reverses slices
+std = @import("std");
+
+fn main(gpa: Allocator) -> !i64 {
+    xs: std.list.List(i64) = try std.list.List(i64).init(gpa);
+    for (0..10) |i| {
+        try xs.append(gpa, i);
+    }
+    more: [3]i64 = .{ 100, 200, 300 };
+    try xs.append_slice(gpa, &more);
+    try xs.insert(gpa, 0, -5);
+    removed: i64 = xs.ordered_remove(1);
+    last: i64 = xs.pop() orelse 0;
+    swapped: i64 = xs.swap_remove(0);
+    xs.set(0, 7);
+    total: i64 = 0;
+    view: &[]i64 = xs.items();
+    for (view) |x| {
+        total += x;
+    }
+    found: i64 = std.mem.index_of(i64, view, 200) orelse -1;
+    word: [5]u8 = .{ 'q', 'u', 'i', 'l', 'l' };
+    starts: bool = std.mem.starts_with(u8, &word, "qu");
+    std.mem.reverse(u8, &mut word);
+    same: bool = std.mem.eql(u8, &word, "lliuq");
+    xs.deinit(gpa);
+    return total + removed + last + swapped + found + (if (starts && same) 1000 else 0);
+}

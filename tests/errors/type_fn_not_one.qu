@@ -1,0 +1,6 @@
+// error: `Point` isn't a function that makes a type
+Point = struct {
+    x: i64 = 0,
+};
+
+fn f(p: Point(i64)) -> void {}

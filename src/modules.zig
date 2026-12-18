@@ -189,7 +189,9 @@ pub const Modules = struct {
                     problem.* = p;
                     try out.appendSlice(arena, name);
                 },
-                .function, .module, .states, .bundle, .trait, .effect => try out.appendSlice(arena, name),
+                // `List(i64)`: a function that makes a type, named as it is across the program
+                .function => |qualified| try out.appendSlice(arena, if (i < written.len and written[i] == '(') qualified else name),
+                .module, .states, .bundle, .trait, .effect => try out.appendSlice(arena, name),
             }
         }
         return out.items;

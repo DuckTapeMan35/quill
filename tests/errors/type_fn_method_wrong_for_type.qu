@@ -1,0 +1,13 @@
+// error: `+` needs two numbers of the same type, but got `bool` and `bool`
+fn Pair(T: type) -> type {
+    return struct {
+        first: T,
+        second: T,
+
+        pub fn sum(self: &Self) -> T {
+            return self.first + self.second;
+        }
+    };
+}
+
+fn f(p: Pair(bool)) -> void {}

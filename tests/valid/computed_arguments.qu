@@ -1,0 +1,17 @@
+// What's worked out from `self` before a call isn't `self` too, whichever side of it it's on
+Counter = struct {
+    n: i64 = 0,
+
+    pub fn add(self: &mut Counter, by: i64) -> void {
+        self.n += by;
+    }
+
+    pub fn added(by: i64, self: &mut Counter) -> void {
+        self.n += by;
+    }
+
+    pub fn twice(self: &mut Counter) -> void {
+        self.add(self.n * 2);
+        Counter.added(self.n + 1, self);
+    }
+};

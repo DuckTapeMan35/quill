@@ -172,6 +172,8 @@ module.exports = grammar({
 
     effect: ($) => choice(
       seq(field('name', choice($.identifier, $.scoped_name)), optional($.effect_arguments)),
+      // List(i64): the struct a function that makes types makes for `i64`
+      seq(field('name', choice($.identifier, $.scoped_name)), field('types', $.type_arguments)),
       seq('&', optional($.mutable), field('target', $.effect)),
       seq('~', field('owned', $.effect)),
       seq('*', field('pointee', $.effect)),
@@ -180,6 +182,8 @@ module.exports = grammar({
     ),
 
     constant: (_) => 'const',
+
+    type_arguments: ($) => seq('(', commaSep1($.effect), ')'),
 
     // `mul<100>` gives an effect a value, which must be known at compile time
     effect_arguments: ($) => seq('<', commaSep(choice($.effect, $.integer, $.negative, $.boolean, $.transition, $.offset)), '>'),
@@ -301,6 +305,7 @@ module.exports = grammar({
       $.try_expression,
       $.catch_expression,
       $.if_expression,
+      $.struct_expression,
       $.orelse_expression,
       $.switch_expression,
       $.struct_literal,
@@ -420,6 +425,16 @@ module.exports = grammar({
 
     // return error.TooBig;
     error_value: ($) => seq('error', '.', field('name', $.identifier)),
+
+    // struct { items: []T, len: i64 = 0, ... }   as in Zig, what a function that makes a type returns:
+    // `fn List(T: type) -> type { return struct { ... }; }`
+    struct_expression: ($) => seq(
+      'struct',
+      optional(seq(':', field('effects', choice($.effect_list, $.effect)))),
+      '{',
+      repeat(choice($.field_declaration, $.function_declaration)),
+      '}',
+    ),
 
     // .{ .x = 1, .y = 2 }
     struct_literal: ($) => seq('.', '{', commaSep($.field_initializer), '}'),

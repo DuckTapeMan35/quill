@@ -661,3 +661,86 @@ fn f(n: i64) -> i64 {
             consequence: (unary_expression
               value: (identifier))
             alternative: (identifier)))))))
+
+================================================================================
+Function that takes a type
+================================================================================
+
+fn Pair(T: type) -> type {
+    return struct {
+        first: T,
+
+        pub fn get(self: &Self) -> T {
+            return self.first;
+        }
+    };
+}
+
+fn f(p: own<Pair(i64)>, q: std.list.List(Pair(u8))) -> void {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        effects: (effect
+          name: (identifier))))
+    return: (return_spec
+      value: (effect
+        name: (identifier)))
+    body: (block
+      (return_statement
+        (struct_expression
+          (field_declaration
+            name: (identifier)
+            effects: (effect
+              name: (identifier)))
+          (function_declaration
+            name: (identifier)
+            parameters: (parameters
+              (parameter
+                name: (self)
+                effects: (effect
+                  target: (effect
+                    name: (identifier)))))
+            return: (return_spec
+              value: (effect
+                name: (identifier)))
+            body: (block
+              (return_statement
+                (field_expression
+                  value: (self)
+                  field: (identifier)))))))))
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        effects: (effect
+          name: (identifier)
+          (effect_arguments
+            (effect
+              name: (identifier)
+              types: (type_arguments
+                (effect
+                  name: (identifier)))))))
+      (parameter
+        name: (identifier)
+        effects: (effect
+          name: (scoped_name
+            (identifier)
+            (identifier)
+            (identifier))
+          types: (type_arguments
+            (effect
+              name: (identifier)
+              types: (type_arguments
+                (effect
+                  name: (identifier))))))))
+    return: (return_spec
+      value: (effect
+        name: (identifier)))
+    body: (block)))

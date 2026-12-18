@@ -1,0 +1,4 @@
+// error: a `struct { ... }` is what a function that makes a type returns
+fn f() -> void {
+    x: i64 = struct {};
+}

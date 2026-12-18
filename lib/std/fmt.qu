@@ -1,0 +1,70 @@
+// Numbers as text, as Zig's `std.fmt.bufPrint` writes them: each puts its text at the start of `buffer`
+// and returns how long it is, or fails with `NoSpaceLeft`.
+
+pub fn int(buffer: &mut []u8, n: i64) -> !i64 {
+    digits: [20]u8 = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    count: i64 = 0;
+    // A negative number is worked on as it is, since the smallest one has no positive
+    rest: i64 = n;
+    while (true) {
+        digit: i64 = rest % 10;
+        digits[count] = @intCast(if (digit < 0) 48 - digit else 48 + digit);
+        count += 1;
+        rest = rest / 10;
+        if (rest == 0) {
+            break;
+        }
+    }
+    length: i64 = if (n < 0) count + 1 else count;
+    if (length > buffer.len) {
+        return error.NoSpaceLeft;
+    }
+    at: i64 = 0;
+    if (n < 0) {
+        buffer[0] = '-';
+        at = 1;
+    }
+    while (count > 0) {
+        count -= 1;
+        buffer[at] = digits[count];
+        at += 1;
+    }
+    return length;
+}
+
+// `x` with `decimals` digits after the point, rounded to the nearest
+pub fn float(buffer: &mut []u8, x: f64, decimals: i64) -> !i64 {
+    scale: f64 = 1.0;
+    for (0..decimals) |i| {
+        scale *= 10.0;
+    }
+    negative: bool = x < 0.0;
+    rounded: f64 = (if (negative) -x else x) + 0.5 / scale;
+    whole: i64 = @intFromFloat(rounded);
+    at: i64 = 0;
+    if (negative) {
+        if (buffer.len == 0) {
+            return error.NoSpaceLeft;
+        }
+        buffer[0] = '-';
+        at = 1;
+    }
+    at += try int(&mut buffer[at..], whole);
+    if (decimals == 0) {
+        return at;
+    }
+    if (at + 1 + decimals > buffer.len) {
+        return error.NoSpaceLeft;
+    }
+    buffer[at] = '.';
+    at += 1;
+    fraction: f64 = rounded - @floatFromInt(whole);
+    for (0..decimals) |i| {
+        fraction *= 10.0;
+        digit: i64 = @intFromFloat(fraction);
+        buffer[at] = @intCast(48 + digit);
+        at += 1;
+        fraction -= @floatFromInt(digit);
+    }
+    return at;
+}

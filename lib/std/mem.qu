@@ -1,0 +1,62 @@
+// Comparing, copying and searching slices. As in Zig, each takes the items' type first.
+
+pub fn eql(T: type, a: &[]T, b: &[]T) -> bool {
+    if (a.len != b.len) {
+        return false;
+    }
+    for (a, b) |x, y| {
+        if (x != y) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Copies `source` to the start of `dest`, which must be at least as long
+pub fn copy(T: type, dest: &mut []T, source: &[]T) -> void {
+    for (source, 0..) |x, i| {
+        dest[i] = x;
+    }
+}
+
+pub fn set(T: type, dest: &mut []T, value: T) -> void {
+    for (dest) |&mut x| {
+        x.* = value;
+    }
+}
+
+pub fn index_of(T: type, items: &[]T, item: T) -> ?i64 {
+    for (items, 0..) |x, i| {
+        if (x == item) {
+            return i;
+        }
+    }
+    return null;
+}
+
+pub fn count(T: type, items: &[]T, item: T) -> i64 {
+    found: i64 = 0;
+    for (items) |x| {
+        if (x == item) {
+            found += 1;
+        }
+    }
+    return found;
+}
+
+pub fn starts_with(T: type, items: &[]T, prefix: &[]T) -> bool {
+    return prefix.len <= items.len && eql(T, &items[0..prefix.len], prefix);
+}
+
+pub fn ends_with(T: type, items: &[]T, suffix: &[]T) -> bool {
+    return suffix.len <= items.len && eql(T, &items[items.len - suffix.len..], suffix);
+}
+
+pub fn reverse(T: type, items: &mut []T) -> void {
+    i: i64 = 0;
+    while (i < items.len / 2) : (i += 1) {
+        x: T = items[i];
+        items[i] = items[items.len - 1 - i];
+        items[items.len - 1 - i] = x;
+    }
+}

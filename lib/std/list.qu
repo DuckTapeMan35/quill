@@ -1,0 +1,101 @@
+// A list that grows as items are added, like Zig's `std.ArrayList`: whatever may allocate is given the
+// allocator, and `deinit` gives its memory back. Its items can't need cleanup yet.
+pub fn List(T: type) -> type {
+    return struct {
+        // Its length is how many items there's room for; the first `len` are the list's
+        buffer: own<[]T>,
+        len: i64 = 0,
+
+        pub fn init(gpa: Allocator) -> !Self {
+            return .{ .buffer = try gpa.alloc(T, 0) };
+        }
+
+        pub fn init_capacity(gpa: Allocator, n: i64) -> !Self {
+            list: Self = try Self.init(gpa);
+            try list.ensure_capacity(gpa, n);
+            return list;
+        }
+
+        pub fn deinit(self: [Self, frees], gpa: Allocator) -> void {
+            gpa.free(self.buffer);
+        }
+
+        pub fn items(self: &Self) -> &[]T from<self> {
+            return &self.buffer[0..self.len];
+        }
+
+        pub fn get(self: &Self, i: i64) -> T {
+            return self.items()[i];
+        }
+
+        pub fn set(self: &mut Self, i: i64, item: T) -> void {
+            slots: &mut []T = &mut self.buffer[0..self.len];
+            slots[i] = item;
+        }
+
+        // Room for `n` items in all, growing by half again at least, so adding one at a time is cheap
+        pub fn ensure_capacity(self: &mut Self, gpa: Allocator, n: i64) -> !void {
+            if (n <= self.buffer.len) {
+                return;
+            }
+            grown: i64 = self.buffer.len + self.buffer.len / 2 + 8;
+            try gpa.realloc(self.buffer, if (grown > n) grown else n);
+        }
+
+        pub fn append(self: &mut Self, gpa: Allocator, item: T) -> !void {
+            try self.ensure_capacity(gpa, self.len + 1);
+            self.buffer[self.len] = item;
+            self.len += 1;
+        }
+
+        pub fn append_slice(self: &mut Self, gpa: Allocator, more: &[]T) -> !void {
+            try self.ensure_capacity(gpa, self.len + more.len);
+            for (more) |x| {
+                self.buffer[self.len] = x;
+                self.len += 1;
+            }
+        }
+
+        // Puts `item` at `i`, moving the ones after it along
+        pub fn insert(self: &mut Self, gpa: Allocator, i: i64, item: T) -> !void {
+            try self.ensure_capacity(gpa, self.len + 1);
+            j: i64 = self.len;
+            while (j > i) : (j -= 1) {
+                self.buffer[j] = self.buffer[j - 1];
+            }
+            self.buffer[i] = item;
+            self.len += 1;
+        }
+
+        pub fn pop(self: &mut Self) -> ?T {
+            if (self.len == 0) {
+                return null;
+            }
+            self.len -= 1;
+            return self.buffer[self.len];
+        }
+
+        // Takes out the item at `i`, moving the ones after it back
+        pub fn ordered_remove(self: &mut Self, i: i64) -> T {
+            item: T = self.get(i);
+            j: i64 = i;
+            while (j + 1 < self.len) : (j += 1) {
+                self.buffer[j] = self.buffer[j + 1];
+            }
+            self.len -= 1;
+            return item;
+        }
+
+        // Takes out the item at `i`, putting the last one in its place
+        pub fn swap_remove(self: &mut Self, i: i64) -> T {
+            item: T = self.get(i);
+            self.buffer[i] = self.buffer[self.len - 1];
+            self.len -= 1;
+            return item;
+        }
+
+        pub fn clear(self: &mut Self) -> void {
+            self.len = 0;
+        }
+    };
+}

@@ -238,6 +238,7 @@ pub const Builtin = union(enum) {
     alloc: []const u8,
     dupe: []const u8,
     free: []const u8,
+    realloc: []const u8,
 };
 
 pub const FnDecl = struct {

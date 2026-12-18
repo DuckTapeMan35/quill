@@ -1,0 +1,34 @@
+pub Ordered = trait {
+    fn less(a: &Self, b: &Self) -> bool;
+};
+
+// The larger of two values, kept together
+pub fn Best(T: [type, Ordered]) -> type {
+    return struct {
+        a: T,
+        b: T,
+
+        pub fn best(self: &Self) -> T {
+            if (T.less(&self.a, &self.b)) {
+                return self.b;
+            }
+            return self.a;
+        }
+    };
+}
+
+pub fn Wrapped(T: type) -> type {
+    return struct {
+        inner: T,
+
+        pub fn get(self: &Self) -> T {
+            return self.inner;
+        }
+    };
+}
+
+pub fn Counter(T: type) -> type {
+    return struct {
+        n: T = 7,
+    };
+}

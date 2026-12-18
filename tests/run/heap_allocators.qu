@@ -1,0 +1,42 @@
+// exit: 100
+// Zig's allocators from `std.heap`: an arena over the system's pages, and a fixed buffer. Opening one in
+// a call that fails is undone with it.
+std = @import("std");
+
+Point = struct {
+    x: i64 = 1,
+};
+
+fn open_and_fail(parent: Allocator) -> !void {
+    arena: ~std.heap.Arena = try std.heap.Arena.init(parent);
+    a: Allocator = arena.allocator();
+    xs: own<[]i64> = try a.alloc(i64, 1000);
+    a.free(xs);
+    arena.deinit();
+    return error.Planned;
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    open_and_fail(alloc) catch {};
+    arena: ~std.heap.Arena = try std.heap.Arena.init(std.heap.page());
+    a: Allocator = arena.allocator();
+    xs: own<[]i64> = try a.alloc(i64, 100);
+    for (xs, 0..) |&mut x, i| {
+        x.* = i;
+    }
+    total: i64 = xs[99];
+    a.free(xs);
+    arena.deinit();
+    buffer: own<[]u8> = try alloc.alloc(u8, 64);
+    for (buffer) |&mut b| {
+        b.* = 0;
+    }
+    fixed: ~std.heap.FixedBuffer = try std.heap.FixedBuffer.init(&mut buffer);
+    f: Allocator = fixed.allocator();
+    p: own<*Point> = try f.create(Point);
+    total += p.x;
+    f.destroy(p);
+    fixed.deinit();
+    alloc.free(buffer);
+    return total;
+}

@@ -15,7 +15,7 @@ pub const Output = struct { ir: []const u8, diagnostics: []const Diagnostic };
 pub fn generate(arena: Allocator, ms: *const modules.Modules, program: lower.Program) Allocator.Error!Output {
     var g: Gen = .{ .arena = arena, .modules = ms, .program = program };
     for (ms.list) |m| try g.collect_struct_nodes(m.tree.rootNode());
-    g.subst.clearRetainingCapacity();
+    for (program.made_types) |made| try g.struct_nodes.put(arena, made.name, made.node);
     for (program.structs) |st| try g.struct_type(st);
     try g.out.appendSlice(arena, runtime_decls);
     for (program.structs) |st| if (try g.reaches_struct(st.name)) try g.reach_fn(st);
@@ -50,6 +50,16 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, program: lower.Pro
         for (instance.bindings) |b| try g.subst.put(arena, b.param, b.type);
         try g.compile(instance.node, g.find_fn(instance.name).?, instance.name);
     }
+    // And each struct a function makes has its methods compiled the same way
+    for (program.made_types) |made| {
+        g.subst.clearRetainingCapacity();
+        for (made.bindings) |b| try g.subst.put(arena, b.param, b.type);
+        var j: u32 = 0;
+        while (made.node.namedChild(j)) |member| : (j += 1) {
+            if (kind(member) == .function_declaration) try g.function(member, made.name);
+        }
+    }
+    g.subst.clearRetainingCapacity();
     // One runner for each function used as an undo, however many functions it undoes
     var runners: std.StringHashMapUnmanaged(void) = .empty;
     for (program.fns) |f| if (f.undo()) |name| if (!runners.contains(name)) {
@@ -446,7 +456,10 @@ const Gen = struct {
                 try g.terminate("ret void", .{});
             },
             // Items start undefined, and the checker makes sure each is written before it's read
-            .alloc => try g.return_slice(try g.allocate_items(size, alignment, "%p.len"), "%p.len"),
+            .alloc => {
+                try g.unless_empty("%p.len", .slice);
+                try g.return_slice(try g.allocate_items(size, alignment, "%p.len"), "%p.len");
+            },
             .dupe => {
                 const from: Place = .{
                     .ptr = try g.slot("from", .{ .slice = try g.boxed(t) }),
@@ -455,6 +468,7 @@ const Gen = struct {
                 };
                 try g.emit("store {{ ptr, i64 }} %p.items, ptr {s}", .{from.ptr});
                 const len = try g.slice_part(from, 1);
+                try g.unless_empty(len, .slice);
                 const p = try g.allocate_items(size, alignment, len);
                 const bytes = try g.fresh("t");
                 try g.emit("{s} = mul i64 {s}, {s}", .{ bytes, len, size });
@@ -468,15 +482,91 @@ const Gen = struct {
                     .shared = false,
                 };
                 try g.emit("store {{ ptr, i64 }} %p.value, ptr {s}", .{items.ptr});
+                const len = try g.slice_part(items, 1);
+                try g.unless_empty(len, .none);
                 const bytes = try g.fresh("t");
-                try g.emit("{s} = mul i64 {s}, {s}", .{ bytes, try g.slice_part(items, 1), size });
+                try g.emit("{s} = mul i64 {s}, {s}", .{ bytes, len, size });
                 try g.emit("call void @quill_destroy(ptr %p.self, ptr {s}, i64 {s}, i64 {s})", .{ try g.slice_part(items, 0), bytes, alignment });
                 try g.terminate("ret void", .{});
+            },
+            // `items` becomes `len` long, keeping what fits, with the rest undefined; where there's no
+            // memory for it, it's left as it was. The old items are freed as `free` would.
+            .realloc => {
+                const old: Place = .{ .ptr = "%p.items", .ty = .{ .slice = try g.boxed(t) }, .shared = true };
+                const old_ptr = try g.slice_part(old, 0);
+                const old_len = try g.slice_part(old, 1);
+                const to_empty = try g.fresh("empty");
+                const grow = try g.fresh("grow");
+                const copied = try g.fresh("copied");
+                const empty = try g.fresh("t");
+                try g.emit("{s} = icmp eq i64 %p.len, 0", .{empty});
+                try g.terminate("br i1 {s}, label {s}, label {s}", .{ empty, to_empty, grow });
+                try g.label(to_empty);
+                try g.terminate("br label {s}", .{copied});
+                try g.label(grow);
+                const bytes = try g.fresh("t");
+                try g.emit("{s} = mul i64 %p.len, {s}", .{ bytes, size });
+                const p = try g.fresh("t");
+                try g.emit("{s} = call ptr @quill_create(ptr %p.self, i64 {s}, i64 {s})", .{ p, bytes, alignment });
+                const missing = try g.fresh("t");
+                try g.emit("{s} = icmp eq ptr {s}, null", .{ missing, p });
+                const made = try g.fresh("made");
+                const out_of_memory = try g.fresh("oom");
+                try g.terminate("br i1 {s}, label {s}, label {s}", .{ missing, out_of_memory, made });
+                try g.label(out_of_memory);
+                try g.terminate("ret i16 {d}", .{try g.error_code("OutOfMemory")});
+                try g.label(made);
+                const shorter = try g.fresh("t");
+                try g.emit("{s} = icmp ult i64 {s}, %p.len", .{ shorter, old_len });
+                const keeping = try g.fresh("t");
+                try g.emit("{s} = select i1 {s}, i64 {s}, i64 %p.len", .{ keeping, shorter, old_len });
+                const kept_bytes = try g.fresh("t");
+                try g.emit("{s} = mul i64 {s}, {s}", .{ kept_bytes, keeping, size });
+                try g.emit("call void @llvm.memcpy.p0.p0.i64(ptr {s}, ptr {s}, i64 {s}, i1 false)", .{ p, old_ptr, kept_bytes });
+                const from_grow = g.block;
+                try g.terminate("br label {s}", .{copied});
+                try g.label(copied);
+                const items = try g.fresh("t");
+                try g.emit("{s} = phi ptr [ null, {s} ], [ {s}, {s} ]", .{ items, to_empty, p, from_grow });
+                const had = try g.fresh("t");
+                try g.emit("{s} = icmp ne i64 {s}, 0", .{ had, old_len });
+                const free_old = try g.fresh("free");
+                const done = try g.fresh("done");
+                try g.terminate("br i1 {s}, label {s}, label {s}", .{ had, free_old, done });
+                try g.label(free_old);
+                const old_bytes = try g.fresh("t");
+                try g.emit("{s} = mul i64 {s}, {s}", .{ old_bytes, old_len, size });
+                try g.emit("call void @quill_destroy(ptr %p.self, ptr {s}, i64 {s}, i64 {s})", .{ old_ptr, old_bytes, alignment });
+                try g.terminate("br label {s}", .{done});
+                try g.label(done);
+                try g.save(old);
+                const with_ptr = try g.fresh("t");
+                try g.emit("{s} = insertvalue {{ ptr, i64 }} zeroinitializer, ptr {s}, 0", .{ with_ptr, items });
+                const slice = try g.fresh("t");
+                try g.emit("{s} = insertvalue {{ ptr, i64 }} {s}, i64 %p.len, 1", .{ slice, with_ptr });
+                try g.emit("store {{ ptr, i64 }} {s}, ptr %p.items", .{slice});
+                try g.terminate("ret i16 0", .{});
             },
         }
         try g.out.appendSlice(g.arena, try g.print("define {s} {s}({s}) {{\nentry:\n{s}{s}}}\n\n", .{
             try g.return_llvm(f), try g.symbol(f), try g.param_list(f, true), g.allocas.items, g.body.items,
         }));
+    }
+
+    // As in Zig, no items take no memory, so the allocator isn't asked: an empty slice is returned, or
+    // nothing is freed
+    fn unless_empty(g: *Gen, len: []const u8, gives: enum { slice, none }) Allocator.Error!void {
+        const empty = try g.fresh("t");
+        try g.emit("{s} = icmp eq i64 {s}, 0", .{ empty, len });
+        const nothing = try g.fresh("empty");
+        const some = try g.fresh("some");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ empty, nothing, some });
+        try g.label(nothing);
+        switch (gives) {
+            .slice => try g.return_slice("null", "0"),
+            .none => try g.terminate("ret void", .{}),
+        }
+        try g.label(some);
     }
 
     // Fails with `OutOfMemory`, returning `failed` beside the error
@@ -1876,24 +1966,35 @@ const Gen = struct {
     fn allocator_method(g: *Gen, node: ts.Node, method: []const u8) Allocator.Error!?[]const u8 {
         const arg = first_argument(node) orelse return null;
         if (takes_type(method)) {
-            const t = if (kind(arg) == .identifier and g.subst.contains(g.text(arg)))
-                g.subst.get(g.text(arg)).?
-            else if (try g.resolved(arg)) |found| switch (found) {
+            const t = if (kind(arg) == .identifier and g.subst.contains(g.text(arg))) g.subst.get(g.text(arg)).? else if (kind(arg) == .call_expression) try g.made_name(arg) else if (try g.resolved(arg)) |found| switch (found) {
                 .structure => |name| name,
                 else => g.text(arg),
             } else g.text(arg);
             return try g.print("{s}.{s}({s})", .{ syntax.allocator_type, method, t });
         }
         const p = try g.place(arg) orelse return null;
-        if (eql(method, "free") and p.ty == .slice) return g.free_for(p.ty.slice.*);
+        if ((eql(method, "free") or eql(method, "realloc")) and p.ty == .slice) return g.slice_fn(method, p.ty.slice.*);
         if (p.ty != .ref) return null;
         return try g.print("{s}.destroy({s})", .{ syntax.allocator_type, p.ty.ref.structure });
     }
 
-    // `c_long` and `i64` items are laid out alike, so either one's `free` frees them
-    fn free_for(g: *Gen, item: Ty) Allocator.Error!?[]const u8 {
-        for (g.program.fns) |f| if (f.builtin) |b| if (b == .free) {
-            if (same(try g.named_ty(b.free) orelse continue, item)) return f.name;
+    // `Pair(T)` written as a call, as lowering named the struct it made
+    fn made_name(g: *Gen, node: ts.Node) Allocator.Error![]const u8 {
+        const key = try lower.call_key(
+            g.arena,
+            if (g.self) |s| s.name else "",
+            g.modules.of(node).path,
+            node.startByte(),
+        );
+        return g.program.made_names.get(key) orelse g.text(node);
+    }
+
+    // `c_long` and `i64` items are laid out alike, so either one's `free` or `realloc` does for both
+    fn slice_fn(g: *Gen, method: []const u8, item: Ty) Allocator.Error!?[]const u8 {
+        for (g.program.fns) |f| if (f.builtin) |b| switch (b) {
+            .free => |t| if (eql(method, "free") and same(try g.named_ty(t) orelse continue, item)) return f.name,
+            .realloc => |t| if (eql(method, "realloc") and same(try g.named_ty(t) orelse continue, item)) return f.name,
+            else => {},
         };
         return null;
     }
