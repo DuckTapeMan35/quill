@@ -2,15 +2,29 @@ fmt = @import("fmt.qu");
 
 // Declared by hand, since `@cImport` doesn't translate `void *` yet
 extern fn write(fd: c_int, bytes: [*c]const u8, count: usize) -> isize: [io];
+extern fn puts(text: [*c]const u8) -> c_int: [io];
 
 // Writing to standard output is `stdout`, and to standard error `stderr`. Each spreads to callers as
-// `io` does, so a program says which it can write to: `-> void: [std.io.stdout, io]`.
+// `io` does, so a program says which it can write to: `-> void: [std.io.stdout, io]`. An extern is the C
+// function it names, so a program's own `write` or `puts` counts too.
 pub fn writing_out(text: symbol<&[]u8>) -> void: effect<spreads<stdout>> {
     write_all(1, text);
 }
 
+pub fn writing_out_in_c(bytes: symbol<[*c]const u8>, count: symbol<usize>) -> void: effect<spreads<stdout>> {
+    write(1, bytes, count);
+}
+
+pub fn putting(text: symbol<[*c]const u8>) -> void: effect<spreads<stdout>> {
+    puts(text);
+}
+
 pub fn writing_err(text: symbol<&[]u8>) -> void: effect<spreads<stderr>> {
     write_all(2, text);
+}
+
+pub fn writing_err_in_c(bytes: symbol<[*c]const u8>, count: symbol<usize>) -> void: effect<spreads<stderr>> {
+    write(2, bytes, count);
 }
 
 // What can't be written is dropped
@@ -63,14 +77,15 @@ fn flushing(w: symbol<&mut Writer>) -> void: Flush<written -> flushed> {
     w.waiting = false;
 }
 
-// Standard output, written in as few calls as `buffer` allows. Nothing says what state a `Writer` is in
-// unless it's declared with `Flush`, and its methods need that:
+// Standard output, written in as few calls as `buffer` allows. Its fields are private, so only its
+// methods take it from one state to another. Nothing says what state a `Writer` is in unless it's
+// declared with `Flush`, and its methods need that:
 //
 //     out: [std.io.Writer, std.io.Flush] = std.io.Writer.init(&mut bytes);
 pub Writer = struct {
-    buffer: &mut []u8,
-    used: i64 = 0,
-    waiting: bool = false,
+    buffer: [&mut []u8, private],
+    used: [i64, private] = 0,
+    waiting: [bool, private] = false,
 
     pub fn init(buffer: &mut []u8) -> Writer from<buffer> {
         return .{ .buffer = buffer };

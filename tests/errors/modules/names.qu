@@ -1,0 +1,8 @@
+// Imported by the alias tests
+shapes = @import("shapes.qu");
+
+pub Spot = shapes.Point;
+Hidden = shapes.Point;
+pub Loop = Round;
+Round = Loop;
+pub Gone = Missing;

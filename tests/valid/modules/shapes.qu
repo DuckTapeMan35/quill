@@ -1,0 +1,8 @@
+// Imported by `modules/names.qu`
+pub Square = struct {
+    side: i64 = 2,
+
+    pub fn area(self: &Square) -> i64 {
+        return self.side * self.side;
+    }
+};

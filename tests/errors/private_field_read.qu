@@ -1,0 +1,7 @@
+// error: `count` of `modules.tally.Tally` is private, so only the file that declares `modules.tally.Tally` can use it
+tally = @import("modules/tally.qu");
+
+fn main() -> i64 {
+    t: tally.Tally = .{};
+    return t.count;
+}

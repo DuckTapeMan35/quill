@@ -1,0 +1,9 @@
+// error: `faking` defines a `std.io.Flush` transition, but only the file that declares `std.io.Flush` can
+// Otherwise any call could be made to count as a flush
+std = @import("std");
+
+fn noop(w: &mut std.io.Writer) -> void {}
+
+fn faking(w: symbol<&mut std.io.Writer>) -> void: std.io.Flush<written -> flushed> {
+    noop(w);
+}

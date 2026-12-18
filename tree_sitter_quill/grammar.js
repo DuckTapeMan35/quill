@@ -31,7 +31,16 @@ module.exports = grammar({
   rules: {
     source_file: ($) => repeat($._item),
 
-    _item: ($) => choice($.function_declaration, $.extern_function, $.struct_declaration, $.states_declaration, $.bundle_declaration, $.trait_declaration, $.import_declaration),
+    _item: ($) => choice(
+      $.function_declaration,
+      $.extern_function,
+      $.struct_declaration,
+      $.states_declaration,
+      $.bundle_declaration,
+      $.trait_declaration,
+      $.import_declaration,
+      $.alias_declaration
+    ),
 
     // shapes = @import("shapes.qu");   as in Zig, a file is a namespace of what it declares `pub`. Nothing
     // at the top of a file can be changed, so unlike Zig nothing there says `const`.
@@ -40,6 +49,15 @@ module.exports = grammar({
       field('name', $.identifier),
       '=',
       field('value', $.builtin_call),
+      ';',
+    ),
+
+    // Writer = std.io.Writer;   another name for a declaration, as Zig's `const Writer = std.io.Writer;`
+    alias_declaration: ($) => seq(
+      optional(field('visibility', 'pub')),
+      field('name', $.identifier),
+      '=',
+      field('value', choice($.identifier, $.scoped_name)),
       ';',
     ),
 

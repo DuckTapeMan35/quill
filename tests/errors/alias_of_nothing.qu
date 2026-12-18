@@ -1,0 +1,7 @@
+// error: `Gone` is an alias of `Missing`, which
+names = @import("modules/names.qu");
+
+fn main() -> i64 {
+    p: names.Gone = .{};
+    return 0;
+}

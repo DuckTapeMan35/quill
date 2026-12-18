@@ -1,0 +1,7 @@
+// A `pub` alias can be used from other files, and is followed from the file that declares it
+names = @import("modules/names.qu");
+
+fn main() -> i64 {
+    s: names.Shape = .{};
+    return s.area();
+}

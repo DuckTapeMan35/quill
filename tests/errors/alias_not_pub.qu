@@ -1,0 +1,7 @@
+// error: `Hidden` isn't `pub`
+names = @import("modules/names.qu");
+
+fn main() -> i64 {
+    p: names.Hidden = .{};
+    return p.get();
+}

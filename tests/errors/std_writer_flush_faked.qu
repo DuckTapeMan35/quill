@@ -1,0 +1,7 @@
+// error: `waiting` of `std.io.Writer` is private
+// Only `Writer`'s own methods take it from one state to another
+std = @import("std");
+
+fn finish(out: [&mut std.io.Writer, std.io.Flush<_ -> flushed>]) -> void {
+    out.waiting = false;
+}

@@ -1,0 +1,10 @@
+// A private field can only be used by the file that declares its struct, so what it means is kept
+// there. Other files use the struct's methods, and leave the field to its default in a literal.
+tally = @import("modules/tally.qu");
+
+fn main() -> i64 {
+    t: tally.Tally = .{ .name = "seats" };
+    t.add(2);
+    u: tally.Tally = tally.started(3);
+    return t.total() + u.total() + t.name.len;
+}

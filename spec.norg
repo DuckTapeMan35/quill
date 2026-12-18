@@ -85,15 +85,24 @@
     its path from the importing file's directory.
   - What a file declares `pub` can be used from other files: `shapes.area(...)`, `shapes.Point`,
     `shapes.Point.new(...)`, in expressions and in types (`own<*shapes.Point>`). Functions, structs,
-    methods and externs need `pub` to be used outside their file; fields never do.
+    methods and externs need `pub` to be used outside their file; methods and externs need `pub`
+    to be used outside their file. Fields don't, unless they're marked `private`: `waiting: [bool, private] = false`
+    can only be used by the file that declares its struct, to read it, write it or give it
+    in a struct literal.
   - `pub show = @import("show.qu");` passes an import on: `shapes.show.putchar(...)`.
+  - `Writer = std.io.Writer;` is an alias: another name for a declaration, as Zig's
+    `const Writer = std.io.Writer;`. It can name a function, struct, state, effect, bundle, trait or
+    function that makes a type, and is used as that would be: `Flush<_ -> written>`, `List(i64)`,
+    `Writer.init(...)`. What it names is found from its own file, so it can't reach what that file
+    can't, and `pub` passes it on.
   - A file is read once however many files import it, and imports can go in circles.
   - Imports can't reach above the directory of the file being built.
   - Inside the compiler, everything a file declares is named after its path from there:
     `modules/shapes.qu`'s `area` is `modules.shapes.area`. The file being built keeps its names as
     written.
   - An extern is named after its file like anything else, but linked by its own name, so two files can
-    declare the same C function.
+    declare the same C function. A definition that calls an extern is done by a call to any extern
+    that names the same C function.
 
 * C types
   Quill has Zig's C types, so values pass to C and back unchanged. They're sized as C has them on
@@ -166,7 +175,8 @@
     `-> void: [std.io.stdout, io]`.
   - `std.io.Writer` buffers standard output. It's declared `out: [std.io.Writer, std.io.Flush]`, its
     methods need that, and it must be flushed before it goes out of scope. A helper says what it leaves
-    behind: `std.io.Flush<_ -> written>`, or `<_ -> flushed>` if it flushes.
+    behind: `std.io.Flush<_ -> written>`, or `<_ -> flushed>` if it flushes. Its fields are private,
+    so only its methods change its state.
   - `std.mem.wiped` is an effect on values: a function that says `key: [&mut []u8, std.mem.wiped]`
     calls `std.mem.wipe(key)` on every path that succeeds.
   - `std.heap.page()` is the system's pages, a `static<Allocator>`. `Arena` and `FixedBuffer` are written
@@ -849,6 +859,8 @@
     given, and `-> void: Lock<a -> b>` on the call. The body runs at compile time, and the operations on
     the symbol, in order, are what going from `a` to `b` means. A transition only exists at compile time,
     so it can't be called. It applies only to values of its symbol's type, so each type can have its own.
+    Only the file that declares the states can define their transitions, so what each state means is
+    kept there.
   - *Values in transitions.* In `Conn<retrying<n> -> retrying<n - 1>>`, each value the transition is given
     is named in the state it starts from, which is how it's given. The state it goes to can work one out
     with `+` or `-` and an integer. If the new value doesn't fit the state's type, the transition can't

@@ -220,6 +220,12 @@ const System = struct {
             try s.print("`{f}` takes a value from one state to another, but `{s}` isn't declared with `states`", .{ effects.fmt_effect(t), t.name }),
             null,
         );
+        // What a state means is the business of the file that declares it, as a private field's is
+        const home = if (std.mem.lastIndexOfScalar(u8, m.name, '.')) |dot| m.name[0..dot] else "";
+        if (!eql(home, f.module)) return s.report(
+            try s.print("`{s}` defines a `{s}` transition, but only the file that declares `{s}` can", .{ f.name, m.name, m.name }),
+            null,
+        );
         const reported = s.diagnostics.items.len;
         var transitions: usize = 0;
         for (f.effects) |e| if (e.args.len == 1 and is_transition(e.args[0])) {

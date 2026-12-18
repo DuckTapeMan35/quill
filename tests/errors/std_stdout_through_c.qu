@@ -1,0 +1,7 @@
+// error: `shout` can do `std.io.stdout`: it does what `std.io.putting` defines
+std = @import("std");
+c = @cImport(@cInclude("stdio.h"));
+
+fn shout() -> void: [io] {
+    c.puts("hi");
+}

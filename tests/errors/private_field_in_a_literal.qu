@@ -1,0 +1,7 @@
+// error: `count` of `modules.tally.Tally` is private
+tally = @import("modules/tally.qu");
+
+fn main() -> i64 {
+    t: tally.Tally = .{ .count = 5 };
+    return t.total();
+}

@@ -16,7 +16,8 @@ pub const Module = struct {
     untranslated: std.StringArrayHashMapUnmanaged([]const u8) = .empty, // what C declares that can't be used yet, and why
 
     pub const Import = struct { id: []const u8, public: bool };
-    pub const Decl = struct { kind: enum { function, structure, states, bundle, effect, trait }, public: bool };
+    // `target`: what an alias names, as written in its file
+    pub const Decl = struct { kind: enum { function, structure, states, bundle, trait, effect, alias }, public: bool, target: []const u8 = "" };
 
     pub fn qualify(m: *const Module, arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
         if (m.id.len == 0) return name;
@@ -111,6 +112,11 @@ pub const Modules = struct {
     // `area`, `Point`, `Point.new`, `shapes.area`, `shapes.Point.new`, as written in `from`. Null when the
     // first name isn't declared at the top of `from`, so it's something local.
     pub fn resolve(ms: *const Modules, arena: Allocator, from: *const Module, written: []const u8) Allocator.Error!?Found {
+        return ms.resolve_through(arena, from, written, 0);
+    }
+
+    // `aliases`: how many have been followed to get here, so one that names itself ends
+    fn resolve_through(ms: *const Modules, arena: Allocator, from: *const Module, written: []const u8, aliases: usize) Allocator.Error!?Found {
         var at = from;
         var names = std.mem.splitScalar(u8, written, '.');
         var first = true;
@@ -131,14 +137,31 @@ pub const Modules = struct {
                 return .{ .problem = try std.fmt.allocPrint(arena, "`{s}` declares no `{s}`", .{ at.path, name }) };
             };
             if (crossed and !d.public) return .{ .problem = try hidden(arena, name, at) };
+            // What an alias names is found from its own file, with the rest of what's written after it
+            if (d.kind == .alias) {
+                if (aliases == max_aliases) return .{ .problem = try std.fmt.allocPrint(
+                    arena,
+                    "`{s}` is an alias that comes back to itself",
+                    .{name},
+                ) };
+                const through = if (rest.len == 0) d.target else try std.fmt.allocPrint(arena, "{s}.{s}", .{ d.target, rest });
+                return try ms.resolve_through(arena, at, through, aliases + 1) orelse .{
+                    .problem = try std.fmt.allocPrint(arena, "`{s}` is an alias of `{s}`, which `{s}` doesn't declare", .{
+                        name,
+                        d.target,
+                        at.path,
+                    }),
+                };
+            }
             const qualified = try at.qualify(arena, name);
             if (rest.len == 0) return switch (d.kind) {
                 .function => .{ .function = qualified },
                 .structure => .{ .structure = qualified },
                 .states => .{ .states = qualified },
                 .bundle => .{ .bundle = qualified },
-                .effect => .{ .effect = qualified },
                 .trait => .{ .trait = qualified },
+                .effect => .{ .effect = qualified },
+                .alias => unreachable,
             };
             if (d.kind != .structure or std.mem.indexOfScalar(u8, rest, '.') != null) {
                 return .{ .problem = try std.fmt.allocPrint(arena, "`{s}` has no `{s}`", .{ name, rest }) };
@@ -203,6 +226,8 @@ pub const Modules = struct {
         return owner.public or owner.module == from;
     }
 };
+
+const max_aliases = 16;
 
 fn hidden(arena: Allocator, name: []const u8, m: *const Module) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(arena, "`{s}` isn't `pub` in `{s}`", .{ name, m.path });
@@ -421,6 +446,12 @@ fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList([]const 
             try m.decls.put(arena, name, .{ .kind = .bundle, .public = public });
         } else if (kind_is(item, "trait_declaration")) {
             try m.decls.put(arena, name, .{ .kind = .trait, .public = public });
+        } else if (kind_is(item, "alias_declaration")) {
+            try m.decls.put(arena, name, .{
+                .kind = .alias,
+                .public = public,
+                .target = m.text(item.childByFieldName("value").?),
+            });
         }
     }
     // An effect may have several definitions, and is public if one of them is. One of them can be
@@ -432,7 +463,7 @@ fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList([]const 
         } else switch (d.value_ptr.kind) {
             .effect => d.value_ptr.public = d.value_ptr.public or e.public,
             .function => {},
-            .structure, .states, .bundle, .trait => try problem_at(
+            .structure, .states, .bundle, .trait, .alias => try problem_at(
                 arena,
                 problems,
                 m,

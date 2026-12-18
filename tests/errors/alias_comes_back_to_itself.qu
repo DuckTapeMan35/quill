@@ -1,0 +1,7 @@
+// error: `Loop` is an alias that comes back to itself
+names = @import("modules/names.qu");
+
+fn main() -> i64 {
+    p: names.Loop = .{};
+    return 0;
+}

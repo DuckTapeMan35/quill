@@ -1,0 +1,18 @@
+// Imported by the `private_field_*` tests
+pub Tally = struct {
+    name: static<&[]u8> = "votes",
+    count: [i64, private] = 0,
+
+    pub fn add(self: &mut Tally, n: i64) -> void {
+        self.count += n;
+    }
+
+    pub fn total(self: &Tally) -> i64 {
+        return self.count;
+    }
+};
+
+// The file that declares `Tally` can use its private fields anywhere
+pub fn started(n: i64) -> Tally {
+    return .{ .count = n };
+}

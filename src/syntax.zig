@@ -175,6 +175,7 @@ pub const StructField = struct {
     name: []const u8,
     effects: []const Effect,
     has_default: bool = false,
+    private: bool = false, // `waiting: [bool, private]`: only its struct's file can name it
 };
 
 // `Conn = states { closed: [start, end], retrying: u8, open };`
@@ -189,6 +190,7 @@ pub const StructDecl = struct {
     name: []const u8,
     fields: []const StructField = &.{},
     effects: []const Effect = &.{}, // `File = struct: own { ... }`: on every value of it
+    module: []const u8 = "", // the file that declares it, as `std.io`
 
     pub fn is_owned(st: StructDecl) bool {
         for (st.effects) |e| {
@@ -283,6 +285,7 @@ pub const FnDecl = struct {
     builtin: ?Builtin = null,
     link_name: ?[]const u8 = null, // an extern's name as C knows it, whichever file declares it
     made: bool = false, // a copy for type arguments, whose call effects are worked out
+    module: []const u8 = "", // the file that declares it, as `std.io`
 
     // `of`: null for a range
     pub const Captured = struct { name: []const u8, kind: Arg.Kind = .value, of: ?Expr = null, unwraps: bool = false };

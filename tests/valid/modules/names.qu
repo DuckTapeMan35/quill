@@ -1,0 +1,5 @@
+// Imported by `aliases_from_another_file.qu`
+shapes = @import("shapes.qu");
+
+pub Shape = shapes.Square;
+Hidden = shapes.Square;

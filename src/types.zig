@@ -337,6 +337,17 @@ const System = struct {
         try s.diagnostics.append(s.arena, .{ .where = s.where, .message = message, .help = help });
     }
 
+    // A private field is its struct's own business: what it means is kept by the file that declares it
+    fn check_private(s: *System, st: StructDecl, field: syntax.StructField) Allocator.Error!void {
+        if (!field.private) return;
+        const f = s.current orelse return;
+        if (std.mem.eql(u8, f.module, st.module)) return;
+        try s.report(
+            try s.print("`{s}` of `{s}` is private, so only the file that declares `{s}` can use it", .{ field.name, st.name, st.name }),
+            null,
+        );
+    }
+
     fn find_struct(s: *System, name: []const u8) ?StructDecl {
         for (s.structs) |st| {
             if (std.mem.eql(u8, st.name, name)) return st;
@@ -691,7 +702,10 @@ const System = struct {
                     try s.report(try s.print("`{s}` has no fields, so it has no `{s}`", .{ t.base(), f.name }), null);
                     return null;
                 };
-                if (find_field(st, f.name)) |field| return s.declared_type(field.effects);
+                if (find_field(st, f.name)) |field| {
+                    try s.check_private(st, field);
+                    return s.declared_type(field.effects);
+                }
                 try s.report(try s.print("`{s}` has no field `{s}`", .{ st.name, f.name }), null);
                 return null;
             },
@@ -1188,6 +1202,7 @@ const System = struct {
                 _ = try s.type_of(f.value, null);
                 continue;
             };
+            try s.check_private(st, field);
             const field_type = s.declared_type(field.effects);
             const got = try s.type_of(f.value, field_type) orelse continue;
             const ft = field_type orelse continue;

@@ -1,0 +1,9 @@
+// error: `Secret` isn't `pub`
+// An alias can't make public what its target's file keeps to itself
+Hidden = shapes.Secret;
+shapes = @import("modules/shapes.qu");
+
+fn main() -> i64 {
+    s: Hidden = .{};
+    return s.x;
+}

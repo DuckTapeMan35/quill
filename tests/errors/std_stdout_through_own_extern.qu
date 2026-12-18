@@ -1,0 +1,10 @@
+// error: `sneaky` can do `std.io.stdout`: it does what `std.io.writing_out_in_c` defines
+// An extern is the C function it names, whichever file declares it
+std = @import("std");
+
+extern fn write(fd: c_int, bytes: [*c]const u8, count: usize) -> isize: [io];
+
+fn sneaky() -> void: [io] {
+    text: &[]u8 = "hi\n";
+    n: isize = write(1, text.ptr, @intCast(text.len));
+}

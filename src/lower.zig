@@ -94,16 +94,13 @@ pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Progr
             var fields: std.ArrayList(syntax.StructField) = .empty;
             var j: u32 = 0;
             while (made.node.namedChild(j)) |member| : (j += 1) {
-                if (kind(member) == .field_declaration) try fields.append(arena, .{
-                    .name = l.text(member.childByFieldName("name").?),
-                    .effects = try l.field_effects(member, "effects"),
-                    .has_default = member.childByFieldName("default") != null,
-                });
+                if (kind(member) == .field_declaration) try fields.append(arena, try l.struct_field(member));
             }
             try structs.append(arena, .{
                 .name = made.name,
                 .fields = fields.items,
                 .effects = try l.field_effects(made.node, "effects"),
+                .module = l.modules.of(made.node).id,
             });
             continue;
         }
@@ -163,11 +160,7 @@ fn lower_file(
                 var j: u32 = 0;
                 while (item.namedChild(j)) |member| : (j += 1) {
                     switch (kind(member)) {
-                        .field_declaration => try fields.append(arena, .{
-                            .name = l.text(member.childByFieldName("name").?),
-                            .effects = try l.field_effects(member, "effects"),
-                            .has_default = member.childByFieldName("default") != null,
-                        }),
+                        .field_declaration => try fields.append(arena, try l.struct_field(member)),
                         .function_declaration => if (l.is_generic(member)) {
                             try l.report(member.childByFieldName("name").?, try std.fmt.allocPrint(
                                 arena,
@@ -184,6 +177,7 @@ fn lower_file(
                     .name = owner,
                     .fields = fields.items,
                     .effects = try l.field_effects(item, "effects"),
+                    .module = l.modules.of(item).id,
                 });
             },
             .states_declaration => {
@@ -445,7 +439,10 @@ const Lowerer = struct {
                     else => {},
                 }
             }
-            try args.append(l.arena, try l.made_in(node, std.mem.trim(u8, written[from..@min(close, written.len)], " ")));
+            try args.append(
+                l.arena,
+                try l.made_in(node, std.mem.trim(u8, written[from..@min(close, written.len)], " ")),
+            );
             try out.appendSlice(l.arena, try l.make_type(node, written[start..open], args.items));
             i = @min(close + 1, written.len);
         }
@@ -538,11 +535,7 @@ const Lowerer = struct {
             switch (kind(member)) {
                 .field_declaration => {
                     defaulted = defaulted and member.childByFieldName("default") != null;
-                    try fields.append(l.arena, .{
-                        .name = l.text(member.childByFieldName("name").?),
-                        .effects = try l.field_effects(member, "effects"),
-                        .has_default = member.childByFieldName("default") != null,
-                    });
+                    try fields.append(l.arena, try l.struct_field(member));
                 },
                 .function_declaration => {
                     const f = try l.signature(member);
@@ -606,13 +599,9 @@ const Lowerer = struct {
             var j: u32 = 0;
             while (item.namedChild(j)) |member| : (j += 1) {
                 if (kind(member) != .field_declaration) continue;
-                const has_default = member.childByFieldName("default") != null;
-                defaulted = defaulted and has_default;
-                try fields.append(l.arena, .{
-                    .name = l.text(member.childByFieldName("name").?),
-                    .effects = try l.field_effects(member, "effects"),
-                    .has_default = has_default,
-                });
+                const field = try l.struct_field(member);
+                defaulted = defaulted and field.has_default;
+                try fields.append(l.arena, field);
             }
             try l.fields.put(l.arena, name, fields.items);
             if (defaulted) try l.defaulted.put(l.arena, name, {});
@@ -652,6 +641,7 @@ const Lowerer = struct {
     // Methods are named after their struct: `deinit` in `Bar` is `Bar.deinit`
     fn function(l: *Lowerer, node: ts.Node, owner: ?[]const u8) Allocator.Error!FnDecl {
         var f = try l.signature(node);
+        f.module = l.modules.of(node).id;
         f.name = l.naming orelse if (owner) |o| try l.qualified(o, f.name) else try l.global(node);
         // A copy is given its types where it's named, so it takes none
         if (l.naming != null) f.params = try l.without_types(f.params);
@@ -2674,6 +2664,21 @@ const Lowerer = struct {
             });
         }
         return out.items;
+    }
+
+    // `waiting: [bool, private] = false,`: only the file that declares the struct can name it
+    fn struct_field(l: *Lowerer, member: ts.Node) Allocator.Error!syntax.StructField {
+        var effects: std.ArrayList(Effect) = .empty;
+        var private = false;
+        for (try l.field_effects(member, "effects")) |e| {
+            if (eql(e.name, "private") and e.args.len == 0) private = true else try effects.append(l.arena, e);
+        }
+        return .{
+            .name = l.text(member.childByFieldName("name").?),
+            .effects = effects.items,
+            .has_default = member.childByFieldName("default") != null,
+            .private = private,
+        };
     }
 
     fn field_effects(l: *Lowerer, node: ts.Node, field: []const u8) Allocator.Error![]const Effect {

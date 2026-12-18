@@ -12,6 +12,7 @@ const StructDecl = syntax.StructDecl;
 
 pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
     var s: System = .{ .arena = arena, .fns = fns, .diagnostics = diagnostics };
+    try s.link_externs();
     var first: std.StringHashMapUnmanaged(*const FnDecl) = .empty;
     for (fns) |*f| if (f.defines()) |name| {
         s.where = try s.print("fn {s}", .{f.name});
@@ -82,6 +83,7 @@ pub fn work_out(arena: Allocator, written: []const FnDecl) Allocator.Error![]con
     // What's wrong with a definition is reported once, by `check`
     var unread: std.ArrayList(Diagnostic) = .empty;
     var s: System = .{ .arena = arena, .fns = fns, .diagnostics = &unread };
+    try s.link_externs();
     for (fns) |*f| if (f.spreads()) {
         const d = try s.spreading.getOrPut(arena, f.defines().?);
         if (!d.found_existing) d.value_ptr.* = .empty;
@@ -153,6 +155,10 @@ const Keeping = struct {
 
 const KeepingExits = struct { breaks: std.ArrayList(Keeping) = .empty, continues: std.ArrayList(Keeping) = .empty };
 
+// An extern's name, as `std.io.write`, to the C function it names
+const Links = std.StringHashMapUnmanaged([]const u8);
+const no_links: Links = .empty;
+
 // A spreading effect's definition: its operations, with its parameters standing for anything
 const Definition = struct { function: *const FnDecl, ops: []const Expr, any: []const []const u8 };
 
@@ -166,7 +172,7 @@ const Progress = struct {
         if (a.step != b.step) return false;
         for (a.bound, b.bound) |x, y| {
             if ((x == null) != (y == null)) return false;
-            if (x) |e| if (!matches(e, y.?, &.{}, &.{})) return false;
+            if (x) |e| if (!matches(&no_links, e, y.?, &.{}, &.{})) return false;
         }
         return true;
     }
@@ -193,6 +199,7 @@ const System = struct {
     promise: Effect = undefined,
     ways: []const Way = &.{},
     keeping_loops: std.ArrayList(KeepingExits) = .empty,
+    links: Links = .empty,
 
     fn print(s: *System, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(s.arena, fmt, args);
@@ -203,6 +210,10 @@ const System = struct {
             if (std.mem.eql(u8, d.where, s.where) and std.mem.eql(u8, d.message, message)) return;
         }
         try s.diagnostics.append(s.arena, .{ .where = s.where, .message = message, .help = help });
+    }
+
+    fn link_externs(s: *System) Allocator.Error!void {
+        for (s.fns) |f| if (f.body == null) if (f.link_name) |c| try s.links.put(s.arena, f.name, c);
     }
 
     fn only_on_calls(s: *System, list: []const Effect) Allocator.Error!void {
@@ -575,7 +586,7 @@ const System = struct {
                 try add(s.arena, &next, p);
                 if (p.step == d.ops.len) continue;
                 const bound = try s.arena.dupe(?Expr, p.bound);
-                if (!matches(d.ops[p.step], part, d.any, bound)) continue;
+                if (!matches(&s.links, d.ops[p.step], part, d.any, bound)) continue;
                 if (p.step + 1 == d.ops.len) s.completed = true;
                 try add(s.arena, &next, .{ .step = p.step + 1, .bound = bound });
             }
@@ -645,11 +656,11 @@ fn what_it_does(stmt: Stmt) []const u8 {
 
 // `op` is a definition's, where each of `any` stands for whatever is there in `e`: the same thing
 // wherever it's named again in `op`
-fn matches(op: Expr, e: Expr, any: []const []const u8, bound: []?Expr) bool {
+fn matches(links: *const Links, op: Expr, e: Expr, any: []const []const u8, bound: []?Expr) bool {
     const eql = std.mem.eql;
     if (op == .name) for (any, bound) |name, *b| {
         if (!eql(u8, op.name, name)) continue;
-        if (b.*) |earlier| return matches(earlier, e, &.{}, &.{});
+        if (b.*) |earlier| return matches(links, earlier, e, &.{}, &.{});
         b.* = e;
         return true;
     };
@@ -666,32 +677,50 @@ fn matches(op: Expr, e: Expr, any: []const []const u8, bound: []?Expr) bool {
                 .null => true,
             };
         },
-        .field => |f| return e == .field and eql(u8, f.name, e.field.name) and matches(f.value, e.field.value, any, bound),
-        .borrow => |b| return e == .borrow and b.exclusive == e.borrow.exclusive and matches(b.value, e.borrow.value, any, bound),
-        .deref => |d| return e == .deref and matches(d.*, e.deref.*, any, bound),
-        .unary => |u| return e == .unary and eql(u8, u.op, e.unary.op) and matches(u.value, e.unary.value, any, bound),
-        .binary => |b| return e == .binary and eql(
-            u8,
-            b.op,
-            e.binary.op,
-        ) and
+        .field => |f| return e == .field and eql(u8, f.name, e.field.name) and matches(
+            links,
+            f.value,
+            e.field.value,
+            any,
+            bound,
+        ),
+        .borrow => |b| return e == .borrow and b.exclusive == e.borrow.exclusive and matches(
+            links,
+            b.value,
+            e.borrow.value,
+            any,
+            bound,
+        ),
+        .deref => |d| return e == .deref and matches(links, d.*, e.deref.*, any, bound),
+        .unary => |u| return e == .unary and eql(u8, u.op, e.unary.op) and matches(
+            links,
+            u.value,
+            e.unary.value,
+            any,
+            bound,
+        ),
+        .binary => |b| return e == .binary and eql(u8, b.op, e.binary.op) and
             matches(
+                links,
                 b.left,
                 e.binary.left,
                 any,
                 bound,
             ) and matches(
+            links,
             b.right,
             e.binary.right,
             any,
             bound,
         ),
         .index => |x| return e == .index and matches(
+            links,
             x.value,
             e.index.value,
             any,
             bound,
         ) and matches(
+            links,
             x.index,
             e.index.index,
             any,
@@ -699,26 +728,30 @@ fn matches(op: Expr, e: Expr, any: []const []const u8, bound: []?Expr) bool {
         ),
         .part => |x| {
             if (e != .part or !matches(
+                links,
                 x.value,
                 e.part.value,
                 any,
                 bound,
             ) or !matches(
+                links,
                 x.start,
                 e.part.start,
                 any,
                 bound,
             )) return false;
             if (x.end == null or e.part.end == null) return x.end == null and e.part.end == null;
-            return matches(x.end.?, e.part.end.?, any, bound);
+            return matches(links, x.end.?, e.part.end.?, any, bound);
         },
-        .conversion => |c| return e == .conversion and c.to == e.conversion.to and matches(c.value, e.conversion.value, any, bound),
-        .fallback => |f| return e == .fallback and matches(
-            f.value,
-            e.fallback.value,
+        .conversion => |c| return e == .conversion and c.to == e.conversion.to and matches(
+            links,
+            c.value,
+            e.conversion.value,
             any,
             bound,
-        ) and matches(
+        ),
+        .fallback => |f| return e == .fallback and matches(links, f.value, e.fallback.value, any, bound) and matches(
+            links,
             f.other,
             e.fallback.other,
             any,
@@ -728,16 +761,16 @@ fn matches(op: Expr, e: Expr, any: []const []const u8, bound: []?Expr) bool {
         .call => |c| {
             if (e != .call) return false;
             const func = c.func orelse return false;
-            if (!same_function(func, e.call.func orelse return false)) return false;
+            if (!same_function(links, func, e.call.func orelse return false)) return false;
             if ((c.receiver == null) != (e.call.receiver == null)) return false;
-            if (c.receiver) |receiver| if (!matches(receiver.*, e.call.receiver.?.*, any, bound)) return false;
-            return all_match(c.args, e.call.args, any, bound);
+            if (c.receiver) |receiver| if (!matches(links, receiver.*, e.call.receiver.?.*, any, bound)) return false;
+            return all_match(links, c.args, e.call.args, any, bound);
         },
-        .array_literal => |items| return e == .array_literal and all_match(items, e.array_literal, any, bound),
+        .array_literal => |items| return e == .array_literal and all_match(links, items, e.array_literal, any, bound),
         .struct_literal => |fields| {
             if (e != .struct_literal or fields.len != e.struct_literal.len) return false;
             for (fields, e.struct_literal) |a, b| {
-                if (!eql(u8, a.name, b.name) or !matches(a.value, b.value, any, bound)) return false;
+                if (!eql(u8, a.name, b.name) or !matches(links, a.value, b.value, any, bound)) return false;
             }
             return true;
         },
@@ -745,10 +778,12 @@ fn matches(op: Expr, e: Expr, any: []const []const u8, bound: []?Expr) bool {
     }
 }
 
-// An allocator's `create`, `alloc`, `dupe` and `realloc` are one function each, whatever type they're
-// for and whether they're an arena's: `Allocator.alloc(u8)` is `Allocator.alloc(i64) in an arena`
-fn same_function(a: []const u8, b: []const u8) bool {
+// An extern is the C function it names, whichever file declares it. An allocator's `create`, `alloc`,
+// `dupe` and `realloc` are one function each, whatever type they're for and whether they're an
+// arena's: `Allocator.alloc(u8)` is `Allocator.alloc(i64) in an arena`.
+fn same_function(links: *const Links, a: []const u8, b: []const u8) bool {
     if (std.mem.eql(u8, a, b)) return true;
+    if (links.get(a)) |c| if (links.get(b)) |other| return std.mem.eql(u8, c, other);
     const prefix = syntax.allocator_type ++ ".";
     if (!std.mem.startsWith(u8, a, prefix) or !std.mem.startsWith(u8, b, prefix)) return false;
     const ma = a[prefix.len .. std.mem.indexOfScalar(u8, a, '(') orelse a.len];
@@ -756,10 +791,10 @@ fn same_function(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, ma, mb);
 }
 
-fn all_match(a: []const Expr, b: []const Expr, any: []const []const u8, bound: []?Expr) bool {
+fn all_match(links: *const Links, a: []const Expr, b: []const Expr, any: []const []const u8, bound: []?Expr) bool {
     if (a.len != b.len) return false;
     for (a, b) |x, y| {
-        if (!matches(x, y, any, bound)) return false;
+        if (!matches(links, x, y, any, bound)) return false;
     }
     return true;
 }
