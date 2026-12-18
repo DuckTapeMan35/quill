@@ -128,10 +128,11 @@ const Kind = enum {
     catch_expression,
     orelse_expression,
     switch_expression,
+    if_expression,
     switch_statement,
     switch_arm,
     arm_return,
-    arm_assignment,
+    bare_assignment,
     range,
     other,
     negative,
@@ -168,6 +169,9 @@ const Value = struct { text: []const u8, ty: Ty };
 
 // `shared` memory is outside this call, so writes to it are saved first
 const Place = struct { ptr: []const u8, ty: Ty, shared: bool };
+
+// What a method is called on, and where it is, worked out once
+const Receiver = struct { node: ts.Node, place: Place };
 
 const Local = struct { slot: []const u8, ty: Ty };
 
@@ -648,6 +652,10 @@ const Gen = struct {
                     _ = try g.switched(e, null);
                     return;
                 }
+                if (kind(e) == .if_expression) {
+                    _ = try g.branched(e, null, false);
+                    return;
+                }
                 _ = try g.expr(e, null);
             },
             .switch_statement => _ = try g.switched(node.namedChild(0).?, null),
@@ -661,9 +669,16 @@ const Gen = struct {
                 const c = try g.expr(node.childByFieldName("condition").?, .boolean) orelse return;
                 try g.terminate("br i1 {s}, label {s}, label {s}", .{ c.text, body, end });
                 try g.label(body);
-                try g.loops.append(g.arena, .{ .next = top, .end = end });
+                // With a step, the end of a pass and `continue` go through it to the top
+                const step_node = node.childByFieldName("step");
+                const next = if (step_node != null) try g.fresh("step") else top;
+                try g.loops.append(g.arena, .{ .next = next, .end = end });
                 try g.block_stmts(node.childByFieldName("body").?);
                 _ = g.loops.pop();
+                if (step_node) |s| {
+                    try g.label(next);
+                    if (kind(s) == .bare_assignment) try g.assignment(s) else _ = try g.expr(s, null);
+                }
                 if (!g.ended) try g.terminate("br label {s}", .{top});
                 try g.label(end);
             },
@@ -1066,6 +1081,13 @@ const Gen = struct {
                 return try g.deref(p);
             },
             .parenthesized_expression => return g.place(node.namedChild(0).?),
+            // What isn't kept anywhere yet, like a call's result, is put somewhere first: `make(3).sum()`
+            .call_expression, .try_expression, .catch_expression, .orelse_expression, .switch_expression, .if_expression => {
+                const v = try g.expr(node, null) orelse return null;
+                const s = try g.slot("tmp", v.ty);
+                try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(v.ty), v.text, s });
+                return .{ .ptr = s, .ty = v.ty, .shared = false };
+            },
             else => {
                 try g.unsupported(node, "assigning to this");
                 return null;
@@ -1198,6 +1220,7 @@ const Gen = struct {
                 var gives = want;
                 return g.switched(node, &gives);
             },
+            .if_expression => return g.branched(node, want, true),
             .identifier, .self, .index_expression, .dereference_expression => return g.read(try g.place(node) orelse return null, want),
             .field_expression => {
                 const base = try g.base_of(node) orelse return null;
@@ -1232,8 +1255,9 @@ const Gen = struct {
                 if (want) |w| if (w == .slice and p.ty == .array) return try g.slice_of(p);
                 return .{ .text = p.ptr, .ty = .{ .ref = try g.boxed(p.ty) } };
             },
-            .struct_literal => return g.struct_literal(node, want),
-            .array_literal => return g.array_literal(node, want),
+            // Where a value that may be null is wanted, the literal is what it holds, and `expr` wraps it
+            .struct_literal => return g.struct_literal(node, if (want) |w| (if (w == .optional) w.optional.* else w) else null),
+            .array_literal => return g.array_literal(node, if (want) |w| (if (w == .optional) w.optional.* else w) else null),
             .call_expression, .try_expression, .catch_expression => return g.call_form(node, want),
             else => {
                 try g.unsupported(node, "this expression");
@@ -1506,7 +1530,7 @@ const Gen = struct {
             switch (kind(a.body)) {
                 .block => try g.block_stmts(a.body),
                 .arm_return => try g.return_statement(a.body),
-                .arm_assignment => try g.assignment(a.body),
+                .bare_assignment => try g.assignment(a.body),
                 else => if (gives) |want| {
                     const r = try g.expr(a.body, want.*) orelse return null;
                     if (want.* == null) want.* = r.ty;
@@ -1537,6 +1561,34 @@ const Gen = struct {
         const out = try g.fresh("t");
         try g.emit("{s} = phi {s} {s}", .{ out, try g.llvm(result), phi.items });
         return .{ .text = out, .ty = result };
+    }
+
+    // `if (c) a else b`, and `if (maybe) |v| v.x else 0`. With `giving`, the value of the branch taken,
+    // of the type wanted, or the first branch's.
+    fn branched(g: *Gen, node: ts.Node, want: ?Ty, giving: bool) Allocator.Error!?Value {
+        const then = try g.fresh("then");
+        const otherwise = try g.fresh("else");
+        const end = try g.fresh("endif");
+        if (node.childByFieldName("capture")) |capture| {
+            try g.unwrap_into(node.childByFieldName("condition").?, capture, then, otherwise);
+        } else {
+            const c = try g.expr(node.childByFieldName("condition").?, .boolean) orelse return null;
+            try g.terminate("br i1 {s}, label {s}, label {s}", .{ c.text, then, otherwise });
+            try g.label(then);
+        }
+        const a = try g.expr(node.childByFieldName("consequence").?, if (giving) want else null) orelse return null;
+        const t = if (giving) a.ty else Ty.void;
+        const from_then = g.block;
+        try g.terminate("br label {s}", .{end});
+        try g.label(otherwise);
+        const b = try g.expr(node.childByFieldName("alternative").?, if (giving) t else null) orelse return null;
+        const from_else = g.block;
+        try g.terminate("br label {s}", .{end});
+        try g.label(end);
+        if (t == .void) return .{ .text = "", .ty = .void };
+        const out = try g.fresh("t");
+        try g.emit("{s} = phi {s} [ {s}, {s} ], [ {s}, {s} ]", .{ out, try g.llvm(t), a.text, from_then, b.text, from_else });
+        return .{ .text = out, .ty = t };
     }
 
     fn short_circuit(g: *Gen, node: ts.Node, is_and: bool) Allocator.Error!?Value {
@@ -1617,7 +1669,7 @@ const Gen = struct {
     fn call(g: *Gen, node: ts.Node, on_error: OnError, want: ?Ty) Allocator.Error!?Value {
         const callee_node = node.childByFieldName("function").?;
         var args: std.ArrayList(u8) = .empty;
-        var receiver: ?ts.Node = null;
+        var receiver: ?Receiver = null;
         const key = try lower.call_key(
             g.arena,
             if (g.self) |s| s.name else "",
@@ -1690,7 +1742,7 @@ const Gen = struct {
     }
 
     // The function a call names, or the method it calls on a value, which `receiver` is set to
-    fn callee(g: *Gen, node: ts.Node, callee_node: ts.Node, receiver: *?ts.Node) Allocator.Error!?[]const u8 {
+    fn callee(g: *Gen, node: ts.Node, callee_node: ts.Node, receiver: *?Receiver) Allocator.Error!?[]const u8 {
         const found = try g.resolved(callee_node);
         return if (found) |f| switch (f) {
             .function => |name| name,
@@ -1703,8 +1755,9 @@ const Gen = struct {
             .field_expression => blk: {
                 const object = callee_node.childByFieldName("value").?;
                 const method = g.text(callee_node.childByFieldName("field").?);
-                const p = try g.through_refs(try g.place(object) orelse return null);
-                receiver.* = object;
+                const at = try g.place(object) orelse return null;
+                const p = try g.through_refs(at);
+                receiver.* = .{ .node = object, .place = at };
                 if (p.ty == .allocator) break :blk try g.allocator_method(node, method) orelse {
                     try g.unsupported(callee_node, "this allocator call");
                     return null;
@@ -1853,11 +1906,11 @@ const Gen = struct {
         return .{ .text = p.ptr, .ty = pt };
     }
 
-    fn receiver_arg(g: *Gen, object: ts.Node, pt: Ty) Allocator.Error!?Value {
-        const p = try g.place(object) orelse return null;
+    fn receiver_arg(g: *Gen, r: Receiver, pt: Ty) Allocator.Error!?Value {
+        const p = r.place;
         if (pt == .ref) {
             if (p.ty == .ref) return try g.load(p);
-            if (!p.shared) try g.lend(object);
+            if (!p.shared) try g.lend(r.node);
             return .{ .text = p.ptr, .ty = pt };
         }
         return try g.load(try g.deref(p));
@@ -1954,7 +2007,7 @@ const Gen = struct {
         switch (kind(body)) {
             .block => try g.block_stmts(body),
             .arm_return => try g.return_statement(body),
-            .arm_assignment => try g.assignment(body),
+            .bare_assignment => try g.assignment(body),
             else => if (try g.expr(body, want)) |v| {
                 if (v.ty != .void and !g.ended) try incoming.append(g.arena, .{ .value = v.text, .block = g.block });
             },

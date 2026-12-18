@@ -1,0 +1,12 @@
+// error: can't tell the type of `pts[0..1]`
+Point = struct {
+    x: i64 = 0,
+
+    pub fn get(self: &Point) -> i64 {
+        return self.x;
+    }
+};
+
+fn f(pts: &[]Point) -> i64 {
+    return pts[0..1].get();
+}

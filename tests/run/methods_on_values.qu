@@ -1,0 +1,38 @@
+// exit: 33
+// A method is called on an item, on a call's result or on a field of one, and an item or a field can be
+// borrowed
+
+Point = struct {
+    x: i64 = 0,
+    y: i64 = 0,
+
+    pub fn sum(self: &Point) -> i64 {
+        return self.x + self.y;
+    }
+
+    pub fn moved(self: &Point, by: i64) -> Point {
+        return .{ .x = self.x + by, .y = self.y };
+    }
+
+    pub fn grow(self: &mut Point) -> void {
+        self.x += 1;
+    }
+};
+
+fn make(x: i64) -> Point {
+    return .{ .x = x, .y = 1 };
+}
+
+fn main() -> i64 {
+    total: i64 = make(3).sum();
+    pts: [2]Point = .{ .{ .x = 1 }, .{ .x = 2 } };
+    pts[0].x = 9;
+    pts[1].grow();
+    total += pts[0].sum() + pts[1].sum();
+    total += make(1).x;
+    total += make(2).moved(10).sum();
+    items: [3]i64 = .{ 1, 2, 3 };
+    r: &i64 = &items[2];
+    q: &i64 = &pts[0].y;
+    return total + r.* + q.*;
+}

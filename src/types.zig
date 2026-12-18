@@ -771,7 +771,7 @@ const System = struct {
 
     // A `switch` is on an integer or a `bool`, matched by values of its type, and gives what its arms give
     fn type_of_choice(s: *System, c: Expr.Choice, want: ?Type) Allocator.Error!?Type {
-        const on = try s.type_of(c.value, null);
+        const on = if (c.from_if) null else try s.type_of(c.value, null);
         if (on) |t| if (!(is_integer(t) or t.is("bool"))) {
             try s.report(
                 try s.print("a `switch` is on an integer, a byte or a `bool`, but this one is `{f}`", .{t}),
@@ -787,10 +787,11 @@ const System = struct {
             }
             const gives = try s.type_of(arm.gives orelse continue, want orelse given) orelse continue;
             if (given) |g| {
-                if (!g.accepts(gives)) try s.report(
-                    try s.print("the arms of this `switch` give `{f}` and `{f}`, which aren't the same type", .{ g, gives }),
-                    null,
-                );
+                if (!g.accepts(gives)) try s.report(try s.print("the {s} give `{f}` and `{f}`, which aren't the same type", .{
+                    if (c.from_if) "branches of this `if`" else "arms of this `switch`",
+                    g,
+                    gives,
+                }), null);
             } else given = gives;
         }
         return given;

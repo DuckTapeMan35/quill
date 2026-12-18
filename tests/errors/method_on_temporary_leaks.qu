@@ -1,0 +1,17 @@
+// error: `try make()` may still be Live at exit, so it leaks
+extern fn make() -> !own<Bar>;
+
+// `get` only borrows what `make` gives, so nothing frees it
+fn leaky() -> !i64 {
+    return (try make()).get();
+}
+
+Bar = struct {
+    x: i64 = 0,
+
+    pub fn get(self: &Bar) -> i64 {
+        return self.x;
+    }
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {}
+};

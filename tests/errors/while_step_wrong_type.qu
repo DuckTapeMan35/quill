@@ -1,0 +1,6 @@
+// error: a `i64` can't be assigned a `bool`
+fn count() -> i64 {
+    i: i64 = 0;
+    while (i < 3) : (i = true) {}
+    return i;
+}

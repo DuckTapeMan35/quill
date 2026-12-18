@@ -1,0 +1,18 @@
+// error: `try make()` may still be Live at exit, so it leaks
+extern fn make() -> !own<Bar>;
+extern fn fresh() -> own<Bar>;
+
+// Where `make` fails, the replacement makes another `Bar` that only `copy` borrows
+fn f() -> !own<Bar> {
+    return make() catch (try make()).copy();
+}
+
+Bar = struct {
+    x: i64 = 0,
+
+    pub fn copy(self: &Bar) -> own<Bar> {
+        return fresh();
+    }
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {}
+};

@@ -1,0 +1,19 @@
+// exit: 37
+// A `while` loop's step runs after each pass and on `continue`, but not on an inner loop's `continue`
+fn main() -> i64 {
+    total: i64 = 0;
+    i: i64 = 0;
+    while (i < 10) : (i += 1) {
+        if (i % 3 == 0) {
+            continue;
+        }
+        for (0..2) |j| {
+            if (j == 0) {
+                continue;
+            }
+            total += 100;
+        }
+        total += i;
+    }
+    return total - 600 + i;
+}

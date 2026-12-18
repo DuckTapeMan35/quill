@@ -119,7 +119,7 @@ test "a local declared without a value" {
     });
 }
 
-test "a switch on values is lowered only in an effect definition" {
+test "in an effect definition, a switch on values is kept to be chosen at compile time" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const program = try lower_src(arena.allocator(),
@@ -201,10 +201,6 @@ test "nullable values" {
         .returns = &.{ .{ .name = "nullable" }, .{ .name = "own", .args = &.{"Bar"} } },
         .body = null,
     });
-}
-
-test "what isn't lowered yet says so, with its position" {
-    try expect_lowering_error("fn f() -> void {\n    make().deinit();\n}", "test.qu:2:5: methods can only be called on a name or a field for now");
 }
 
 test "a lowered signature is checked" {
@@ -732,4 +728,8 @@ test "orelse gives what may be null, or else the replacement" {
             },
         } },
     });
+}
+
+test "a lowering error says where it is" {
+    try expect_lowering_error("fn f() -> void {\n    make().x = 1;\n}", "test.qu:2:5: only names, and the fields and items in them, can be assigned to");
 }

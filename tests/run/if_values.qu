@@ -1,0 +1,28 @@
+// exit: 43
+// `if` gives a value, and unwraps one that may be null
+Point = struct {
+    x: i64 = 0,
+};
+
+fn maybe(n: i64) -> ?Point {
+    if (n > 0) {
+        return .{ .x = n };
+    }
+    return null;
+}
+
+fn abs(n: i64) -> i64 {
+    return if (n < 0) -n else n;
+}
+
+fn main() -> i64 {
+    a: i64 = abs(-5) + abs(3);
+    b: i64 = if (maybe(4)) |p| p.x else 100;
+    c: i64 = if (maybe(0)) |p| p.x else 7;
+    d: Point = if (a > 0) .{ .x = 2 } else .{ .x = 3 };
+    count: i64 = 0;
+    for (0..4) |i| {
+        count += if (i % 2 == 0) 1 else 10;
+    }
+    return a + b + c + d.x + count;
+}

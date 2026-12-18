@@ -21,9 +21,9 @@
   - *An effect nobody claims is an error.* This catches typos and is where user-defined systems will plug in.
   - *Failure atomicity.* A function that fails has no effect on its caller's state. Effects in signatures
     describe the success path only.
-  - The known types are `i64`, `f64`, `u8`, `bool`, `void`, `Allocator`, declared structs, and arrays and
-    slices of them. Every value (parameter, return value, field, declaration) has exactly one type,
-    possibly wrapped: `own<Bar>`, `&Bar`, `&mut Bar`.
+  - The known types are `i64`, `f64`, `u8`, `bool`, `void`, `Allocator`, Zig's C types, declared
+    structs, and arrays and slices of them. Every value (parameter, return value, field, declaration)
+    has exactly one type, possibly wrapped: `own<Bar>`, `&Bar`, `&mut Bar`.
   - A name that is neither a type nor an effect some system claims is an error.
 
   How the systems depend on each other (user systems can read built-in facts but never change them):
@@ -94,7 +94,6 @@
     written.
   - An extern is named after its file like anything else, but linked by its own name, so two files can
     declare the same C function.
-  - Not built yet: `@import("std")`.
 
 * C types
   Quill has Zig's C types, so values pass to C and back unchanged. They're sized as C has them on
@@ -105,22 +104,22 @@
     between any two, and `@intFromFloat` and `@floatFromInt` work with all of them. A value that
     doesn't fit is a compile error when it's known, and a panic otherwise.
   - An integer literal takes the integer type wanted where it's used, if that type holds it:
-    `c_char c = -128;`. `-` needs a signed integer or an `f64`.
+    `c: c_char = -128;`. `-` needs a signed integer or an `f64`.
   - `[*c]T` and `[*c]const T` are C pointers. Nothing owns or borrows them, so the checker doesn't
     follow them; they're copied as plain values, may always be null, and compare with `==`. A
     `[*c]T` passes as a `[*c]const T`.
   - A string literal has a null byte after its bytes, which its length leaves out. Where a
     `[*c]const u8` is wanted, the literal is given as it is.
-  - Not built yet: indexing or dereferencing a C pointer, `&x` as a C pointer, and a slice's `.ptr`.
+  - Not built yet: indexing or dereferencing a C pointer, and `&x` as a C pointer.
   - `xs.ptr` is where a slice's items start, as a C pointer: `[*c]T` for an owned or `&mut` slice,
     `[*c]const T` otherwise. Arrays don't have it, and C pointers have no `len`.
   @code quill
-  extern fn puts(s: [*c]const u8) -> [io]: c_int;
+  extern fn puts(s: [*c]const u8) -> c_int: io;
   extern fn strtol(s: [*c]const u8, end: [*c][*c]u8, base: c_int) -> c_long;
 
-  fn main() -> [io]: i64 {
+  fn main() -> i64: io {
       puts("hello from C");
-      c_long n = strtol("42", null, 10);
+      n: c_long = strtol("42", null, 10);
       return @intCast(n);
   }
   @end
@@ -129,13 +128,13 @@
   @code quill
   c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));
 
-  fn main() -> [io]: i64 {
+  fn main() -> i64: io {
       c.puts("hello, world");
       return 0;
   }
   @end
-  - The headers are read with libclang, from where `zig cc` looks for them, so they match the C
-    library programs are linked with.
+  - The headers are read with libclang: the C library's own, found when quill was built, so they match
+    the C library programs are linked with, and the compiler's, installed as `lib/include`.
   - Each C function becomes a `pub extern fn` in a namespace named `<stdio.h, stdlib.h>` across the
     program. Files that import the same headers share it.
   - C can do anything, so every C function does `io`. Like any extern it's irrevocable, and it can't
@@ -151,7 +150,7 @@
   @code quill
   std = @import("std");
 
-  fn main() -> [io]: void {
+  fn main() -> void: io {
     std.io.print("hello, world\n");
   }
   @end
@@ -159,7 +158,7 @@
     built, and `std` from `std.qu`. A file can import only inside its own package, and `std` from
     anywhere. No file of the program can be named `std` or `std.something`.
   - It's split by effect: what does `io` is in `std.io`. `std.io.print(text: &[]u8)` writes to
-    standard output; it doesn't format yet, which needs generics.
+    standard output; it doesn't format yet.
 
 * Body syntax
   - Source files use the `.qu` extension.
@@ -198,8 +197,8 @@
     a `catch`. An `Allocator` can't be built with `.{ ... }`.
   - `destroy` gives back only the memory, so whatever the value owns must be freed first:
     `alloc.destroy(p.data);` before `alloc.destroy(p);`.
-  - Until there are generics, each `create(Bar)` and each `destroy` of a `Bar` is lowered to a signature
-    for `Bar`, which the checker reads like any extern's.
+  - Each `create(Bar)` and each `destroy` of a `Bar` is still lowered to a signature for `Bar`, which the
+    checker reads like any extern's.
   - `return x;` with an owned `x` passes ownership to the caller: `x` must be Live, and it ends Moved
     along with every value sharing it. That is not a leak, and the function must return an owned value.
     An owned parameter given back this way `frees`, since the caller can't use it afterwards.
@@ -212,8 +211,11 @@
   - `break` leaves the loop and `continue` starts the next pass. After the loop, a value is in any state
     the condition or a `break` left it in. A value declared in the body leaks if it may still be Live
     at a `break` or `continue`, as at the end of the body.
-  - `switch` on a value, `switch (n) { 0 => ..., 1, 2 => ..., else => ... }`, needs no `;` as a
-    statement. It's only built in effect definitions for now.
+  - `if` also gives a value, as in Zig: `return if (n < 0) -n else n;`, `if (maybe) |p| p.x else 0`.
+  - `while (i < n) : (i += 1) { ... }` runs its step after each pass and on `continue`.
+  - A method can be called on any value, `make(3).sum()` or `pts[0].grow()`, a loop can go over what a call
+    gives, and any value can replace a failed call: `load() catch fallback`. What a call gives is
+    owned like any temporary, so a method that only borrows it leaves it to leak.
 
 * Ownership
   - Every owned value is in one of five states: *Live*, *Freed*, *Moved* (returned to the caller),
@@ -230,7 +232,7 @@
     a Freed value can never be used again, while a moved one may come back, which matters once async exists.
   - An owned value can't be passed twice in one call.
   - Every owned local must be freed or returned on every success path, or it leaks.
-  - `own<Bar> c = b;` doesn't move `b`: `b` and `c` *share* one value, with one obligation between them.
+  - `c: own<Bar> = b;` doesn't move `b`: `b` and `c` *share* one value, with one obligation between them.
     - Reading through any holder is fine.
     - Freeing or returning through one holder does it for all of them.
     - Writing through one holder (setting a field, taking `&mut`, passing it to `keeps`) leaves the
@@ -241,17 +243,17 @@
     - Which holders share is tracked per path, so a holder replaced in one branch still shares on the
       other.
   @code quill
-  own<Bar> c = try alloc();
-  own<Bar> d = c;
-  i64 n = c.x + d.x;          // reading through either is fine
-  free(d);                    // pays for `c` too, so `c` is Freed
+  c: own<Bar> = try alloc();
+  d: own<Bar> = c;
+  n: i64 = c.x + d.x;          // reading through either is fine
+  free(d);                     // pays for `c` too, so `c` is Freed
 
-  own<Bar> e = try alloc();
-  own<Bar> g = e;
+  e: own<Bar> = try alloc();
+  g: own<Bar> = e;
   g.x = 1;
-  i64 m = e.x;                // error: `e` may be Changed
+  m: i64 = e.x;                // error: `e` may be Changed
 
-  g = try alloc();            // error: only `g` still had the old value, so it leaks
+  g = try alloc();             // error: only `g` still had the old value, so it leaks
   @end
 
   @code d2
@@ -276,17 +278,17 @@
     pointer to a `Bar` somewhere else, made by an allocator. An `own<*T>` says nothing about which
     allocator: that's up to whatever made it.
   - `own` says the value must be consumed exactly once on every path: closed, destroyed, freed or given
-    away. It applies wherever the value lives: `own<File> file` is a `File` in place that must be
-    closed, `own<*Path> path` is a pointer whose `Path` must be destroyed.
+    away. It applies wherever the value lives: `file: own<File>` is a `File` in place that must be
+    closed, `path: own<*Path>` is a pointer whose `Path` must be destroyed.
   - Nothing is cleaned up automatically. Unlike Rust's `Drop`, an owned value left unconsumed is an
     error, so cleanup is always written out.
   - A value with nothing inside that must be consumed, like `Point` or `i64`, is copied: after
-    `Point b = a;` or passing `a` by value, both are usable, and changing one doesn't change the other.
+    `b: Point = a;` or passing `a` by value, both are usable, and changing one doesn't change the other.
     An `Allocator` is a small handle, so it is copied too.
   - A value with `own` or `&mut` inside is shared instead (see Ownership), since a copy would duplicate
     its obligation.
   - A struct with an `own` field isn't `own` itself. The field carries the obligation, just as a return
-    type does: in `Buffer buf`, `buf.data` must be consumed, either on its own or by passing `buf` to a
+    type does: in `buf: Buffer`, `buf.data` must be consumed, either on its own or by passing `buf` to a
     `frees` or `moves` parameter. Plain fields like `buf.len` are separate copies and never involve
     ownership.
   - `struct: own` declares a struct that always needs cleanup, even when none of its fields shows why,
@@ -312,7 +314,7 @@
     nobody owns.
   - Borrowing an owned pointer borrows what it points to: `&mut path` is a `&mut Path`.
   - A declaration's type, with its wrapper, must match the value it's given:
-    `own<*Path> p = try alloc.create(Path);`, but not `Path p = try alloc.create(Path);`.
+    `p: own<*Path> = try alloc.create(Path);`, but not `p: Path = try alloc.create(Path);`.
   - Declarations, assignments, returns and arguments must have the expected type (an argument's type is
     compared underneath its wrapper; owned or borrowed is the ownership checker's to report),
     conditions must be `bool`, fields must exist, and `*T` must be owned or borrowed.
@@ -324,10 +326,10 @@
     `.{ .data = p }` shares `p` with the new value's `data`.
   - A field read through a reference is the field's value, not a reference to it: returning it from a
     function that returns `&Item` takes `return &list.head;`.
-  - An integer literal is an `i64`, or a `u8` where one is wanted, if it fits: `u8 b = 200;`, `c == 97`.
-    That's how a literal is typed, not a conversion, so `u8 b = n;` with `n: i64` is still an error.
+  - An integer literal is an `i64`, or a `u8` where one is wanted, if it fits: `b: u8 = 200;`, `c == 97`.
+    That's how a literal is typed, not a conversion, so `b: u8 = n;` with `n: i64` is still an error.
   - `==` and `!=` compare numbers, bytes and `bool`s.
-  - There are no implicit number conversions: `i64 n = 1.5;` and `f64 x = 1;` are errors. Numbers
+  - There are no implicit number conversions: `n: i64 = 1.5;` and `x: f64 = 1;` are errors. Numbers
     convert only explicitly, with Zig's builtins: `@floatFromInt(n)` from `i64` or `u8` to `f64`,
     `@intFromFloat(x)` from `f64` to `i64` or `u8`, rounding toward zero, and `@intCast(n)` between
     `i64` and `u8`.
@@ -352,10 +354,10 @@
   @end
 
   @code quill
-  own<File> file = try File.open(name);         // a File, in place; must be closed
-  own<*Path> path = try alloc.create(Path);     // a pointer to a Path; must be destroyed
-  Point a = .{ .x = 1, .y = 2 };                // in place; nothing to clean up, so it's copied
-  i64 n = a.x;                                  // copied
+  file: own<File> = try File.open(name);         // a File, in place; must be closed
+  path: own<*Path> = try alloc.create(Path);     // a pointer to a Path; must be destroyed
+  a: Point = .{ .x = 1, .y = 2 };                // in place; nothing to clean up, so it's copied
+  n: i64 = a.x;                                  // copied
   @end
 
 * Arrays and slices
@@ -390,7 +392,7 @@
     mentions `xs` and no `break` can stop it early.
   - An owned string is an `own<[]u8>`.
   - Not built yet: owned slices of items that need cleanup.
-  - Items can be references: `[2]&Bar pair = .{ &a, &b };`, passed as `&[]&Bar`, or as
+  - Items can be references: `pair: [2]&Bar = .{ &a, &b };`, passed as `&[]&Bar`, or as
     `&mut []&mut Bar` to write through them.
   - As with any array, every item is the one path `pair[]`. It may point at everything any item was
     given, and its loans last until its last use. `pair[i] = &c;` adds `c` rather than replacing what
@@ -408,7 +410,7 @@
   - `f(x);` is only allowed if `f` can't fail.
   - `try f(x);` passes the error on, so the caller must be fallible.
   - `catch` is an expression and produces a replacement value, as in Zig:
-    `Bar bar = load() catch Bar.empty();`. The replacement is evaluated from the state before the call,
+    `bar: Bar = load() catch Bar.empty();`. The replacement is evaluated from the state before the call,
     because the call was rolled back.
   - `f(x) catch { ... };` handles the error with a block. When the value is used, as in a declaration,
     the block must leave the function (`return ...;`), since a block produces no value.
@@ -423,13 +425,12 @@
     arm or an `else`. An `else` that nothing can reach is an error too.
   - An extern's errors can't be known, so a `switch` on them needs an `else`. `alloc.create(T)` fails
     with `error.OutOfMemory`.
-  - `switch` is only built for the error caught by `catch |e|` for now.
   - On the error path nothing needs cleaning up: the failed function is rolled back, and so is the caller
     if the error propagates.
   - A `catch` handler starts from the state *before* the call, because the call was rolled back. After
     `try_free_bar(bar)` fails, `bar` is still Live inside the handler.
   - In a declaration, both sides of `catch` must give an owned value, or neither:
-    `Bar bar = load() catch 0;` is an error.
+    `bar: Bar = load() catch 0;` is an error.
 
   @code d2
   before: "bar: {Live}"
@@ -460,13 +461,11 @@
      is expected is an error, as with `&mut x`. Borrowing it again (`show(&r)`) works from either kind,
      but a `&mut` can't be taken from a `&`.
    - Passing `&mut x` where `&` is expected is an error, not a silent conversion.
-   - A reference parameter can be passed on as it is (`len(r)`) or borrowed again (`len(&r)`), but a `&mut`
-     can't be taken from a `&`.
    - Passing `r.x` where a value is wanted copies what's read through `r`; only passing `r` itself
      passes the reference.
 
 ** References that outlive the call
-   - `&Bar r = &x;` and `&mut Bar r = &mut x;` create local references, which follow the same rules as
+   - `r: &Bar = &x;` and `r: &mut Bar = &mut x;` create local references, which follow the same rules as
      reference parameters.
    - A returned reference must say what it borrows from: `-> &Item from<list>`, where `list` is a
      reference parameter. The result then carries a *loan* on whatever the caller passed as `list`.
@@ -506,14 +505,14 @@
 
 ** Reference fields
    - A struct field can be a reference: `Cursor = struct { list: &mut List, at: i64 = 0 };`.
-     Each value carries the loan: `Cursor c = .{ .list = &mut list };` borrows `list` as
-     `&mut List r = &mut list;` would, until the last use of `c` or `c.list`.
+     Each value carries the loan: `c: Cursor = .{ .list = &mut list };` borrows `list` as
+     `r: &mut List = &mut list;` would, until the last use of `c` or `c.list`.
    - Returning a struct that holds a reference needs `from<...>`, like a returned reference:
      `-> Cursor from<list>`. The caller's result borrows the argument passed as `list`.
-   - Copying a struct reborrows its references: after `Cursor d = c;`, `d.list` borrows `c.list`,
+   - Copying a struct reborrows its references: after `d: Cursor = c;`, `d.list` borrows `c.list`,
      so `c` is locked while `d` is still used. A `&` field copies freely; a `&mut` one is taken
      exclusively.
-   - Borrowing a struct borrows what its fields borrow: through `&mut Cursor r = &mut c;`, `list`
+   - Borrowing a struct borrows what its fields borrow: through `r: &mut Cursor = &mut c;`, `list`
      can change for as long as `r` is used.
    - Passing a struct that holds a `&mut` by value uses that `&mut` exclusively, as passing `&mut list`
      would.
@@ -594,7 +593,7 @@
   @end
 
 ** Snapshots
-   - `snapshot` is a call effect: `-> [fails, snapshot]: void`. Calling such a function first copies the
+   - `snapshot` is a call effect: `-> !void: snapshot`. Calling such a function first copies the
      caller's state, and if the call fails, including by an error passed up from anything it called,
      the copy is restored instead of undoing each operation.
    - It changes how the transaction is applied, not the contract: callers see an atomic function either
@@ -609,7 +608,7 @@
    - Nothing is copied when no transaction is open, since nothing could be undone.
 
    @code quill
-   extern fn sort(list: &mut List) -> [snapshot]: void;   // reversible: the caller's state is copied first
+   extern fn sort(list: &mut List) -> void: snapshot;   // reversible: the caller's state is copied first
 
    fn reorder(list: &mut List) -> !void {
        sort(&mut list);
@@ -624,12 +623,12 @@
      as many functions as it fits.
 
    @code quill
-   fn create(dir: &Dir, name: &[]u8) -> [io, undo<remove>]: !~File {
+   fn create(dir: &Dir, name: &[]u8) -> !~File: [io, undo<remove>] {
        ...
    }
 
    // Gets what `create` was given, and what it returned
-   fn remove(dir: &Dir, name: &[]u8, made: [~File, frees]) -> [io]: void {
+   fn remove(dir: &Dir, name: &[]u8, made: [~File, frees]) -> void: io {
        ...
    }
    @end
@@ -637,7 +636,6 @@
    - An undo gets what the call was given, then what it returned, if anything. A `&mut` is taken as `&`.
    - It can't fail and returns `void`, since it runs while a failure is being put back. It can't change
      memory either: by the time it runs, the log has put memory back.
-   - It does `io`, can't fail, and can't change memory: by the time it runs, the log has put memory back.
    - When a call with an undo succeeds inside a transaction, the log keeps what the undo will be
      given. What references point at is copied then, since it may be gone by the time the undo runs;
      static data isn't. So those parameters must be plain values, or references to them.
@@ -730,43 +728,17 @@
    - A run test that's still running after 10 seconds fails, rather than holding up the rest.
 
 ** Not built yet
-   - Owned strings, which come with owned slices.
-   - The backend writes a temporary object file beside the output for `zig cc` to link. It moves into a
-     build directory once there are incremental builds, and goes away when quill links by itself.
+   - The backend writes a temporary object file beside the output for LLD to link. It moves into a
+     build directory once there are incremental builds.
    - Running out of memory for the undo log panics. Making it an error would take reserving the space
      before the writes it protects, since a save that fails can't stop the write after it.
 
-* Traits and comptime (designed, not built)
-  - A trait is an effect that takes a type effect as its argument and checks that one or more functions
-    exist for that type. Traits are structural: any type with matching functions satisfies one, and no
-    type has to declare what it implements.
-  - The required functions include their effects, so a `hash` that does I/O doesn't satisfy `Hashable`.
-
-  @code quill
-  effect Hashable<T> = has<T, fn hash(self: [&T, keeps]) -> u64>   // no `!`, no `io`: must be pure
-  effect Key<T> = [Hashable<T>, Eq<T>]
-  @end
-
-  - There are no generics. As in Zig, code that works for several types takes the type as a `comptime`
-    parameter and is generated for each type it's used with. Since types are effects, the type of a type
-    is `effect`, and effects can take other effects as arguments.
-  - A trait attached to a parameter applies to that parameter, like `frees` does: `T: [comptime, effect, Key]`
-    means `Key<T>`.
-  - With comptime, `Allocator.create` becomes an ordinary function, and the per-type signatures go away.
-
-  @code quill
-  fn create(self: Allocator, T: [comptime, effect]) -> !own<*T>;
-  fn insert(T: [comptime, effect, Key], map: &mut Map, key: own<T>) -> !void { ... }
-
-  own<*Bar> bar = try alloc.create(Bar);
-  @end
-
 * Effects a program defines
-** Built: effects on values
+
    A definition shows by example what doing an effect to a value means. It's a function whose call
    effects include `effect<name>`, or a bare `effect` to name the effect after the function:
    @code quill
-   fn multiplied_by_n(x: symbol<i64>, n: i64) -> effect<mul>: void {
+   fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
        x * n;
    }
 
@@ -792,11 +764,6 @@
    - A write to part of the symbol, like `m.held = true;`, is an operation too. A definition's `x` and a
     body's `&mut x` pass the same value, as do a definition's `&mut x` and a body's `x`: which one is
     written depends on whether the function holds a reference.
-** Designed: effects on calls, with states
-   A definition without a symbol would define an effect on calls: `-> [audit]: T` must do what the
-   definition does. Effects that track states of values come with it.
-** Designed: bundles
-   `storage = [db, log];`
 
 * States
   A program declares states like a struct, and a value goes through them by transitions, which show
@@ -977,5 +944,3 @@
         values the function kept for them), and their limits. They must not fail and must not do `io`,
         or rollback itself could fail.
   - ( ) Strings: a `Str` type, and how a literal like `"path.txt"` is borrowed as `&Str`.
-  - ( ) `create(T)` is the only place a type is passed as an argument, handled specially until there
-        are generics.

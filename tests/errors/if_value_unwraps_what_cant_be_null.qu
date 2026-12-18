@@ -1,0 +1,4 @@
+// error: `if (x) |v|` unwraps a value that may be null, but this one is `i64`
+fn size(n: i64) -> i64 {
+    return if (n) |v| v else 2;
+}

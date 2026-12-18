@@ -601,7 +601,7 @@ fn f(n: i64) -> i64 {
             pattern: (integer)
             pattern: (negative
               (integer))
-            body: (arm_assignment
+            body: (bare_assignment
               target: (identifier)
               value: (integer)))
           (switch_arm
@@ -614,3 +614,50 @@ fn f(n: i64) -> i64 {
             body: (integer))
           (switch_arm
             body: (integer)))))))
+
+================================================================================
+If giving a value, and a while loop with a step
+================================================================================
+
+fn f(n: i64) -> i64 {
+    while (n > 0) : (n -= 1) {}
+    return if (maybe()) |v| v else if (n < 0) -n else n;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        effects: (effect
+          name: (identifier))))
+    return: (return_spec
+      value: (effect
+        name: (identifier)))
+    body: (block
+      (while_statement
+        condition: (binary_expression
+          left: (identifier)
+          right: (integer))
+        step: (bare_assignment
+          target: (identifier)
+          value: (integer))
+        body: (block))
+      (return_statement
+        (if_expression
+          condition: (call_expression
+            function: (identifier)
+            arguments: (arguments))
+          capture: (capture
+            name: (identifier))
+          consequence: (identifier)
+          alternative: (if_expression
+            condition: (binary_expression
+              left: (identifier)
+              right: (integer))
+            consequence: (unary_expression
+              value: (identifier))
+            alternative: (identifier)))))))

@@ -1,0 +1,5 @@
+// error: the branches of this `if` give `i64` and `bool`, which aren't the same type
+fn size(n: i64) -> i64 {
+    x: i64 = if (n > 0) 1 else true;
+    return x;
+}

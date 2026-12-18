@@ -1,0 +1,16 @@
+// error: `spare` may still be Live at exit, so it leaks
+extern fn make() -> !own<Bar>;
+extern fn free(x: [own<Bar>, frees]) -> void;
+
+// Where `make` works, `spare` isn't given away
+fn f() -> !void {
+    spare: own<Bar> = try make();
+    b: own<Bar> = make() catch spare;
+    free(b);
+}
+
+Bar = struct {
+    x: i64 = 0,
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {}
+};

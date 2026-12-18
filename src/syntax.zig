@@ -122,6 +122,8 @@ pub const Expr = union(enum) {
     pub const Choice = struct {
         value: Expr,
         arms: []const Arm,
+        // `if (c) a else b`: its arms are `true` and `else`, and the condition is checked as one
+        from_if: bool = false,
 
         // `patterns` empty: `else`. `gives` null: a block or a `return`, or the `switch` gives no value.
         pub const Arm = struct { patterns: []const Expr, gives: ?Expr };

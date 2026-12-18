@@ -1,0 +1,65 @@
+// A method that takes an owned value frees what a call gives
+extern fn make() -> !own<Bar>;
+
+fn fine() -> !void {
+    (try make()).deinit();
+}
+
+Bar = struct {
+    x: i64 = 0,
+
+    pub fn deinit(self: [own<Bar>, frees]) -> void {}
+};
+
+Point = struct {
+    x: i64 = 0,
+
+    pub fn get(self: &Point) -> i64 {
+        return self.x;
+    }
+};
+
+extern fn take(b: [own<Bar>, frees]) -> i64;
+
+// The index is worked out before the method is called, and it frees `b`
+fn index_frees(pts: &[]Point, b: [own<Bar>, frees]) -> i64 {
+    return pts[take(b)].get();
+}
+
+// The step runs on `continue` too, so `b` is made again before every pass
+fn steps(n: i64) -> !void {
+    i: i64 = 0;
+    b: own<Bar> = try make();
+    while (i < n) : (b = try make()) {
+        b.deinit();
+        i += 1;
+        if (i == 1) {
+            continue;
+        }
+    }
+    b.deinit();
+}
+
+// An inner loop's `continue` doesn't run the outer loop's step
+fn nested(n: i64) -> !void {
+    i: i64 = 0;
+    b: own<Bar> = try make();
+    while (i < n) : (b = try make()) {
+        for (0..2) |j| {
+            if (j == 0) {
+                continue;
+            }
+        }
+        b.deinit();
+        i += 1;
+    }
+    b.deinit();
+}
+
+extern fn find() -> ?own<Bar>;
+
+// Where `find` gives nothing, there's nothing of it to free
+fn found_or_made() -> !own<Bar> {
+    b: own<Bar> = if (find()) |f| f else try make();
+    return b;
+}

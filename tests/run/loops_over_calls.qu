@@ -1,0 +1,16 @@
+// exit: 32
+// A loop goes over what a call gives, which is worked out once
+fn values() -> [3]i64 {
+    return .{ 4, 5, 6 };
+}
+
+fn main() -> i64 {
+    total: i64 = 0;
+    for (values()) |v| {
+        total += v;
+    }
+    for (values(), 0..) |&w, i| {
+        total += w.* * i;
+    }
+    return total;
+}

@@ -200,8 +200,9 @@ const Kind = enum {
     orelse_expression,
     switch_expression,
     switch_statement,
+    if_expression,
     switch_arm,
-    arm_assignment,
+    bare_assignment,
     negative,
     transition,
     offset,
@@ -247,6 +248,7 @@ const Lowerer = struct {
     traits: std.array_hash_map.String(ts.Node) = .empty, // "Ordered" -> `Ordered = trait { ... };`
     generics: std.array_hash_map.String(ts.Node) = .empty, // "max" -> `fn max(T: [type, Ordered], ...)`
     methods: std.array_hash_map.String(ts.Node) = .empty, // "Point.less" -> its declaration
+    returning: std.array_hash_map.String([]const Effect) = .empty, // "make" -> what it returns, for methods called on it
     // While a copy of a generic function is lowered: "T" -> "Point", and its name
     subst: std.array_hash_map.String([]const u8) = .empty,
     naming: ?[]const u8 = null,
@@ -254,6 +256,7 @@ const Lowerer = struct {
     instances: std.array_hash_map.String(Instance) = .empty,
     pending: std.ArrayList([]const u8) = .empty,
     instance_calls: std.array_hash_map.String(InstanceCall) = .empty,
+    step: ?[]const Stmt = null, // `while (...) : (i += 1)`: what the innermost loop runs after a pass and on `continue`
 
     fn text(l: *Lowerer, node: ts.Node) []const u8 {
         return l.modules.text(node);
@@ -385,7 +388,14 @@ const Lowerer = struct {
                 };
                 try l.receivers.put(l.arena, try l.qualified(owner, f.name), receiver);
                 try l.methods.put(l.arena, try l.qualified(owner, f.name), member);
+                try l.returning.put(l.arena, try l.qualified(owner, f.name), f.returns);
             }
+        }
+        i = 0;
+        while (root.namedChild(i)) |item| : (i += 1) {
+            if (kind(item) != .function_declaration and kind(item) != .extern_function) continue;
+            const name = try l.global(item);
+            if (!l.generics.contains(name)) try l.returning.put(l.arena, name, (try l.signature(item)).returns);
         }
     }
 
@@ -638,6 +648,7 @@ const Lowerer = struct {
             .expression_statement => {
                 const e = node.namedChild(0).?;
                 if (kind(e) == .switch_expression) return l.choose(out, e, null, null);
+                if (kind(e) == .if_expression) return l.branch(out, e, null, null);
                 try l.uses.append(l.arena, .{ .statement = try l.expr(e) });
                 try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(e) } });
                 if (!is_call_form(e)) return l.reads(out, e);
@@ -659,16 +670,22 @@ const Lowerer = struct {
                 } });
             },
             .while_statement => {
-                try l.uses.append(l.arena, .{ .condition = try l.expr(node.childByFieldName("condition").?) });
                 var condition: std.ArrayList(Stmt) = .empty;
-                try l.reads(&condition, node.childByFieldName("condition").?);
+                try l.uses.append(l.arena, .{ .condition = try l.expr(node.childByFieldName("condition").?) });
                 try condition.append(l.arena, .{ .evaluate = .{ .value = try l.expr(node.childByFieldName("condition").?) } });
+                try l.reads(&condition, node.childByFieldName("condition").?);
+                // The step is lowered once, then put at the end of the body and before each `continue`
+                var step: std.ArrayList(Stmt) = .empty;
+                if (node.childByFieldName("step")) |s| try l.step_of(&step, s);
                 l.loop_depth += 1;
                 defer l.loop_depth -= 1;
-                try out.append(l.arena, .{ .loop = .{
-                    .condition = condition.items,
-                    .body = try l.block(node.childByFieldName("body").?),
-                } });
+                const outer = l.step;
+                l.step = step.items;
+                defer l.step = outer;
+                var body: std.ArrayList(Stmt) = .empty;
+                try body.appendSlice(l.arena, try l.block(node.childByFieldName("body").?));
+                try body.appendSlice(l.arena, step.items);
+                try out.append(l.arena, .{ .loop = .{ .condition = condition.items, .body = body.items } });
             },
             .for_statement => return l.for_statement(out, node),
             .break_statement => {
@@ -677,6 +694,7 @@ const Lowerer = struct {
             },
             .continue_statement => {
                 if (l.loop_depth == 0) return l.report(node, "`continue` outside a loop");
+                if (l.step) |s| try out.appendSlice(l.arena, s);
                 try out.append(l.arena, .loop_continue);
             },
             .return_statement => return l.return_statement(out, node),
@@ -694,7 +712,7 @@ const Lowerer = struct {
         } });
         const value = node.childByFieldName("value").?;
         const target = node.childByFieldName("target").?;
-        const x = try l.path_of(target) orelse return l.report(target, "only names and their fields can be assigned to for now");
+        const x = try l.path_of(target) orelse return l.report(target, "only names, and the fields and items in them, can be assigned to");
         try l.index_reads(out, target);
         const whole = kind(target) == .identifier or kind(target) == .self;
         try out.append(l.arena, .{ .evaluate = .{
@@ -711,6 +729,15 @@ const Lowerer = struct {
         if (try l.given(out, x, value, .{ .reassign = x })) return;
         try l.reads(out, value);
         try out.append(l.arena, if (whole) .{ .reassign = x } else .{ .write = x });
+    }
+
+    // `i += 1` or `advance(&it)` after `while (...) :`
+    fn step_of(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        if (kind(node) == .bare_assignment) return l.assignment(out, node);
+        try l.uses.append(l.arena, .{ .statement = try l.expr(node) });
+        try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(node) } });
+        if (!is_call_form(node)) return l.reads(out, node);
+        if (try l.call_form(out, node, null)) |c| try out.append(l.arena, .{ .call = c });
     }
 
     // `x = v` works out `v`, and `x *= v` works out `x * v`
@@ -770,6 +797,47 @@ const Lowerer = struct {
             } }});
         }
         try out.appendSlice(l.arena, rest);
+    }
+
+    // `if (c) a else b` and `if (maybe) |v| v.x else 0`: the branch taken gives its value to `target`, or
+    // is worked out and dropped where there's none
+    fn branch(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, target: ?[]const u8, replace: ?Stmt) Allocator.Error!void {
+        const condition = node.childByFieldName("condition").?;
+        const consequence = node.childByFieldName("consequence").?;
+        const alternative = node.childByFieldName("alternative").?;
+        const c = try l.expr(condition);
+        try out.append(l.arena, .{ .evaluate = .{ .value = c } });
+        const capture = node.childByFieldName("capture") orelse {
+            try l.uses.append(l.arena, .{ .condition = c });
+            try l.reads(out, condition);
+            if (replace) |r| try out.append(l.arena, r);
+            return out.append(l.arena, .{ .if_else = .{
+                .condition = c,
+                .then_body = try l.choice_arm(consequence, target),
+                .else_body = try l.choice_arm(alternative, target),
+            } });
+        };
+        try l.uses.append(l.arena, .{ .unwrap = c });
+        const source = try l.unwrapped(out, condition) orelse return;
+        if (replace) |r| try out.append(l.arena, r);
+        const name = l.text(capture.childByFieldName("name").?);
+        const role = kind_of_capture(capture);
+        try l.captures.append(l.arena, .{ .name = name, .kind = role, .of = c, .unwraps = true });
+        if (l.var_of(condition)) |v| try l.vars.put(l.arena, name, .{ .type = v.type, .is_ref = v.is_ref or role != .value });
+        var then_body: std.ArrayList(Stmt) = .empty;
+        try then_body.append(l.arena, .{ .unwrap = .{
+            .name = name,
+            .source = source,
+            .kind = role,
+        } });
+        const outer = l.in_scope.count();
+        try l.introduce(capture.childByFieldName("name").?);
+        try then_body.appendSlice(l.arena, try l.choice_arm(consequence, target));
+        l.in_scope.shrinkRetainingCapacity(outer);
+        var else_body: std.ArrayList(Stmt) = .empty;
+        try else_body.append(l.arena, .{ .none = source });
+        try else_body.appendSlice(l.arena, try l.choice_arm(alternative, target));
+        try out.append(l.arena, .{ .if_else = .{ .then_body = then_body.items, .else_body = else_body.items } });
     }
 
     // The arms of a `switch` on a value, once they're known to name each value once, and every value
@@ -864,7 +932,7 @@ const Lowerer = struct {
                 return l.block(body);
             },
             .arm_return => try l.return_statement(&out, body),
-            .arm_assignment => try l.report(body, "this arm gives no value, so it can't be an assignment"),
+            .bare_assignment => try l.report(body, "this arm gives no value, so it can't be an assignment"),
             else => {
                 try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(body), .into = x } });
                 if (!try l.given(&out, x, body, null)) try l.reads(&out, body);
@@ -986,11 +1054,7 @@ const Lowerer = struct {
                 try l.captures.append(l.arena, .{ .name = name });
                 continue;
             }
-            const source = try l.path_of(iterable) orelse return l.report(
-                iterable,
-                "only names and their fields can be looped over for now",
-            );
-            try l.index_reads(out, iterable);
+            const source = try l.reached(out, iterable, "loops go over names, fields, items and what calls give") orelse return;
             try l.captures.append(
                 l.arena,
                 .{ .name = name, .kind = capture_kind, .of = try l.expr(iterable) },
@@ -1010,6 +1074,9 @@ const Lowerer = struct {
         }
         l.loop_depth += 1;
         defer l.loop_depth -= 1;
+        const outer_step = l.step;
+        l.step = null;
+        defer l.step = outer_step;
         const body = node.childByFieldName("body").?;
         try start.appendSlice(l.arena, try l.block(body));
         for (iterables.items, captures.items) |iterable, capture| {
@@ -1069,11 +1136,14 @@ const Lowerer = struct {
         try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(value), .into = name, .declares = true } });
         if (kind(value) == .borrow_expression) {
             const target = value.childByFieldName("value").?;
-            if (kind(target) != .identifier and part_bounds(target) == null) return l.report(target, "only names can be borrowed for now");
+            const root = root_name(l, target) orelse return l.report(
+                target,
+                "only names and what's in them can be borrowed for now",
+            );
             try l.index_reads(out, target);
             return out.append(l.arena, .{ .borrow = .{
                 .ref = name,
-                .target = root_name(l, target).?,
+                .target = root,
                 .exclusive = kind(value.namedChild(0).?) == .mutable,
             } });
         }
@@ -1088,59 +1158,68 @@ const Lowerer = struct {
             try out.append(l.arena, .{ .let_call = .{ .name = x, .call = c } });
             return true;
         }
-        if (kind(value) == .borrow_expression) {
-            const target = root_name(l, value.childByFieldName("value").?) orelse return false;
-            try l.index_reads(out, value.childByFieldName("value").?);
-            if (replace) |r| try out.append(l.arena, r);
-            try out.append(l.arena, .{ .borrow = .{
-                .ref = x,
-                .target = target,
-                .exclusive = kind(value.namedChild(0).?) == .mutable,
-            } });
-            return true;
+
+        switch (kind(value)) {
+            .borrow_expression => {
+                const target = root_name(l, value.childByFieldName("value").?) orelse return false;
+                try l.index_reads(out, value.childByFieldName("value").?);
+                if (replace) |r| try out.append(l.arena, r);
+                try out.append(l.arena, .{ .borrow = .{
+                    .ref = x,
+                    .target = target,
+                    .exclusive = kind(value.namedChild(0).?) == .mutable,
+                } });
+                return true;
+            },
+            .null => {
+                if (replace) |r| try out.append(l.arena, r);
+                try out.append(l.arena, .{ .none = x });
+                return true;
+            },
+            // A string literal is lent for as long as the program runs, so its loan never ends
+            .string => {
+                if (replace) |r| try out.append(l.arena, r);
+                try out.append(l.arena, .{ .borrow = .{ .ref = x, .target = l.text(value) } });
+                return true;
+            },
+            .orelse_expression => {
+                try l.fallback(out, x, value, replace);
+                return true;
+            },
+            .switch_expression => {
+                try l.choose(out, value, x, replace);
+                return true;
+            },
+            .if_expression => {
+                try l.branch(out, value, x, replace);
+                return true;
+            },
+            .struct_literal => {
+                if (replace) |r| try out.append(l.arena, r);
+                try out.append(l.arena, .{ .build = x });
+                try l.literal_fields(out, x, value);
+                return true;
+            },
+            // Every item of `.{ a, b }` is given to `x[]`, which stands for all of them
+            .array_literal => {
+                if (replace) |r| try out.append(l.arena, r);
+                try out.append(l.arena, .{ .build = x });
+                const items = try std.fmt.allocPrint(l.arena, "{s}[]", .{x});
+                var i: u32 = 0;
+                while (value.namedChild(i)) |item| : (i += 1) {
+                    if (kind(item) == .comment) continue;
+                    if (!try l.given(out, items, item, null)) try l.reads(out, item);
+                }
+                return true;
+            },
+            else => {
+                const source = try l.path_of(value) orelse return false;
+                try l.index_reads(out, value);
+                if (replace) |r| try out.append(l.arena, r);
+                try out.append(l.arena, .{ .share = .{ .name = x, .source = source } });
+                return true;
+            },
         }
-        if (kind(value) == .null) {
-            if (replace) |r| try out.append(l.arena, r);
-            try out.append(l.arena, .{ .none = x });
-            return true;
-        }
-        // A string literal is lent for as long as the program runs, so its loan never ends
-        if (kind(value) == .string) {
-            if (replace) |r| try out.append(l.arena, r);
-            try out.append(l.arena, .{ .borrow = .{ .ref = x, .target = l.text(value) } });
-            return true;
-        }
-        if (kind(value) == .orelse_expression) {
-            try l.fallback(out, x, value, replace);
-            return true;
-        }
-        if (kind(value) == .switch_expression) {
-            try l.choose(out, value, x, replace);
-            return true;
-        }
-        if (kind(value) == .struct_literal) {
-            if (replace) |r| try out.append(l.arena, r);
-            try out.append(l.arena, .{ .build = x });
-            try l.literal_fields(out, x, value);
-            return true;
-        }
-        // Every item of `.{ a, b }` is given to `x[]`, which stands for all of them
-        if (kind(value) == .array_literal) {
-            if (replace) |r| try out.append(l.arena, r);
-            try out.append(l.arena, .{ .build = x });
-            const items = try std.fmt.allocPrint(l.arena, "{s}[]", .{x});
-            var i: u32 = 0;
-            while (value.namedChild(i)) |item| : (i += 1) {
-                if (kind(item) == .comment) continue;
-                if (!try l.given(out, items, item, null)) try l.reads(out, item);
-            }
-            return true;
-        }
-        const source = try l.path_of(value) orelse return false;
-        try l.index_reads(out, value);
-        if (replace) |r| try out.append(l.arena, r);
-        try out.append(l.arena, .{ .share = .{ .name = x, .source = source } });
-        return true;
     }
 
     fn literal_fields(l: *Lowerer, out: *std.ArrayList(Stmt), x: []const u8, node: ts.Node) Allocator.Error!void {
@@ -1214,6 +1293,10 @@ const Lowerer = struct {
                 try l.choose(out, value, l.text(value), null);
                 return out.append(l.arena, .{ .ret_value = l.text(value) });
             },
+            .if_expression => {
+                try l.branch(out, value, l.text(value), null);
+                return out.append(l.arena, .{ .ret_value = l.text(value) });
+            },
             // `return Bar.init();` returns the call's result by its temporary's name
             .call_expression, .try_expression, .catch_expression => {
                 if (try l.temporary(out, value)) try out.append(l.arena, .{ .ret_value = l.text(value) });
@@ -1254,25 +1337,20 @@ const Lowerer = struct {
                 switch (kind(handler)) {
                     .block => c.on_error = .{ .handle = try l.block(handler) },
                     .call_expression => {
-                        // Its temporaries would only exist on the failure path, which isn't lowered that way yet
                         var temporaries: std.ArrayList(Stmt) = .empty;
                         const replacement = try l.arena.create(Call);
                         replacement.* = try l.call(&temporaries, handler) orelse return null;
-                        if (temporaries.items.len > 0) {
-                            try l.report(handler, "a replacement call's arguments must be names or borrows for now");
-                            return null;
-                        }
                         c.on_error = .{ .replace = replacement };
+                        // Its temporaries are made only where the call failed, as an arm's would be
+                        if (temporaries.items.len > 0) c.on_error = .{ .cases = try l.replaced_by(handler, target) };
                     },
                     .integer, .float, .string, .char, .boolean, .null => c.on_error = .{ .replace = null },
                     .switch_expression => {
                         try l.report(handler, "a `switch` on the error needs it caught: `catch |e| switch (e) { ... }`");
                         return null;
                     },
-                    else => {
-                        try l.report(handler, "only a call or a literal can replace a failed call for now");
-                        return null;
-                    },
+                    // `f() catch fallback` gives what's in its place, like `catch |e| switch (e) { else => ... }`
+                    else => c.on_error = .{ .cases = try l.replaced_by(handler, target) },
                 }
                 return c;
             },
@@ -1329,10 +1407,14 @@ const Lowerer = struct {
             try out.append(l.arena, .{
                 .errors = errors,
                 .body = try l.arm_body(body, target),
-                .gives = kind(body) != .block and kind(body) != .arm_return and kind(body) != .arm_assignment,
+                .gives = kind(body) != .block and kind(body) != .arm_return and kind(body) != .bare_assignment,
             });
         }
         return out.items;
+    }
+
+    fn replaced_by(l: *Lowerer, handler: ts.Node, target: ?[]const u8) Allocator.Error![]const Case {
+        return l.arena.dupe(Case, &.{.{ .body = try l.arm_body(handler, target), .gives = true }});
     }
 
     fn arm_errors(l: *Lowerer, arm: ts.Node) Allocator.Error![]const []const u8 {
@@ -1350,7 +1432,7 @@ const Lowerer = struct {
         switch (kind(body)) {
             .block => return l.block(body),
             .arm_return => try l.return_statement(&out, body),
-            .arm_assignment => try l.assignment(&out, body),
+            .bare_assignment => try l.assignment(&out, body),
             else => {
                 try l.uses.append(l.arena, .{ .statement = try l.expr(body) });
                 try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(body), .into = target } });
@@ -1389,11 +1471,7 @@ const Lowerer = struct {
                 const object = callee.childByFieldName("value").?;
                 const method = l.text(callee.childByFieldName("field").?);
                 const name = l.text(object);
-                if (kind(object) != .identifier and kind(object) != .self and kind(object) != .field_expression) {
-                    try l.report(object, "methods can only be called on a name or a field for now");
-                    return null;
-                }
-                const v = l.var_of(object) orelse {
+                const v = try l.value_var(object) orelse {
                     try l.report(object, try std.fmt.allocPrint(l.arena, "can't tell the type of `{s}`", .{name}));
                     return null;
                 };
@@ -1429,7 +1507,7 @@ const Lowerer = struct {
                     return null;
                 }
                 // A reference is passed on as it is; the checker compares its kind with the parameter's
-                const path = (try l.path_of(object)).?;
+                const path = try l.reached(out, object, "methods are called on names, fields, items and what calls give") orelse return null;
                 try args.append(l.arena, if (v.is_ref) .{ .value = path } else Arg.of(receiver.kind, path));
             },
             else => {
@@ -1635,6 +1713,73 @@ const Lowerer = struct {
         }
     }
 
+    // The path of what a method is called on or a loop goes over, with what's worked out put in a
+    // temporary first: in `make().pos.norm()`, `make()` is the call's temporary and `pos` its field.
+    // `why` is said when it's something else.
+    fn reached(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, why: []const u8) Allocator.Error!?[]const u8 {
+        switch (kind(node)) {
+            .identifier, .self => return l.text(node),
+            .parenthesized_expression => return l.reached(out, node.namedChild(0).?, why),
+            .call_expression, .try_expression, .catch_expression => return if (try l.temporary(out, node)) l.text(node) else null,
+            .orelse_expression, .switch_expression, .if_expression => {
+                _ = try l.given(out, l.text(node), node, null);
+                return l.text(node);
+            },
+            .field_expression => {
+                const base = try l.reached(out, node.childByFieldName("value").?, why) orelse return null;
+                return try std.fmt.allocPrint(l.arena, "{s}.{s}", .{ base, l.text(node.childByFieldName("field").?) });
+            },
+            .index_expression => {
+                const base = try l.reached(out, node.childByFieldName("value").?, why) orelse return null;
+                try l.reads(out, node.childByFieldName("index").?);
+                return try std.fmt.allocPrint(l.arena, "{s}[]", .{base});
+            },
+            .dereference_expression => {
+                const base = try l.reached(out, node.childByFieldName("value").?, why) orelse return null;
+                return try std.fmt.allocPrint(l.arena, "{s}.*", .{base});
+            },
+            else => {
+                try l.report(node, why);
+                return null;
+            },
+        }
+    }
+
+    // As `var_of`, and also what an item or a call's result is: `pts[0]` and `make(3)` are `Point`s
+    fn value_var(l: *Lowerer, node: ts.Node) Allocator.Error!?Var {
+        switch (kind(node)) {
+            .index_expression => {
+                if (part_bounds(node) != null) return null;
+                const of = try l.value_var(node.childByFieldName("value").?) orelse return null;
+                return .{ .type = element_of(of.type) orelse return null, .is_ref = false };
+            },
+            .field_expression => {
+                const owner = try l.value_var(node.childByFieldName("value").?) orelse return null;
+                const name = l.text(node.childByFieldName("field").?);
+                for (l.fields.get(owner.type) orelse return null) |f| {
+                    if (eql(f.name, name)) return l.type_of(f.effects);
+                }
+                return null;
+            },
+            .call_expression => return l.returned(node),
+            .try_expression, .catch_expression => return l.value_var(node.childByFieldName("value").?),
+            .parenthesized_expression => return l.value_var(node.namedChild(0).?),
+            else => return l.var_of(node),
+        }
+    }
+
+    fn returned(l: *Lowerer, node: ts.Node) Allocator.Error!?Var {
+        const callee = node.childByFieldName("function").?;
+        const func = if (try l.function_named(callee)) |named| switch (named) {
+            .name => |name| name,
+            .problem => return null,
+        } else if (kind(callee) == .field_expression) blk: {
+            const owner = try l.value_var(callee.childByFieldName("value").?) orelse return null;
+            break :blk try l.qualified(owner.type, l.text(callee.childByFieldName("field").?));
+        } else return null;
+        return l.type_of(l.returning.get(func) orelse return null);
+    }
+
     fn builtin(l: *Lowerer, f: FnDecl) Allocator.Error!void {
         if (l.builtins.contains(f.name)) return;
         var extern_fn = f;
@@ -1652,7 +1797,15 @@ const Lowerer = struct {
                 return .{ .value = x };
             },
             // A literal argument is built under its own text, like any other temporary
-            .binary_expression, .unary_expression, .parenthesized_expression, .struct_literal, .array_literal, .orelse_expression, .switch_expression => {
+            .binary_expression,
+            .unary_expression,
+            .parenthesized_expression,
+            .struct_literal,
+            .array_literal,
+            .orelse_expression,
+            .switch_expression,
+            .if_expression,
+            => {
                 _ = try l.given(out, l.text(node), node, null);
                 return .{ .value = l.text(node) };
             },
@@ -1706,6 +1859,7 @@ const Lowerer = struct {
             .call_expression, .try_expression, .catch_expression => _ = try l.temporary(out, node),
             .orelse_expression => try l.fallback(out, l.text(node), node, null),
             .switch_expression => try l.choose(out, node, l.text(node), null),
+            .if_expression => try l.branch(out, node, l.text(node), null),
             else => try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` isn't lowered yet", .{node.kind()})),
         }
     }
@@ -1823,6 +1977,19 @@ const Lowerer = struct {
                 return e;
             },
             .switch_expression => return l.choice(node, true),
+            .if_expression => {
+                const yes = try l.arena.dupe(Expr, &.{.{ .literal = .{ .boolean = true } }});
+                const c = try l.arena.create(Expr.Choice);
+                c.* = .{
+                    .value = try l.expr(node.childByFieldName("condition").?),
+                    .from_if = true,
+                    .arms = try l.arena.dupe(Expr.Choice.Arm, &.{
+                        .{ .patterns = yes, .gives = try l.expr(node.childByFieldName("consequence").?) },
+                        .{ .patterns = &.{}, .gives = try l.expr(node.childByFieldName("alternative").?) },
+                    }),
+                };
+                return .{ .choice = c };
+            },
             .orelse_expression => {
                 const either = try l.arena.create(Expr.Fallback);
                 either.* = .{

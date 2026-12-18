@@ -248,11 +248,13 @@ module.exports = grammar({
       optional(seq('else', field('alternative', choice($.block, $.if_statement)))),
     )),
 
+    // while (i < n) : (i += 1) { ... }   the step runs after each pass, and on `continue`
     while_statement: ($) => seq(
       'while',
       '(',
       field('condition', $._expression),
       ')',
+      optional(seq(':', '(', field('step', choice($.bare_assignment, $._expression)), ')')),
       field('body', $.block),
     ),
 
@@ -298,6 +300,7 @@ module.exports = grammar({
       $.binary_expression,
       $.try_expression,
       $.catch_expression,
+      $.if_expression,
       $.orelse_expression,
       $.switch_expression,
       $.struct_literal,
@@ -383,18 +386,30 @@ module.exports = grammar({
     switch_arm: ($) => seq(
       choice(field('default', 'else'), commaSep1(field('pattern', choice($.error_value, $.integer, $.negative, $.boolean, $.char)))),
       '=>',
-      field('body', choice($.block, $.arm_return, $.arm_assignment, $._expression)),
+      field('body', choice($.block, $.arm_return, $.bare_assignment, $._expression)),
     ),
 
     // An arm can leave the function: `else => return e,`
     arm_return: ($) => seq('return', optional($._expression)),
 
-    // or change something: `'a', 'e' => vowels += 1,`
-    arm_assignment: ($) => seq(
+    // An assignment with no `;`: a `switch` arm, `'a', 'e' => vowels += 1,`, or a loop's step
+    bare_assignment: ($) => seq(
       field('target', $._expression),
       field('operator', choice('=', '+=', '-=', '*=', '/=')),
       field('value', $._expression),
     ),
+
+    // if (n > 0) n else 0    if (maybe) |v| v.x else 0   as in Zig, an `if` that gives a value
+    if_expression: ($) => prec.right(seq(
+      'if',
+      '(',
+      field('condition', $._expression),
+      ')',
+      optional(seq('|', field('capture', $.capture), '|')),
+      field('consequence', $._expression),
+      'else',
+      field('alternative', $._expression),
+    )),
 
     // maybe orelse fallback
     orelse_expression: ($) => prec.left(seq(
