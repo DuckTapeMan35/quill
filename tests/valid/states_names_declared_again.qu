@@ -1,4 +1,4 @@
-// error: `m` is declared more than once, with different `Lock` states, which isn't built yet
+// Each declaration of `m` is its own local, so each can have its own states, or none
 Lock = states {
     unlocked: [start, end],
     locked,
@@ -18,8 +18,15 @@ fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
 
 fn f(a: bool) -> void {
     if (a) {
+        m: [Mutex, Lock<unlocked>] = .{};
+    } else {
+        m: [Mutex, Lock<locked>] = .{};
+        m.held = false;
+    }
+    if (a) {
         m: [Mutex, Lock] = .{};
     } else {
         m: Mutex = .{};
+        m.held = true;
     }
 }

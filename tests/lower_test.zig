@@ -577,6 +577,7 @@ test "structs keep their fields, and functions their declarations" {
         .name = "n",
         .effects = &.{.{ .name = "i64" }},
         .value = .{ .literal = .{ .integer = "1" } },
+        .at = 80,
     }}, program.fns[0].locals);
 }
 

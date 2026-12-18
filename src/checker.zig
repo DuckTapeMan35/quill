@@ -25,8 +25,13 @@ pub const Diagnostic = struct {
     help: ?[]const u8 = null,
 
     pub fn format(d: Diagnostic, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        try w.print("error: {s}\n  --> in {s}", .{ d.message, d.where });
-        if (d.help) |help| try w.print("\n  = help: {s}", .{help});
+        try w.writeAll("error: ");
+        try syntax.write_shown(w, d.message);
+        try w.print("\n  --> in {s}", .{d.where});
+        if (d.help) |help| {
+            try w.writeAll("\n  = help: ");
+            try syntax.write_shown(w, help);
+        }
     }
 };
 
@@ -157,7 +162,7 @@ fn overlaps(a: []const u8, b: []const u8) bool {
 fn root(x: []const u8) []const u8 {
     if (x.len == 0 or x[0] == '.') return x;
     for (x) |ch| {
-        if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "_.[]*", ch) == null) return x;
+        if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "_.[]*#", ch) == null) return x;
     }
     return x[0 .. std.mem.indexOfAny(u8, x, ".[") orelse x.len];
 }
@@ -282,12 +287,13 @@ const Checker = struct {
             if (owned and !try c.one_item(x)) try c.consume(&env, x, .moved);
             if (from_index(f)) |i| for (try c.refs_under(x)) |k| {
                 const from = f.params[i].name;
-                if (c.borrows_from(k, from)) continue;
+                if (c.lends_from(k, from)) continue;
+                const what = k[x.len + 1 ..];
                 try c.report(
-                    try c.print(
-                        "the returned `{s}` doesn't borrow from `{s}`, but `{s}` returns a reference from `{s}`",
-                        .{ k[x.len + 1 ..], from, f.name, from },
-                    ),
+                    if (std.mem.eql(u8, what, syntax.allocator_state))
+                        try c.print("the returned allocator doesn't borrow from `{s}`, but `{s}` returns one from `{s}`", .{ from, f.name, from })
+                    else
+                        try c.print("the returned `{s}` doesn't borrow from `{s}`, but `{s}` returns a reference from `{s}`", .{ what, from, f.name, from }),
                     null,
                 );
             };
@@ -328,7 +334,7 @@ const Checker = struct {
         const f = c.self;
         const from = f.params[from_index(f) orelse return].name;
         if (c.lasts(r)) return;
-        if (std.mem.eql(u8, r, from) or (c.local_refs.contains(r) and c.borrows_from(r, from))) return;
+        if (std.mem.eql(u8, r, from) or (c.local_refs.contains(r) and c.lends_from(r, from))) return;
         try c.report(
             try c.print("`{s}` doesn't borrow from `{s}`, but `{s}` returns a reference from `{s}`", .{ x, from, f.name, from }),
             null,
@@ -345,6 +351,10 @@ const Checker = struct {
         }
         const help = "name the reference parameter it borrows from, e.g. `-> &Item from<list>`";
         const from = find_effect(f.returns, "from") orelse {
+            if (has_effect(f.returns, syntax.allocator_type)) return c.report(
+                try c.print("`{s}` returns an allocator, which refers to what allocates, but doesn't say what it borrows from", .{f.name}),
+                "name the reference parameter it borrows from, or return `static<Allocator>` for one that's there for the whole run",
+            );
             const what = if (return_kind(f) != null) "a reference" else "a struct holding a reference";
             return c.report(try c.print("`{s}` returns {s} but doesn't say what it borrows from", .{ f.name, what }), help);
         };
@@ -989,6 +999,28 @@ const Checker = struct {
                 );
             }
         }
+    }
+
+    // What's returned must borrow `x` through references alone: through a local value holding one, like an
+    // allocator of a buffer declared here, it would point into this call's frame
+    fn lends_from(c: *Checker, r: []const u8, x: []const u8) bool {
+        for (c.local_refs.get(r).?.targets) |target| {
+            if (c.reaches_through_refs(target, x, c.local_refs.count())) return true;
+        }
+        return false;
+    }
+
+    fn reaches_through_refs(c: *Checker, target: []const u8, x: []const u8, depth: usize) bool {
+        if (is_under(target, x)) return true;
+        if (depth == 0) return false;
+        var it = c.local_refs.iterator();
+        while (it.next()) |e| {
+            if (!is_under(target, e.key_ptr.*)) continue;
+            for (e.value_ptr.targets) |t| {
+                if (c.reaches_through_refs(t, x, depth - 1)) return true;
+            }
+        }
+        return false;
     }
 
     fn borrows_from(c: *Checker, r: []const u8, x: []const u8) bool {

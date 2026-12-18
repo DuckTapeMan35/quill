@@ -45,10 +45,17 @@ fn messages(alloc: std.mem.Allocator, path: []const u8) ![]const []const u8 {
     for (program.diagnostics) |d| try out.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     if (out.items.len > 0) return out.items;
     for (try quill.checker.check_program(alloc, program.structs, program.machines, program.fns)) |d| {
-        try out.append(alloc, d.message);
-        if (d.help) |help| try out.append(alloc, help);
+        try out.append(alloc, try shown(alloc, d.message));
+        if (d.help) |help| try out.append(alloc, try shown(alloc, help));
     }
     return out.items;
+}
+
+// As the compiler prints it, with the names only it uses written as they are in the program
+fn shown(alloc: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    try quill.syntax.write_shown(&out.writer, text);
+    return out.written();
 }
 
 fn mentions(found: []const []const u8, needle: []const u8) bool {

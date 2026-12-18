@@ -1,0 +1,7 @@
+// error: `f` returns an allocator, which refers to what allocates, but doesn't say what it borrows from
+std = @import("std");
+
+fn f(bytes: &mut []u8) -> Allocator {
+    fixed: std.heap.FixedBuffer = std.heap.FixedBuffer.init(bytes);
+    return fixed.allocator();
+}

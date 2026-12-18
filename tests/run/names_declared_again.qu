@@ -1,0 +1,24 @@
+// exit: 17
+// Each declaration of a name is its own, so they can have different types
+fn main() -> i64 {
+    xs: [3]i64 = .{ 1, 2, 3 };
+    fs: [2]f64 = .{ 1.5, 2.5 };
+    total: i64 = 0;
+    for (xs) |x| {
+        total += x;
+    }
+    for (fs) |x| {
+        total += @intFromFloat(x);
+    }
+    for (xs) |&x| {
+        total += x.*;
+    }
+    if (total > 0) {
+        y: f64 = 2.0;
+        total += @intFromFloat(y);
+    } else {
+        y: i64 = 3;
+        total += y;
+    }
+    return total;
+}

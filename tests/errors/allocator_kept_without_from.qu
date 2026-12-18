@@ -1,0 +1,8 @@
+// error: `keep` returns a struct holding a reference but doesn't say what it borrows from
+Holder = struct {
+    gpa: Allocator,
+};
+
+fn keep(gpa: Allocator) -> Holder {
+    return .{ .gpa = gpa };
+}

@@ -1,0 +1,15 @@
+// error: can't pass `&mut fixed` to `std.heap.FixedBuffer.reset` while `b` borrows it
+std = @import("std");
+
+Point = struct {
+    x: i64 = 1,
+};
+
+fn f(bytes: &mut []u8) -> !void {
+    fixed: std.heap.FixedBuffer = std.heap.FixedBuffer.init(bytes);
+    a: Allocator = fixed.allocator();
+    b: Allocator = a;
+    fixed.reset();
+    p: own<*Point> = try b.create(Point);
+    b.destroy(p);
+}

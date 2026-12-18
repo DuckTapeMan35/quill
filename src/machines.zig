@@ -41,9 +41,6 @@ pub fn check(
         var tracked: std.ArrayList(Tracked) = .empty;
         for (f.params) |p| try s.track(&tracked, p.name, p.effects, false);
         for (f.locals) |local| try s.track(&tracked, local.name, local.effects, true);
-        for (tracked.items) |t| if (t.local) for (f.locals) |local| {
-            if (eql(local.name, t.name) and !has(local.effects, t.machine.name)) try s.different_locals(t.name, t.machine);
-        };
         const body = f.body orelse continue;
         s.tracked_here = tracked.items;
         try s.check_calls(body);
@@ -410,27 +407,8 @@ const System = struct {
                 const w = try s.wanted(name, m, e) orelse continue;
                 t.begins = w.from;
             }
-            // Locals of one name in separate blocks are followed as one
-            if (local) if (s.tracked_as(out.items, name, m)) |earlier| {
-                if (!earlier.begins.eql(t.begins)) try s.different_locals(name, m);
-                continue;
-            };
             try out.append(s.arena, t);
         }
-    }
-
-    fn tracked_as(_: *System, list: []const Tracked, name: []const u8, m: *const Info) ?Tracked {
-        for (list) |t| {
-            if (t.local and t.machine == m and eql(t.name, name)) return t;
-        }
-        return null;
-    }
-
-    fn different_locals(s: *System, name: []const u8, m: *const Info) Allocator.Error!void {
-        try s.report(
-            try s.print("`{s}` is declared more than once, with different `{s}` states, which isn't built yet", .{ name, m.name }),
-            "give them different names",
-        );
     }
 
     // What a value is, for telling which transitions apply to it: `&mut Mutex` and `~Mutex` are `Mutex`

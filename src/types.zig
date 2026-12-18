@@ -85,7 +85,7 @@ const Type = struct {
 
     pub fn format(t: Type, w: *std.Io.Writer) std.Io.Writer.Error!void {
         if (t.nullable) try w.writeAll("?");
-        if (t.static) return w.print("static<&{s}>", .{t.name});
+        if (t.static) return w.print("static<{s}{s}>", .{ if (t.wrapper == .ref) "&" else "", t.name });
         switch (t.wrapper) {
             .none => try w.writeAll(t.name),
             .own => try w.print("own<{s}>", .{t.name}),
@@ -366,7 +366,8 @@ const System = struct {
         if (std.mem.eql(u8, e.name, "symbol") and e.args.len == 1) return s.element_type(e.args[0]);
         if (std.mem.eql(u8, e.name, "static") and e.args.len == 1) {
             var t = s.element_type(e.args[0]) orelse return null;
-            if (t.wrapper != .ref) return null;
+            // An allocator that's there for the whole run, like the system's pages
+            if (t.wrapper != .ref and !t.is(syntax.allocator_type)) return null;
             t.static = true;
             return t;
         }
@@ -832,6 +833,14 @@ const System = struct {
         if (c.to == .float_from_int) {
             if (!is_integer(from)) try s.report(try s.print("`@floatFromInt` converts an integer, but this is `{f}`", .{from}), null);
             return .{ .name = "f64" };
+        }
+        // Where a C pointer points, as in Zig
+        if (c.to == .int_from_ptr) {
+            if (!std.mem.startsWith(u8, from.base(), "[*c]")) try s.report(
+                try s.print("`@intFromPtr` gives where a C pointer points, but this is `{f}`", .{from}),
+                null,
+            );
+            return .{ .name = "usize" };
         }
         const wanted = want orelse {
             try s.report(

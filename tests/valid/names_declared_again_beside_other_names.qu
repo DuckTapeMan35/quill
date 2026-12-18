@@ -1,0 +1,43 @@
+// A name declared again is its own value, but fields, errors and states written the same way aren't
+// values, so they stay as they are
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+Pair = struct {
+    locked: i64 = 0,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+fn f(a: bool) -> !i64 {
+    if (a) {
+        locked: i64 = 1;
+        return locked;
+    }
+    locked: i64 = 2;
+    m: [Mutex, Lock<locked>] = .{};
+    m.held = false;
+    p: Pair = .{ .locked = locked };
+    if (p.locked > 1) {
+        return error.locked;
+    }
+    return p.locked;
+}
+
+fn g() -> i64 {
+    return f(true) catch |e| switch (e) {
+        error.locked => 0,
+    };
+}

@@ -1,0 +1,8 @@
+// error: `x` is declared as `i64`, but it's given `f64`
+fn f(a: bool) -> void {
+    if (a) {
+        x: f64 = 1.5;
+    } else {
+        x: i64 = 1.5;
+    }
+}

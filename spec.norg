@@ -159,6 +159,9 @@
     anywhere. No file of the program can be named `std` or `std.something`.
   - It's split by effect: what does `io` is in `std.io`. `std.io.print(text: &[]u8)` writes to
     standard output; it doesn't format yet.
+  - `std.heap.page()` is the system's pages, a `static<Allocator>`. `FixedBuffer` is written in Quill:
+    `FixedBuffer.init(&mut bytes)` borrows the bytes, and its allocator borrows it. `Arena` is still
+    Zig's for now.
 
 * Body syntax
   - Source files use the `.qu` extension.
@@ -171,7 +174,8 @@
     it anything.
   - No shadowing, as in Zig: declaring a name that is already in scope, including a parameter or a
     top-level function or struct, is an error. A name ends with its block, so separate blocks can each
-    declare it.
+    declare it, and each declaration is a value of its own, with its own type: `for (xs) |x|` and
+    `for (fs) |&x|` can follow each other.
   - Structs follow Zig, without `const`, since nothing at the top of a file can change:
     `Bar = struct { x: i64 = 0, y: f64, pub fn deinit(...) -> void { ... } };`
   - Struct effects go after `struct`: `File = struct: own { fd: i64 };`.
@@ -665,9 +669,22 @@
    - Allocation is done Zig-style, through an allocator passed in: `alloc.create(Bar)`,
      `alloc.destroy(bar)`.
    - `alloc.alloc(T, n)` makes an owned slice of `n` undefined items, `alloc.dupe(T, items)` copies a
-     slice into a new one, and `alloc.free(xs)` frees it. Like `create`, they are stand-ins until
-     allocators can be written in Quill; each gets a signature per item type, and the first two fail
-     with `OutOfMemory`.
+     slice into a new one, and `alloc.free(xs)` frees it. Like create, each gets a signature per
+     item type, and the first two fail with `OutOfMemory`.
+   - An `Allocator` refers to what allocates, like a `&` to it. One that's there for the whole run, like
+     the system's pages or `main`'s, is `static<Allocator>` and borrows nothing. One made from a value
+     says so, `-> Allocator from<self>`, and what it borrows can't change, move or be freed while the
+     allocator is still used. Copies, and structs that keep one, carry the loan like a reference field.
+   - Any struct with these methods can allocate, as `Allocator.init(self)`. The runtime calls them, so
+     they must be exactly these, and the compiler makes the table it calls them through:
+     @code quill
+     fn alloc(self: &mut Self, len: usize, alignment: usize) -> [*c]u8;    // null when there's no room
+     fn resize(self: &mut Self, memory: [*c]u8, len: usize, alignment: usize, new_len: usize) -> bool;
+     fn free(self: &mut Self, memory: [*c]u8, len: usize, alignment: usize) -> void;
+     @end
+   - What an allocator's methods do to it stays when the call that asked it fails: its bookkeeping isn't
+     part of the program's transactions. What it handed out in that call is given back with `free`.
+   - `@intFromPtr(p)` is where a C pointer points, as a `usize`.
    - Rollback works at that level: an allocation made during a transaction is destroyed by its allocator,
      and `destroy` is postponed until changes are final.
    - An allocator's own bookkeeping runs outside transactions, so its changes are never undone a second
@@ -726,6 +743,9 @@
    - A `u8` is unsigned, so it divides and compares unsigned. A string literal's bytes are a constant,
      given as a slice of all of it.
    - A run test that's still running after 10 seconds fails, rather than holding up the rest.
+   - An `Allocator` is where its state is and a table of its `alloc`, `resize` and `free`, called with C's
+     calling convention. Zig's own allocators are wrapped the same way. While one runs, no call is open,
+     so its writes aren't saved, and a call it makes is a transaction of its own.
 
 ** Not built yet
    - The backend writes a temporary object file beside the output for LLD to link. It moves into a
@@ -811,7 +831,8 @@
     - at a return;
     - at an error, whether returned or passed on with `try`;
     - at the end of the function;
-    - where the name is declared again, in the next pass of a loop or another block.
+    - where it's declared again, in the next pass of a loop.
+    A local declared in a block is checked where the function ends, since nothing reaches it after.
     A new value needs an `end` state too. An owned value passed by value to a parameter that has a state is
     the callee's to end.
   - States go on parameters and locals only, for now. A function's call effects name states only to

@@ -15,11 +15,24 @@ fn fail(message: []const u8, _: ?usize) noreturn {
     std.process.abort();
 }
 
+// A program's `Allocator`: what allocates, and its `alloc`, `resize` and `free`. One written in Quill
+// is a struct with those methods; Zig's own are wrapped.
+const Interface = extern struct {
+    state: *anyopaque,
+    vtable: *const VTable,
+};
+
+const VTable = extern struct {
+    alloc: *const fn (state: *anyopaque, len: usize, alignment: usize) callconv(.c) ?[*]u8,
+    resize: *const fn (state: *anyopaque, memory: [*]u8, len: usize, alignment: usize, new_len: usize) callconv(.c) bool,
+    free: *const fn (state: *anyopaque, memory: [*]u8, len: usize, alignment: usize) callconv(.c) void,
+};
+
 const Block = struct {
-    allocator: *const Allocator,
+    allocator: Interface,
     memory: [*]u8,
     size: usize,
-    alignment: std.mem.Alignment,
+    alignment: usize,
 };
 
 const Entry = union(enum) {
@@ -58,14 +71,72 @@ var entries: std.ArrayList(Entry) = .empty;
 var saved: std.ArrayList(u8) = .empty;
 // Where each open call's entries start, innermost last
 var marks: std.ArrayList(usize) = .empty;
+// Entries and saved bytes below these belong to calls that are waiting for an allocator to finish
+var base: usize = 0;
+var saved_base: usize = 0;
 // The latest entry that saved each address
 var latest: std.AutoHashMapUnmanaged(usize, usize) = .empty;
 var live_blocks: usize = 0; // only counted in debug builds
 
 const heap: Allocator = std.heap.smp_allocator;
 
-export fn quill_heap() *const Allocator {
-    return &heap;
+const heap_interface = wrap(&heap);
+
+export fn quill_heap() *const Interface {
+    return &heap_interface;
+}
+
+fn wrap(a: *const Allocator) Interface {
+    return .{ .state = @ptrCast(@constCast(a)), .vtable = &zig_vtable };
+}
+
+const zig_vtable: VTable = .{ .alloc = zig_alloc, .resize = zig_resize, .free = zig_free };
+
+fn zig_alloc(state: *anyopaque, len: usize, alignment: usize) callconv(.c) ?[*]u8 {
+    const a: *const Allocator = @ptrCast(@alignCast(state));
+    return a.rawAlloc(len, .fromByteUnits(alignment), @returnAddress());
+}
+
+fn zig_resize(state: *anyopaque, memory: [*]u8, len: usize, alignment: usize, new_len: usize) callconv(.c) bool {
+    const a: *const Allocator = @ptrCast(@alignCast(state));
+    return a.rawResize(memory[0..len], .fromByteUnits(alignment), new_len, @returnAddress());
+}
+
+fn zig_free(state: *anyopaque, memory: [*]u8, len: usize, alignment: usize) callconv(.c) void {
+    const a: *const Allocator = @ptrCast(@alignCast(state));
+    a.rawFree(memory[0..len], .fromByteUnits(alignment), @returnAddress());
+}
+
+// An allocator's own bookkeeping isn't part of the program's transactions, so it's never undone a
+// second time: while it runs, it's as if no call were open. A call it makes is a transaction of its own.
+const Outside = struct { marks: std.ArrayList(usize), base: usize, saved_base: usize };
+
+fn step_outside() Outside {
+    const was: Outside = .{ .marks = marks, .base = base, .saved_base = saved_base };
+    marks = .empty;
+    base = entries.items.len;
+    saved_base = saved.items.len;
+    return was;
+}
+
+fn step_back(was: Outside) void {
+    if (checks and (marks.items.len != 0 or entries.items.len != base)) @panic("an allocator left a call open");
+    marks.deinit(gpa);
+    marks = was.marks;
+    base = was.base;
+    saved_base = was.saved_base;
+}
+
+fn raw_alloc(a: Interface, len: usize, alignment: usize) ?[*]u8 {
+    const was = step_outside();
+    defer step_back(was);
+    return a.vtable.alloc(a.state, len, alignment);
+}
+
+fn raw_free(a: Interface, memory: [*]u8, len: usize, alignment: usize) void {
+    const was = step_outside();
+    defer step_back(was);
+    a.vtable.free(a.state, memory, len, alignment);
 }
 
 export fn quill_logging() bool {
@@ -108,20 +179,20 @@ fn saved_at(i: ?usize, addr: [*]u8, size: usize, start: usize, end: usize) bool 
     };
 }
 
-fn block_of(allocator: *const Allocator, memory: [*]u8, size: usize, alignment: usize) Block {
+fn block_of(allocator: *const Interface, memory: [*]u8, size: usize, alignment: usize) Block {
     // Allocators don't take empty requests
-    return .{ .allocator = allocator, .memory = memory, .size = @max(size, 1), .alignment = .fromByteUnits(alignment) };
+    return .{ .allocator = allocator.*, .memory = memory, .size = @max(size, 1), .alignment = alignment };
 }
 
-export fn quill_create(allocator: *const Allocator, size: usize, alignment: usize) ?[*]u8 {
+export fn quill_create(allocator: *const Interface, size: usize, alignment: usize) ?[*]u8 {
     var block = block_of(allocator, undefined, size, alignment);
-    block.memory = allocator.rawAlloc(block.size, block.alignment, @returnAddress()) orelse return null;
+    block.memory = raw_alloc(block.allocator, block.size, block.alignment) orelse return null;
     if (checks) live_blocks += 1;
     if (marks.items.len > 0) log(.{ .created = block });
     return block.memory;
 }
 
-export fn quill_destroy(allocator: *const Allocator, memory: [*]u8, size: usize, alignment: usize) void {
+export fn quill_destroy(allocator: *const Interface, memory: [*]u8, size: usize, alignment: usize) void {
     const block = block_of(allocator, memory, size, alignment);
     if (marks.items.len == 0) return release(block);
     if (created_since(block.memory, marks.items[marks.items.len - 1], entries.items.len)) |made| return cancel(made, block);
@@ -167,21 +238,28 @@ fn release(block: Block) void {
         if (live_blocks == 0) @panic("more allocations freed than made");
         live_blocks -= 1;
     }
-    block.allocator.rawFree(block.memory[0..block.size], block.alignment, @returnAddress());
+    raw_free(block.allocator, block.memory, block.size, block.alignment);
 }
 
 fn close_call() void {
     const mark = marks.pop().?;
     if (marks.items.len > 0) return hand_over(mark, marks.items[marks.items.len - 1]);
-    for (entries.items) |*e| switch (e.*) {
+    // Freeing runs an allocator, which may log and drop entries of its own above these
+    var i = base;
+    while (i < entries.items.len) : (i += 1) switch (entries.items[i]) {
         .destroyed => |block| release(block),
         .undo => |*u| u.discard(),
         .closed => |c| c.run(c.state),
         else => {},
     };
-    entries.clearRetainingCapacity();
-    saved.clearRetainingCapacity();
-    latest.clearRetainingCapacity();
+    entries.shrinkRetainingCapacity(base);
+    saved.shrinkRetainingCapacity(saved_base);
+    if (base == 0) return latest.clearRetainingCapacity();
+    var stale: std.ArrayList(usize) = .empty;
+    defer stale.deinit(gpa);
+    var it = latest.iterator();
+    while (it.next()) |e| if (e.value_ptr.* >= base) stale.append(gpa, e.key_ptr.*) catch out_of_memory();
+    for (stale.items) |key| _ = latest.remove(key);
 }
 
 // The entries from `child` on now belong to the call whose entries start at `parent`. Where that call
@@ -338,65 +416,104 @@ export fn quill_unequal_lengths(a: usize, b: usize) noreturn {
 
 export fn quill_exit() void {
     if (!checks) return;
-    if (marks.items.len != 0 or entries.items.len != 0) {
+    if (marks.items.len != 0 or entries.items.len != 0 or base != 0) {
         std.debug.panic("{d} calls still open and {d} entries still logged at exit", .{ marks.items.len, entries.items.len });
     }
     if (live_blocks != 0) std.debug.panic("{d} allocations never freed", .{live_blocks});
 }
 
-// The allocators of `std.heap`: Zig's own, kept by the runtime. Each one's interface stays where it is,
-// so a program can hold a pointer to it as its `Allocator`.
-const page: Allocator = std.heap.page_allocator;
+// What an allocator written in Quill does to itself stays, even when the call that asked it fails
+var bump_used: usize = 0;
+var bump_bytes: [64]u8 align(16) = undefined;
 
-export fn quill_page() *const Allocator {
-    return &page;
+fn bump_alloc(_: *anyopaque, len: usize, _: usize) callconv(.c) ?[*]u8 {
+    if (marks.items.len != 0) @panic("an allocator ran inside a call");
+    const at = bump_used;
+    bump_used += len;
+    return bump_bytes[at..].ptr;
 }
 
-const Arena = struct { arena: std.heap.ArenaAllocator, interface: Allocator };
+fn bump_resize(_: *anyopaque, _: [*]u8, _: usize, _: usize, _: usize) callconv(.c) bool {
+    return false;
+}
 
-export fn quill_arena_init(parent: *const Allocator) ?*Arena {
-    const a = gpa.create(Arena) catch return null;
-    a.arena = .init(parent.*);
-    a.interface = a.arena.allocator();
+fn bump_free(_: *anyopaque, _: [*]u8, len: usize, _: usize) callconv(.c) void {
+    bump_used -= len;
+}
+
+const bump_vtable: VTable = .{ .alloc = bump_alloc, .resize = bump_resize, .free = bump_free };
+
+test "an allocator runs outside the calls that ask it, and undo frees what it gave" {
+    bump_used = 0;
+    const bump: Interface = .{ .state = @ptrCast(&bump_used), .vtable = &bump_vtable };
+    var x: i64 = 1;
+    const mark = quill_begin();
+    save(&x);
+    x = 2;
+    _ = quill_create(&bump, 8, 8).?;
+    try testing.expectEqual(8, bump_used);
+    try testing.expectEqual(2, entries.items.len);
+    quill_undo(mark);
+    try testing.expectEqual(0, bump_used);
+    try testing.expectEqual(1, x);
+    try expect_closed();
+}
+
+// The allocators of `std.heap` that Zig has: the system's pages, and an arena. Each one's state stays
+// where it is, so an `Allocator` can point to it.
+const page: Allocator = std.heap.page_allocator;
+
+export fn quill_page() Interface {
+    return wrap(&page);
+}
+
+// The arena takes its memory from the program's allocator, through a Zig one that asks it
+const Parent = struct {
+    interface: Interface,
+
+    const vtable: Allocator.VTable = .{ .alloc = alloc, .resize = resize, .remap = Allocator.noRemap, .free = free };
+
+    fn alloc(state: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
+        const p: *Parent = @ptrCast(@alignCast(state));
+        return raw_alloc(p.interface, len, alignment.toByteUnits());
+    }
+
+    fn resize(state: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, _: usize) bool {
+        const p: *Parent = @ptrCast(@alignCast(state));
+        const was = step_outside();
+        defer step_back(was);
+        return p.interface.vtable.resize(p.interface.state, memory.ptr, memory.len, alignment.toByteUnits(), new_len);
+    }
+
+    fn free(state: *anyopaque, memory: []u8, alignment: std.mem.Alignment, _: usize) void {
+        const p: *Parent = @ptrCast(@alignCast(state));
+        raw_free(p.interface, memory.ptr, memory.len, alignment.toByteUnits());
+    }
+};
+
+const ArenaState = struct { parent: Parent, arena: std.heap.ArenaAllocator, zig: Allocator };
+
+export fn quill_arena_init(parent: Interface) ?*ArenaState {
+    const a = gpa.create(ArenaState) catch return null;
+    a.parent = .{ .interface = parent };
+    a.arena = .init(.{ .ptr = &a.parent, .vtable = &Parent.vtable });
+    a.zig = a.arena.allocator();
     open(.{ .run = close_arena, .state = a });
     return a;
 }
 
-export fn quill_arena_allocator(a: *Arena) *const Allocator {
-    return &a.interface;
+export fn quill_arena_allocator(a: *ArenaState) Interface {
+    return wrap(&a.zig);
 }
 
-export fn quill_arena_deinit(a: *Arena) void {
+export fn quill_arena_deinit(a: *ArenaState) void {
     close(.{ .run = close_arena, .state = a });
 }
 
 fn close_arena(state: *anyopaque) void {
-    const a: *Arena = @ptrCast(@alignCast(state));
+    const a: *ArenaState = @ptrCast(@alignCast(state));
     a.arena.deinit();
     gpa.destroy(a);
-}
-
-const FixedBuffer = struct { fixed: std.heap.FixedBufferAllocator, interface: Allocator };
-
-export fn quill_fixed_buffer_init(buffer: [*]u8, len: usize) ?*FixedBuffer {
-    const f = gpa.create(FixedBuffer) catch return null;
-    f.fixed = .init(buffer[0..len]);
-    f.interface = f.fixed.allocator();
-    open(.{ .run = close_fixed_buffer, .state = f });
-    return f;
-}
-
-export fn quill_fixed_buffer_allocator(f: *FixedBuffer) *const Allocator {
-    return &f.interface;
-}
-
-export fn quill_fixed_buffer_deinit(f: *FixedBuffer) void {
-    close(.{ .run = close_fixed_buffer, .state = f });
-}
-
-fn close_fixed_buffer(state: *anyopaque) void {
-    const f: *FixedBuffer = @ptrCast(@alignCast(state));
-    gpa.destroy(f);
 }
 
 // Made inside a call, an allocator is closed again if that call is undone
@@ -509,10 +626,10 @@ test "a block made and freed in one call is freed then and there" {
     const blocks = live_blocks;
     const mark = quill_begin();
     for (0..1000) |_| {
-        const p: *i64 = @ptrCast(@alignCast(quill_create(&heap, @sizeOf(i64), @alignOf(i64)).?));
+        const p: *i64 = @ptrCast(@alignCast(quill_create(&heap_interface, @sizeOf(i64), @alignOf(i64)).?));
         save(p);
         p.* = 1;
-        quill_destroy(&heap, @ptrCast(p), @sizeOf(i64), @alignOf(i64));
+        quill_destroy(&heap_interface, @ptrCast(p), @sizeOf(i64), @alignOf(i64));
     }
     try testing.expectEqual(0, entries.items.len);
     try testing.expectEqual(0, saved.items.len);
@@ -527,10 +644,10 @@ test "a block a caller made, freed by a call that succeeds, goes when that call 
     const outer = quill_begin();
     save(&x);
     x = 2;
-    const p = quill_create(&heap, @sizeOf(i64), @alignOf(i64)).?;
+    const p = quill_create(&heap_interface, @sizeOf(i64), @alignOf(i64)).?;
     _ = quill_begin();
     quill_save(p, @sizeOf(i64));
-    quill_destroy(&heap, p, @sizeOf(i64), @alignOf(i64));
+    quill_destroy(&heap_interface, p, @sizeOf(i64), @alignOf(i64));
     try testing.expectEqual(blocks + 1, live_blocks);
     quill_end();
     try testing.expectEqual(blocks, live_blocks);
@@ -542,13 +659,13 @@ test "a block a caller made, freed by a call that succeeds, goes when that call 
 
 test "a block made before a call is only freed once that call can't be undone" {
     const blocks = live_blocks;
-    const p = quill_create(&heap, @sizeOf(i64), @alignOf(i64)).?;
+    const p = quill_create(&heap_interface, @sizeOf(i64), @alignOf(i64)).?;
     const mark = quill_begin();
-    quill_destroy(&heap, p, @sizeOf(i64), @alignOf(i64));
+    quill_destroy(&heap_interface, p, @sizeOf(i64), @alignOf(i64));
     try testing.expectEqual(1, entries.items.len);
     quill_undo(mark);
     try testing.expectEqual(blocks + 1, live_blocks);
-    quill_destroy(&heap, p, @sizeOf(i64), @alignOf(i64));
+    quill_destroy(&heap_interface, p, @sizeOf(i64), @alignOf(i64));
     try testing.expectEqual(blocks, live_blocks);
     try expect_closed();
 }

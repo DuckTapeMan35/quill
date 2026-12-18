@@ -1,0 +1,63 @@
+// exit: 38
+// An allocator written in Quill. What it hands out in a call that fails is given back to it, but what it
+// does to itself stays: its own bookkeeping isn't part of the program's transactions.
+Point = struct {
+    x: i64 = 1,
+};
+
+Bump = struct {
+    bytes: &mut []u8,
+    end: i64 = 0,
+    asked: i64 = 0,
+
+    pub fn allocator(self: &mut Bump) -> Allocator from<self> {
+        return Allocator.init(self);
+    }
+
+    pub fn alloc(self: &mut Bump, len: usize, alignment: usize) -> [*c]u8 {
+        self.asked += 1;
+        n: i64 = @intCast(len);
+        if (self.end + n > self.bytes.len) {
+            return null;
+        }
+        rest: &mut []u8 = &mut self.bytes[self.end..];
+        start: [*c]u8 = rest.ptr;
+        self.end += (n + 7) / 8 * 8;
+        return start;
+    }
+
+    pub fn resize(self: &mut Bump, memory: [*c]u8, len: usize, alignment: usize, new_len: usize) -> bool {
+        return new_len <= len;
+    }
+
+    pub fn free(self: &mut Bump, memory: [*c]u8, len: usize, alignment: usize) -> void {
+        n: i64 = @intCast(len);
+        rounded: i64 = (n + 7) / 8 * 8;
+        if (@intFromPtr(memory) + @intCast(rounded) == @intFromPtr(self.bytes.ptr) + @intCast(self.end)) {
+            self.end -= rounded;
+        }
+    }
+};
+
+fn fail(a: Allocator) -> !void {
+    p: own<*Point> = try a.create(Point);
+    p.x = 5;
+    return error.Planned;
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    bytes: own<[]u8> = try alloc.alloc(u8, 64);
+    for (bytes) |&mut b| {
+        b.* = 0;
+    }
+    bump: Bump = .{ .bytes = &mut bytes };
+    a: Allocator = bump.allocator();
+    fail(a) catch {};
+    p: own<*Point> = try a.create(Point);
+    a.destroy(p);
+    p = try a.create(Point);
+    total: i64 = bump.asked * 10 + bump.end;
+    a.destroy(p);
+    alloc.free(bytes);
+    return total;
+}

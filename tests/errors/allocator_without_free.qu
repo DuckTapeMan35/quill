@@ -1,0 +1,16 @@
+// error: `Bump` can't be an allocator: it has no method `free`
+Bump = struct {
+    used: i64 = 0,
+
+    pub fn alloc(self: &mut Bump, len: usize, alignment: usize) -> [*c]u8 {
+        return null;
+    }
+
+    pub fn resize(self: &mut Bump, memory: [*c]u8, len: usize, alignment: usize, new_len: usize) -> bool {
+        return false;
+    }
+
+    pub fn allocator(self: &mut Bump) -> Allocator from<self> {
+        return Allocator.init(self);
+    }
+};

@@ -1,0 +1,18 @@
+// error: `Bump` can't be an allocator: its `alloc` is `fn alloc(self: &mut Bump, len: i64, alignment: usize) -> [*c]u8`, but an allocator's is `fn alloc(self: &mut Bump, len: usize, alignment: usize) -> [*c]u8`
+Bump = struct {
+    used: i64 = 0,
+
+    pub fn alloc(self: &mut Bump, len: i64, alignment: usize) -> [*c]u8 {
+        return null;
+    }
+
+    pub fn resize(self: &mut Bump, memory: [*c]u8, len: usize, alignment: usize, new_len: usize) -> bool {
+        return false;
+    }
+
+    pub fn free(self: &mut Bump, memory: [*c]u8, len: usize, alignment: usize) -> void {}
+};
+
+fn f(b: &mut Bump) -> Allocator from<b> {
+    return Allocator.init(b);
+}

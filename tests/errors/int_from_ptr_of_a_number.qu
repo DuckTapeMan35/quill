@@ -1,0 +1,4 @@
+// error: `@intFromPtr` gives where a C pointer points, but this is `i64`
+fn f(n: i64) -> usize {
+    return @intFromPtr(n);
+}

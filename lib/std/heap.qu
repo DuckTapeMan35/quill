@@ -1,16 +1,13 @@
-// Zig's own allocators, which the runtime keeps. As in Zig, whatever allocates is given an allocator,
-// and these make one from memory somewhere else. What they hand out is undone with the call that took
-// it, and so is making or closing one.
-extern fn quill_page() -> Allocator;
+// Allocators. As in Zig, whatever allocates is given an allocator, and these make one: the system's
+// pages, an arena over another allocator, or a buffer of the program's own. What they hand out is undone
+// with the call that took it, and so is making or closing an arena.
+extern fn quill_page() -> static<Allocator>;
 extern fn quill_arena_init(parent: Allocator) -> [*c]u8;
-extern fn quill_arena_allocator(state: [*c]u8) -> Allocator;
+extern fn quill_arena_allocator(state: [*c]u8) -> static<Allocator>;
 extern fn quill_arena_deinit(state: [*c]u8) -> void;
-extern fn quill_fixed_buffer_init(buffer: [*c]u8, len: usize) -> [*c]u8;
-extern fn quill_fixed_buffer_allocator(state: [*c]u8) -> Allocator;
-extern fn quill_fixed_buffer_deinit(state: [*c]u8) -> void;
 
 // Whole pages from the system for each allocation, like Zig's `std.heap.page_allocator`
-pub fn page() -> Allocator {
+pub fn page() -> static<Allocator> {
     return quill_page();
 }
 
@@ -27,7 +24,7 @@ pub Arena = struct: own {
         return .{ .state = state };
     }
 
-    pub fn allocator(self: &Arena) -> Allocator {
+    pub fn allocator(self: &Arena) -> static<Allocator> {
         return quill_arena_allocator(self.state);
     }
 
@@ -36,24 +33,65 @@ pub Arena = struct: own {
     }
 };
 
-// Hands out parts of `buffer` until it's used up, then fails with `OutOfMemory`. The buffer must
-// outlive what's allocated from it.
-pub FixedBuffer = struct: own {
-    state: [*c]u8,
+// Hands out parts of `buffer`, one after another, and fails with `OutOfMemory` once it's used up. Only
+// the latest part can grow, shrink or be given back; the others stay used until `reset`.
+pub FixedBuffer = struct {
+    buffer: &mut []u8,
+    end: i64 = 0,
 
-    pub fn init(buffer: &mut []u8) -> !~FixedBuffer {
-        state: [*c]u8 = quill_fixed_buffer_init(buffer.ptr, @intCast(buffer.len));
-        if (state == null) {
-            return error.OutOfMemory;
+    pub fn init(buffer: &mut []u8) -> FixedBuffer from<buffer> {
+        return .{ .buffer = buffer };
+    }
+
+    pub fn allocator(self: &mut FixedBuffer) -> Allocator from<self> {
+        return Allocator.init(self);
+    }
+
+    pub fn reset(self: &mut FixedBuffer) -> void {
+        self.end = 0;
+    }
+
+    pub fn alloc(self: &mut FixedBuffer, len: usize, alignment: usize) -> [*c]u8 {
+        start: i64 = self.aligned(self.end, alignment);
+        n: i64 = @intCast(len);
+        if (n > self.buffer.len - start) {
+            return null;
         }
-        return .{ .state = state };
+        self.end = start + n;
+        part: &mut []u8 = &mut self.buffer[start..];
+        return part.ptr;
     }
 
-    pub fn allocator(self: &FixedBuffer) -> Allocator {
-        return quill_fixed_buffer_allocator(self.state);
+    pub fn resize(self: &mut FixedBuffer, memory: [*c]u8, len: usize, alignment: usize, new_len: usize) -> bool {
+        n: i64 = @intCast(new_len);
+        if (!self.latest(memory, len)) {
+            return new_len <= len;
+        }
+        start: i64 = self.end - @intCast(len);
+        if (n > self.buffer.len - start) {
+            return false;
+        }
+        self.end = start + n;
+        return true;
     }
 
-    pub fn deinit(self: [~FixedBuffer, frees]) -> void {
-        quill_fixed_buffer_deinit(self.state);
+    pub fn free(self: &mut FixedBuffer, memory: [*c]u8, len: usize, alignment: usize) -> void {
+        if (self.latest(memory, len)) {
+            self.end -= @intCast(len);
+        }
+    }
+
+    // Where the first byte after `at` that's a multiple of `alignment` is
+    fn aligned(self: &FixedBuffer, at: i64, alignment: usize) -> i64 {
+        address: usize = @intFromPtr(self.buffer.ptr) + @intCast(at);
+        over: usize = address % alignment;
+        if (over == 0) {
+            return at;
+        }
+        return at + @intCast(alignment - over);
+    }
+
+    fn latest(self: &FixedBuffer, memory: [*c]u8, len: usize) -> bool {
+        return @intFromPtr(memory) + len == @intFromPtr(self.buffer.ptr) + @intCast(self.end);
     }
 };

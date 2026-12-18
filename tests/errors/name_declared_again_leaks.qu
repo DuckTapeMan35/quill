@@ -1,0 +1,16 @@
+// error: `p` may still be Live at exit, so it leaks
+// The second `p` is a value of its own, and only it leaks
+Point = struct {
+    x: i64 = 0,
+};
+
+fn f(alloc: Allocator, a: bool) -> !void {
+    if (a) {
+        p: own<*Point> = try alloc.create(Point);
+        p.x = 2;
+        alloc.destroy(p);
+    } else {
+        p: own<*Point> = try alloc.create(Point);
+        p.x = 3;
+    }
+}

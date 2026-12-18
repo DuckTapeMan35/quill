@@ -1,0 +1,18 @@
+// error: can't write `p` while `r` borrows it
+Point = struct {
+    x: i64 = 0,
+};
+
+fn show(r: &Point) -> void {}
+
+fn f(a: bool) -> void {
+    if (a) {
+        p: Point = .{};
+        show(&p);
+    } else {
+        p: Point = .{};
+        r: &Point = &p;
+        p.x = 1;
+        show(r);
+    }
+}

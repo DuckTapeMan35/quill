@@ -23,7 +23,8 @@ pub const Diagnostic = struct {
     message: []const u8,
 
     pub fn format(d: Diagnostic, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        try w.print("{s}:{d}:{d}: {s}", .{ d.path, d.line, d.column, d.message });
+        try w.print("{s}:{d}:{d}: ", .{ d.path, d.line, d.column });
+        try syntax.write_shown(w, d.message);
     }
 };
 
@@ -106,7 +107,14 @@ pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Progr
         });
     }
     l.subst.clearRetainingCapacity();
-    try structs.append(arena, .{ .name = syntax.allocator_type, .fields = &.{} });
+    // An allocator refers to what allocates, so to the checker it holds a `&` that can't be named
+    try structs.append(arena, .{ .name = syntax.allocator_type, .fields = &.{.{
+        .name = syntax.allocator_state,
+        .effects = &.{.{
+            .name = "ref",
+            .args = &.{"u8"},
+        }},
+    }} });
     try fns.appendSlice(arena, l.builtins.values());
     return .{
         .structs = structs.items,
@@ -280,7 +288,9 @@ const Lowerer = struct {
     builtins: std.array_hash_map.String(FnDecl) = .empty,
     defaulted: std.array_hash_map.String(void) = .empty,
     fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
-    in_scope: std.array_hash_map.String(void) = .empty,
+    in_scope: std.array_hash_map.String([]const u8) = .empty, // as written -> as the compiler names it
+    declared: std.array_hash_map.String(u32) = .empty, // how many declarations of each name the function has
+    renamed: std.AutoArrayHashMapUnmanaged(u32, []const u8) = .empty, // where a name is declared -> its name
     catching: std.ArrayList(Catching) = .empty,
     defining: bool = false, // lowering an effect definition, which only runs at compile time
     expanding: std.ArrayList([]const u8) = .empty, // the bundles being put in an effect list, innermost last
@@ -301,8 +311,11 @@ const Lowerer = struct {
     instance_calls: std.array_hash_map.String(InstanceCall) = .empty,
     step: ?[]const Stmt = null, // `while (...) : (i += 1)`: what the innermost loop runs after a pass and on `continue`
 
+    // A name declared in another block before is renamed `x#1`, so each declaration has its own
     fn text(l: *Lowerer, node: ts.Node) []const u8 {
-        return l.modules.text(node);
+        const written = l.modules.text(node);
+        if (kind(node) != .identifier or !names_a_value(node)) return written;
+        return l.in_scope.get(written) orelse written;
     }
 
     fn report(l: *Lowerer, node: ts.Node, message: []const u8) Allocator.Error!void {
@@ -531,13 +544,20 @@ const Lowerer = struct {
         return made_name;
     }
 
+    // As in Zig, no name can be declared again while another with it is in scope
     fn introduce(l: *Lowerer, node: ts.Node) Allocator.Error!void {
-        const name = l.text(node);
+        const name = l.modules.text(node);
         const m = l.modules.of(node);
         if (l.in_scope.contains(name) or m.decls.contains(name) or m.imports.contains(name)) {
             return l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` is already declared, and names can't be shadowed", .{name}));
         }
-        try l.in_scope.put(l.arena, name, {});
+        const found = try l.renamed.getOrPut(l.arena, node.startByte());
+        if (!found.found_existing) {
+            const before = l.declared.get(name) orelse 0;
+            try l.declared.put(l.arena, name, before + 1);
+            found.value_ptr.* = if (before == 0) name else try std.fmt.allocPrint(l.arena, "{s}{c}{d}", .{ name, syntax.renamed_mark, before });
+        }
+        try l.in_scope.put(l.arena, name, found.value_ptr.*);
     }
 
     fn collect_bundles(l: *Lowerer, root: ts.Node) Allocator.Error!void {
@@ -618,6 +638,8 @@ const Lowerer = struct {
         l.uses = .empty;
         l.captures = .empty;
         l.in_scope.clearRetainingCapacity();
+        l.declared.clearRetainingCapacity();
+        l.renamed.clearRetainingCapacity();
         const declared = node.childByFieldName("parameters").?;
         var i: u32 = 0;
         while (declared.namedChild(i)) |p| : (i += 1) {
@@ -1029,18 +1051,19 @@ const Lowerer = struct {
         try l.uses.append(l.arena, .{ .unwrap = c });
         const source = try l.unwrapped(out, condition) orelse return;
         if (replace) |r| try out.append(l.arena, r);
+        const unwrapped_var = l.var_of(condition);
+        const outer = l.in_scope.count();
+        try l.introduce(capture.childByFieldName("name").?);
         const name = l.text(capture.childByFieldName("name").?);
         const role = kind_of_capture(capture);
         try l.captures.append(l.arena, .{ .name = name, .kind = role, .of = c, .unwraps = true });
-        if (l.var_of(condition)) |v| try l.vars.put(l.arena, name, .{ .type = v.type, .is_ref = v.is_ref or role != .value });
+        if (unwrapped_var) |v| try l.vars.put(l.arena, name, .{ .type = v.type, .is_ref = v.is_ref or role != .value });
         var then_body: std.ArrayList(Stmt) = .empty;
         try then_body.append(l.arena, .{ .unwrap = .{
             .name = name,
             .source = source,
             .kind = role,
         } });
-        const outer = l.in_scope.count();
-        try l.introduce(capture.childByFieldName("name").?);
         try then_body.appendSlice(l.arena, try l.choice_arm(consequence, target));
         l.in_scope.shrinkRetainingCapacity(outer);
         var else_body: std.ArrayList(Stmt) = .empty;
@@ -1155,23 +1178,20 @@ const Lowerer = struct {
         try l.uses.append(l.arena, .{ .unwrap = try l.expr(condition) });
         try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(condition) } });
         const source = try l.unwrapped(out, condition) orelse return;
+        const of = try l.expr(condition);
+        const unwrapped_var = l.var_of(condition);
+        const outer = l.in_scope.count();
+        try l.introduce(capture.childByFieldName("name").?);
         const name = l.text(capture.childByFieldName("name").?);
         const role = kind_of_capture(capture);
-        try l.captures.append(l.arena, .{
-            .name = name,
-            .kind = role,
-            .of = try l.expr(condition),
-            .unwraps = true,
-        });
-        if (l.var_of(condition)) |v| try l.vars.put(l.arena, name, .{ .type = v.type, .is_ref = v.is_ref or role != .value });
+        try l.captures.append(l.arena, .{ .name = name, .kind = role, .of = of, .unwraps = true });
+        if (unwrapped_var) |v| try l.vars.put(l.arena, name, .{ .type = v.type, .is_ref = v.is_ref or role != .value });
         var then_body: std.ArrayList(Stmt) = .empty;
         try then_body.append(l.arena, .{ .unwrap = .{
             .name = name,
             .source = source,
             .kind = role,
         } });
-        const outer = l.in_scope.count();
-        try l.introduce(capture.childByFieldName("name").?);
         try then_body.appendSlice(l.arena, try l.block(node.childByFieldName("consequence").?));
         l.in_scope.shrinkRetainingCapacity(outer);
         var else_body: std.ArrayList(Stmt) = .empty;
@@ -1335,12 +1355,22 @@ const Lowerer = struct {
         const effects = try l.field_effects(node, "effects");
         const given_value = node.childByFieldName("value");
         if (given_value == null or kind(given_value.?) == .undefined) {
-            try l.locals.append(l.arena, .{ .name = name, .effects = effects, .value = null });
+            try l.locals.append(l.arena, .{
+                .name = name,
+                .effects = effects,
+                .value = null,
+                .at = node.childByFieldName("name").?.startByte(),
+            });
             try l.declare(name, effects);
             return out.append(l.arena, .{ .undefined = name });
         }
         const value = given_value.?;
-        try l.locals.append(l.arena, .{ .name = name, .effects = effects, .value = try l.expr(value) });
+        try l.locals.append(l.arena, .{
+            .name = name,
+            .effects = effects,
+            .value = try l.expr(value),
+            .at = node.childByFieldName("name").?.startByte(),
+        });
         try l.declare(name, effects);
         try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(value), .into = name, .declares = true } });
         if (kind(value) == .borrow_expression) {
@@ -1666,6 +1696,11 @@ const Lowerer = struct {
 
     fn call(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!?Call {
         const callee = node.childByFieldName("function").?;
+        if (allocator_init_callee(l.modules, callee)) {
+            const name = try l.allocator_init(node) orelse return null;
+            const state = try l.operand(out, first_argument(node).?) orelse return null;
+            return .{ .func = name, .args = try l.arena.dupe(Arg, &.{state}) };
+        }
         var args: std.ArrayList(Arg) = .empty;
         var func = l.text(callee);
         if (try l.function_named(callee)) |named| switch (named) {
@@ -1908,6 +1943,95 @@ const Lowerer = struct {
             "`{s}` has no method `{s}`",
             .{ syntax.allocator_type, method },
         ));
+        return null;
+    }
+
+    // `Allocator.init(self)`: an allocator that asks `self`. Its `alloc`, `resize` and `free` are called by
+    // the runtime, so what they take and give is fixed. Each type has its own.
+    fn allocator_init(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
+        const arguments = node.childByFieldName("arguments").?;
+        const arg = first_argument(node) orelse return l.no_state(arguments);
+        if (arguments.namedChildCount() != 1) return l.no_state(arguments);
+        const target = if (kind(arg) == .borrow_expression) arg.childByFieldName("value").? else arg;
+        const v = l.var_of(target) orelse {
+            try l.report(arg, try std.fmt.allocPrint(l.arena, "can't tell the type of `{s}`", .{l.text(arg)}));
+            return null;
+        };
+        const name = try std.fmt.allocPrint(l.arena, "{s}.init({s})", .{ syntax.allocator_type, v.type });
+        if (l.builtins.contains(name)) return name;
+        if (try l.not_allocating(v.type)) |why| {
+            try l.report(arg, why);
+            return null;
+        }
+        try l.builtin(.{
+            .name = name,
+            .params = try l.arena.dupe(Param, &.{.{
+                .name = "state",
+                .effects = try l.effect_list(&.{.{ .name = "refmut", .args = &.{v.type} }}),
+            }}),
+            .returns = try l.effect_list(&.{
+                .{ .name = syntax.allocator_type },
+                .{ .name = "from", .args = &.{"state"} },
+            }),
+            .builtin = .{ .allocator = v.type },
+        });
+        return name;
+    }
+
+    fn no_state(l: *Lowerer, arguments: ts.Node) Allocator.Error!?[]const u8 {
+        try l.report(arguments, "`Allocator.init` takes what allocates, such as `Allocator.init(self)`");
+        return null;
+    }
+
+    fn effect_list(l: *Lowerer, list: []const Effect) Allocator.Error![]const Effect {
+        const out = try l.arena.alloc(Effect, list.len);
+        for (out, list) |*e, written| e.* = .{
+            .name = written.name,
+            .args = try l.arena.dupe([]const u8, written.args),
+        };
+        return out;
+    }
+
+    // Why `t` can't be an allocator: it needs the methods the runtime calls, as they are here
+    fn not_allocating(l: *Lowerer, t: []const u8) Allocator.Error!?[]const u8 {
+        const self: Param = .{
+            .name = "self",
+            .effects = try l.effect_list(&.{.{ .name = "refmut", .args = &.{t} }}),
+        };
+        const memory: Param = .{ .name = "memory", .effects = try l.effect_list(&.{.{ .name = "[*c]u8" }}) };
+        const len: Param = .{ .name = "len", .effects = try l.effect_list(&.{.{ .name = "usize" }}) };
+        const alignment: Param = .{ .name = "alignment", .effects = try l.effect_list(&.{.{ .name = "usize" }}) };
+        const new_len: Param = .{ .name = "new_len", .effects = try l.effect_list(&.{.{ .name = "usize" }}) };
+        const wanted = [_]FnDecl{
+            .{
+                .name = "alloc",
+                .params = try l.arena.dupe(Param, &.{ self, len, alignment }),
+                .returns = try l.effect_list(&.{.{ .name = "[*c]u8" }}),
+            },
+            .{
+                .name = "resize",
+                .params = try l.arena.dupe(Param, &.{ self, memory, len, alignment, new_len }),
+                .returns = try l.effect_list(&.{.{ .name = "bool" }}),
+            },
+            .{
+                .name = "free",
+                .params = try l.arena.dupe(Param, &.{ self, memory, len, alignment }),
+                .returns = try l.effect_list(&.{.{ .name = "void" }}),
+            },
+        };
+        for (wanted) |want| {
+            const node = l.methods.get(try l.qualified(t, want.name)) orelse {
+                return try std.fmt.allocPrint(l.arena, "`{s}` can't be an allocator: it has no method `{s}`", .{ t, want.name });
+            };
+            const have = try l.signature(node);
+            if (!same_signature(want, have)) return try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` can't be an allocator: its `{s}` is `{s}`, but an allocator's is `{s}`",
+                .{
+                    t, want.name, try l.shown_signature(have), try l.shown_signature(want),
+                },
+            );
+        }
         return null;
     }
 
@@ -2196,6 +2320,9 @@ const Lowerer = struct {
                     try nodes.append(l.arena, a);
                 }
                 const callee = node.childByFieldName("function").?;
+                if (allocator_init_callee(l.modules, callee)) {
+                    return .{ .call = .{ .func = try l.allocator_init(node), .args = args.items } };
+                }
                 var receiver: ?*const Expr = null;
                 var func = try l.callee_name(callee);
                 const named = try l.function_named(callee);
@@ -2587,6 +2714,23 @@ fn root_of(path: []const u8) []const u8 {
     return path[0 .. std.mem.indexOfAny(u8, path, ".[") orelse path.len];
 }
 
+// `Allocator.init(self)`
+pub fn allocator_init_callee(ms: *const modules.Modules, callee: ts.Node) bool {
+    if (kind(callee) != .field_expression) return false;
+    const object = callee.childByFieldName("value").?;
+    return kind(object) == .identifier and eql(ms.text(object), syntax.allocator_type) and eql(ms.text(callee.childByFieldName("field").?), "init");
+}
+
+// Field names and error names are written like other names, but aren't the values in scope
+fn names_a_value(node: ts.Node) bool {
+    const parent = node.parent() orelse return true;
+    return switch (kind(parent)) {
+        .field_expression => !parent.childByFieldName("field").?.eql(node),
+        .field_initializer, .error_value, .effect => false,
+        else => true,
+    };
+}
+
 fn root_name(l: *Lowerer, node: ts.Node) ?[]const u8 {
     return switch (kind(node)) {
         .identifier, .self => l.text(node),
@@ -2605,6 +2749,7 @@ pub fn part_bounds(node: ts.Node) ?ts.Node {
 const conversions = std.StaticStringMap(Expr.Conversion.To).initComptime(.{
     .{ "@floatFromInt", .float_from_int },
     .{ "@intFromFloat", .int_from_float },
+    .{ "@intFromPtr", .int_from_ptr },
     .{ "@intCast", .int_cast },
 });
 
@@ -2748,4 +2893,13 @@ fn has_effect(list: []const Effect, e: Effect) bool {
 
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
+}
+
+fn first_argument(call_node: ts.Node) ?ts.Node {
+    const arguments = call_node.childByFieldName("arguments").?;
+    var i: u32 = 0;
+    while (arguments.namedChild(i)) |a| : (i += 1) {
+        if (kind(a) != .comment) return a;
+    }
+    return null;
 }

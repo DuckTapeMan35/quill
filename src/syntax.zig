@@ -138,13 +138,14 @@ pub const Expr = union(enum) {
         to: To,
         value: Expr,
 
-        pub const To = enum { float_from_int, int_from_float, int_cast };
+        pub const To = enum { float_from_int, int_from_float, int_cast, int_from_ptr };
 
         pub fn name(c: Conversion) []const u8 {
             return switch (c.to) {
                 .float_from_int => "@floatFromInt",
                 .int_from_float => "@intFromFloat",
                 .int_cast => "@intCast",
+                .int_from_ptr => "@intFromPtr",
             };
         }
     };
@@ -167,6 +168,7 @@ pub const Local = struct {
     name: []const u8,
     effects: []const Effect,
     value: ?Expr, // null: `n: i64;` or `n: i64 = undefined;`
+    at: u32 = 0, // where its name is in the file, so code generation can tell declarations of one name apart
 };
 
 pub const StructField = struct {
@@ -227,6 +229,31 @@ pub fn unescape(arena: std.mem.Allocator, quoted: []const u8) std.mem.Allocator.
     return out.items;
 }
 
+// A name declared again in another block is `x#1` inside the compiler, so each declaration has its own.
+// Messages show it as written.
+pub const renamed_mark = '#';
+
+// What an `Allocator` refers to, which it holds like a reference field: `a.#`. Messages show `a`.
+pub const allocator_state = "#";
+
+pub fn write_shown(w: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        const digit_after = i + 1 < text.len and std.ascii.isDigit(text[i + 1]);
+        // `x#1` is `x`
+        if (text[i] == renamed_mark and i > 0 and (std.ascii.isAlphanumeric(text[i - 1]) or text[i - 1] == '_') and digit_after) {
+            while (i + 1 < text.len and std.ascii.isDigit(text[i + 1])) i += 1;
+            continue;
+        }
+        // `a.#` is `a`
+        if (text[i] == '.' and i + 1 < text.len and text[i + 1] == renamed_mark and !(i + 2 < text.len and std.ascii.isDigit(text[i + 2]))) {
+            i += 1;
+            continue;
+        }
+        try w.writeByte(text[i]);
+    }
+}
+
 // Like Zig's `std.mem.Allocator`; `main` is given one
 pub const allocator_type = "Allocator";
 
@@ -239,6 +266,7 @@ pub const Builtin = union(enum) {
     dupe: []const u8,
     free: []const u8,
     realloc: []const u8,
+    allocator: []const u8, // `Allocator.init(self)`: the type that allocates
 };
 
 pub const FnDecl = struct {
