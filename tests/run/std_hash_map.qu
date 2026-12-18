@@ -25,7 +25,7 @@ fn main(gpa: Allocator) -> !i64 {
         }
     }
     try squares.put(gpa, 7919, 5);
-    if (wrong > 0 || squares.count != 500 || (squares.get(7919) orelse 0) != 5 || squares.remove(-3)) {
+    if (wrong > 0 || squares.count() != 500 || (squares.get(7919) orelse 0) != 5 || squares.remove(-3)) {
         squares.deinit(gpa);
         return 2;
     }

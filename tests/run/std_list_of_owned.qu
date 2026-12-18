@@ -1,0 +1,36 @@
+// exit: 141
+// A list of things that need cleanup: they go in and come out moved, and `take` hands over the rest
+std = @import("std");
+
+File = struct: own {
+    fd: i64 = 0,
+
+    pub fn close(self: [~File, frees]) -> void {}
+};
+
+fn open(n: i64) -> !~File {
+    return .{ .fd = n };
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    files: std.list.List(File) = try std.list.List(File).init(alloc);
+    try files.append(alloc, try open(1));
+    f: ~File = try open(2);
+    try files.append(alloc, f);
+    try files.append(alloc, try open(3));
+    total: i64 = files.items()[0].fd * 100 + files.len * 10;
+    if (files.pop()) |last| {
+        total += last.fd;
+        last.close();
+    }
+    removed: ~File = files.ordered_remove(0);
+    total += removed.fd * 1000;
+    removed.close();
+    items: own<[]~File> = try files.take(alloc);
+    for (items) |x| {
+        total += x.fd * 10000;
+        x.close();
+    }
+    alloc.free(items);
+    return total;
+}

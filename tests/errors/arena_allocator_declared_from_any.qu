@@ -1,0 +1,4 @@
+// error: `a` is declared as `[Allocator, arena]`, but it's given `Allocator`
+fn f(alloc: Allocator) -> void {
+    a: [Allocator, arena] = alloc;
+}

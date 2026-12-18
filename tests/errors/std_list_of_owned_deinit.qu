@@ -1,0 +1,18 @@
+// error: the program calls `std.list.List(~File).deinit` with items that need cleanup, so they must be taken out first
+std = @import("std");
+
+File = struct: own {
+    fd: i64 = 0,
+
+    pub fn close(self: [~File, frees]) -> void {}
+};
+
+fn open(n: i64) -> !~File {
+    return .{ .fd = n };
+}
+
+fn f(alloc: Allocator) -> !void {
+    files: std.list.List(File) = try std.list.List(File).init(alloc);
+    try files.append(alloc, try open(1));
+    files.deinit(alloc);
+}

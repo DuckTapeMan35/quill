@@ -1,0 +1,8 @@
+// error: `realloc` would leave `~File`s undefined or drop some, so only the standard library's containers resize these
+File = struct: own {
+    fd: i64 = 0,
+};
+
+fn f(alloc: Allocator, files: [own<[]~File>, keeps]) -> !void {
+    try alloc.realloc(files, 10);
+}

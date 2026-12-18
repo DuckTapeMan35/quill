@@ -11,7 +11,7 @@ const StructDecl = syntax.StructDecl;
 const primitives = [_][]const u8{ "i64", "f64", "u8", "bool", "void" };
 
 // Effects the other systems claim. Anything that is neither one of these nor a type is unknown.
-const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from" };
+const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from", "arena" };
 const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot", "undo", "effect" };
 
 // `name` is "Bar", "*Bar", "i64", or "[4]Bar" and "[]Bar" for arrays and slices; `null` is the type of the
@@ -21,6 +21,7 @@ const Type = struct {
     name: []const u8,
     nullable: bool = false,
     static: bool = false, // a `&` to data that's there for the whole run and never changes
+    arena: bool = false, // an allocator whose memory is borrowed from it, and freed all at once
 
     const Wrapper = enum { none, own, ref, refmut };
 
@@ -71,10 +72,14 @@ const Type = struct {
         }
         if (got.nullable and !want.nullable) return false;
         if (want.static and !got.static) return false;
+        // An arena's allocator works wherever an allocator does, but not the other way round
+        if (want.arena and !got.arena) return false;
         var w = want.unwrapped();
         var g = got.unwrapped();
         w.static = false;
         g.static = false;
+        w.arena = false;
+        g.arena = false;
         if (g.eql(w)) return true;
         return w.wrapper == g.wrapper and w.wrapper != .none and fits(w.name, g.name);
     }
@@ -86,6 +91,7 @@ const Type = struct {
     pub fn format(t: Type, w: *std.Io.Writer) std.Io.Writer.Error!void {
         if (t.nullable) try w.writeAll("?");
         if (t.static) return w.print("static<{s}{s}>", .{ if (t.wrapper == .ref) "&" else "", t.name });
+        if (t.arena) return w.print("[{s}, arena]", .{t.name});
         switch (t.wrapper) {
             .none => try w.writeAll(t.name),
             .own => try w.print("own<{s}>", .{t.name}),
@@ -298,6 +304,7 @@ fn root(e: Expr) ?[]const u8 {
 fn with_null(t: Type, effects: []const Effect) Type {
     var out = t;
     out.nullable = has(effects, "nullable");
+    out.arena = has(effects, "arena");
     return out;
 }
 
@@ -409,6 +416,12 @@ const System = struct {
             );
         };
         if (found) |t| try s.check_array(what, t);
+        if (found) |t| if (has(effects, "arena") and !t.is(syntax.allocator_type)) {
+            try s.report(try s.print(
+                "{s} is a `{f}`, but `arena` says an allocator's memory is borrowed from it, so it goes on an `Allocator`",
+                .{ what, t },
+            ), null);
+        };
         if (found) |t| return with_null(t, effects);
         // An unknown type already explains why there is none
         if (found == null and effects.len > 0 and s.diagnostics.items.len == reported) {
@@ -424,12 +437,6 @@ const System = struct {
             try s.report(
                 try s.print("a slice is always borrowed, but {s} is a plain `{s}`", .{ what, t.name }),
                 try s.print("write `&{s}`, or `[N]{s}` for an array in place", .{ t.name, parts.element }),
-            );
-        }
-        if (parts.length.len == 0 and t.wrapper == .own and s.needs_cleanup(item, &.{})) {
-            try s.report(
-                try s.print("{s} is an owned slice of `{f}`s, which need cleanup, and slices of those aren't built yet", .{ what, item }),
-                null,
             );
         }
         if (t.wrapper == .own and (item.wrapper == .ref or item.wrapper == .refmut)) {
@@ -636,7 +643,10 @@ const System = struct {
                 const target = try s.type_of(a.target, null);
                 const given = try s.type_of(a.value, target) orelse return;
                 const t = target orelse return;
-                if (!t.accepts(given)) {
+                // `f.* = try open();` for an item of an owned slice of `~File`s: every `File` is owned anyway
+                const always_owned = t.wrapper == .none and given.wrapper == .own and std.mem.eql(u8, t.name, given.name) and
+                    if (s.find_struct(t.name)) |st| st.is_owned() else false;
+                if (!t.accepts(given) and !always_owned) {
                     try s.report(try s.print("a `{f}` can't be assigned a `{f}`", .{ t, given }), if (given.nullable) unwrap_help else null);
                 }
             },
@@ -821,9 +831,11 @@ const System = struct {
             try s.print("the part ends at {d}, past the end: the array has {d} items", .{ b, n }),
             null,
         );
+        // Part of an owned slice of `~File`s lends `~File`s
+        const owned = if (items.wrapper == .own) "~" else "";
         return .{
             .wrapper = if (exclusive) .refmut else .ref,
-            .name = try s.print("[]{s}", .{items.name}),
+            .name = try s.print("[]{s}{s}", .{ owned, items.name }),
             .static = of.static and !exclusive,
         };
     }
@@ -1058,6 +1070,13 @@ const System = struct {
                     .{ f.name, param.name, got },
                 ),
                 "pass a string literal, or something that's static already",
+            );
+            if (w.arena and !got.arena) try s.report(
+                try s.print(
+                    "`{s}` takes an arena's allocator as `{s}`, whose memory is borrowed from it, but it's given `{f}`",
+                    .{ f.name, param.name, got },
+                ),
+                "an arena's allocator works where any allocator does, but not the other way round",
             );
             const c_pointer_fits = w.is_c_pointer() and w.accepts(got);
             if (!fits(w.base(), got.base()) and !c_pointer_fits) {

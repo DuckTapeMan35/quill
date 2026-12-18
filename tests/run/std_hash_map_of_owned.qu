@@ -1,0 +1,38 @@
+// exit: 155
+// A map whose values need cleanup: what `fetch_put` replaces and `fetch_remove` takes out comes back,
+// and `take_values` hands over the rest in the order they were put in
+std = @import("std");
+
+File = struct: own {
+    fd: i64 = 0,
+
+    pub fn close(self: [~File, frees]) -> void {}
+};
+
+fn open(n: i64) -> !~File {
+    return .{ .fd = n };
+}
+
+fn main(gpa: Allocator) -> !i64 {
+    files: std.hash_map.AutoHashMap(i64, File) = try std.hash_map.AutoHashMap(i64, File).init(gpa);
+    for (0..5) |i| {
+        if (try files.fetch_put(gpa, i, try open(i * 10))) |old| {
+            old.close();
+        }
+    }
+    if (try files.fetch_put(gpa, 2, try open(99))) |old| {
+        old.close();
+    }
+    total: i64 = 0;
+    if (files.fetch_remove(0)) |gone| {
+        total += gone.fd + 1000;
+        gone.close();
+    }
+    left: own<[]~File> = try files.take_values(gpa);
+    for (left) |f| {
+        total += f.fd;
+        f.close();
+    }
+    gpa.free(left);
+    return total;
+}

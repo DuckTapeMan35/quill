@@ -445,17 +445,18 @@ const Gen = struct {
 
     fn builtin_fn(g: *Gen, f: *const FnDecl) Allocator.Error!void {
         g.begin_function(f);
-        const t = try g.named_ty(switch (f.builtin.?) {
+        const t = try g.item_ty(switch (f.builtin.?) {
             inline else => |name| name,
         }) orelse return;
         if (f.builtin.? == .allocator) return g.allocator_init(f, t.structure);
+        if (f.builtin.? == .take or f.builtin.? == .put) return g.slot_fn(f, t);
         const size = try g.size_of(t);
         const alignment = try g.align_of(t);
         // The runtime is given the allocator where it is
         g.interface = try g.slot("allocator", .allocator);
         try g.emit("store {{ ptr, ptr }} %p.self, ptr {s}", .{g.interface});
         switch (f.builtin.?) {
-            .allocator => unreachable,
+            .allocator, .take, .put => unreachable,
             .create => {
                 const p = try g.allocate(size, alignment, "{ ptr, i16 }", "ptr null");
                 try g.store_fields(null, g.find_struct(t.structure), p);
@@ -564,6 +565,30 @@ const Gen = struct {
                 try g.emit("store {{ ptr, i64 }} {s}, ptr %p.items", .{slice});
                 try g.terminate("ret i16 0", .{});
             },
+        }
+        try g.out.appendSlice(g.arena, try g.print("define {s} {s}({s}) {{\nentry:\n{s}{s}}}\n\n", .{
+            try g.return_llvm(f), try g.symbol(f), try g.param_list(f, true), g.allocas.items, g.body.items,
+        }));
+    }
+
+    // `xs.take(i)` gives item `i` and `xs.put(i, item)` writes it, saving what was there as any write is
+    fn slot_fn(g: *Gen, f: *const FnDecl, t: Ty) Allocator.Error!void {
+        const items: Place = .{
+            .ptr = try g.slot("items", .{ .slice = try g.boxed(t) }),
+            .ty = .{ .slice = try g.boxed(t) },
+            .shared = false,
+        };
+        try g.emit("store {{ ptr, i64 }} %p.items, ptr {s}", .{items.ptr});
+        try g.check_bounds("%p.i", try g.slice_part(items, 1));
+        const at = try g.fresh("t");
+        try g.emit("{s} = getelementptr inbounds {s}, ptr {s}, i64 %p.i", .{ at, try g.llvm(t), try g.slice_part(items, 0) });
+        if (f.builtin.? == .take) {
+            const v = try g.load(.{ .ptr = at, .ty = t, .shared = true });
+            try g.terminate("ret {s} {s}", .{ try g.llvm(t), v.text });
+        } else {
+            try g.save(.{ .ptr = at, .ty = t, .shared = true });
+            try g.emit("store {s} %p.item, ptr {s}", .{ try g.llvm(t), at });
+            try g.terminate("ret void", .{});
         }
         try g.out.appendSlice(g.arena, try g.print("define {s} {s}({s}) {{\nentry:\n{s}{s}}}\n\n", .{
             try g.return_llvm(f), try g.symbol(f), try g.param_list(f, true), g.allocas.items, g.body.items,
@@ -1886,7 +1911,7 @@ const Gen = struct {
             const state = try g.place(if (kind(arg) == .borrow_expression) arg.childByFieldName("value").? else arg) orelse return null;
             const t = try g.through_refs(state);
             if (t.ty != .structure) return null;
-            return try g.print("{s}.init({s})", .{ syntax.allocator_type, t.ty.structure });
+            return try g.print("{s}.{s}({s})", .{ syntax.allocator_type, g.text(callee_node.childByFieldName("field").?), t.ty.structure });
         }
         const found = try g.resolved(callee_node);
         return if (found) |f| switch (f) {
@@ -1905,6 +1930,10 @@ const Gen = struct {
                 receiver.* = .{ .node = object, .place = at };
                 if (p.ty == .allocator) break :blk try g.allocator_method(node, method) orelse {
                     try g.unsupported(callee_node, "this allocator call");
+                    return null;
+                };
+                if (p.ty == .slice) break :blk try g.slice_fn(method, p.ty.slice.*) orelse {
+                    try g.unsupported(callee_node, "this call on a slice");
                     return null;
                 };
                 if (p.ty != .structure) {
@@ -2022,7 +2051,8 @@ const Gen = struct {
         const arg = first_argument(node) orelse return null;
         if (takes_type(method)) {
             const t = if (kind(arg) == .identifier and g.subst.contains(g.text(arg))) g.subst.get(g.text(arg)).? else if (kind(arg) == .call_expression) try g.made_name(arg) else if (try g.resolved(arg)) |found| switch (found) {
-                .structure => |name| name,
+                // Every value of a `struct: own` is owned
+                .structure => |name| if (g.find_struct(name).is_owned()) try g.print("~{s}", .{name}) else name,
                 else => g.text(arg),
             } else g.text(arg);
             return try g.print("{s}.{s}({s})", .{ syntax.allocator_type, method, t });
@@ -2047,8 +2077,10 @@ const Gen = struct {
     // `c_long` and `i64` items are laid out alike, so either one's `free` or `realloc` does for both
     fn slice_fn(g: *Gen, method: []const u8, item: Ty) Allocator.Error!?[]const u8 {
         for (g.program.fns) |f| if (f.builtin) |b| switch (b) {
-            .free => |t| if (eql(method, "free") and same(try g.named_ty(t) orelse continue, item)) return f.name,
-            .realloc => |t| if (eql(method, "realloc") and same(try g.named_ty(t) orelse continue, item)) return f.name,
+            .free => |t| if (eql(method, "free") and same(try g.item_ty(t) orelse continue, item)) return f.name,
+            .realloc => |t| if (eql(method, "realloc") and same(try g.item_ty(t) orelse continue, item)) return f.name,
+            .take => |t| if (eql(method, "take") and same(try g.item_ty(t) orelse continue, item)) return f.name,
+            .put => |t| if (eql(method, "put") and same(try g.item_ty(t) orelse continue, item)) return f.name,
             else => {},
         };
         return null;

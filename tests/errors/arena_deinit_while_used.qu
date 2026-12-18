@@ -1,0 +1,14 @@
+// error: can't pass `arena` to `std.heap.Arena.deinit` while `first` borrows it with `&mut`
+std = @import("std");
+
+Node = struct {
+    value: i64 = 0,
+};
+
+fn f(alloc: Allocator) -> !i64 {
+    arena: std.heap.Arena = try std.heap.Arena.init(alloc);
+    a: [Allocator, arena] = arena.allocator();
+    first: &mut Node = try a.create(Node);
+    arena.deinit();
+    return first.value;
+}

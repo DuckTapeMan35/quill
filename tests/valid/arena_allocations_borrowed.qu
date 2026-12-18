@@ -1,0 +1,35 @@
+// An arena hands out memory borrowed from it, which needs no freeing: writing through one part's
+// reference changes nothing else, and a function can return one from the allocator it's given
+std = @import("std");
+
+Node = struct {
+    value: i64 = 0,
+};
+
+fn f(alloc: Allocator) -> !i64 {
+    arena: std.heap.Arena = try std.heap.Arena.init(alloc);
+    a: [Allocator, arena] = arena.allocator();
+    first: &mut Node = try a.create(Node);
+    second: &mut Node = try a.create(Node);
+    first.value = 1;
+    second.value = 2;
+    first.value += second.value;
+    n: i64 = first.value;
+    arena.deinit();
+    return n;
+}
+
+fn make(a: [Allocator, arena]) -> !&mut Node from<a> {
+    n: &mut Node = try a.create(Node);
+    n.value = 7;
+    return n;
+}
+
+fn g(alloc: Allocator) -> !i64 {
+    arena: std.heap.Arena = try std.heap.Arena.init(alloc);
+    a: [Allocator, arena] = arena.allocator();
+    n: &mut Node = try make(a);
+    v: i64 = n.value;
+    arena.deinit();
+    return v;
+}

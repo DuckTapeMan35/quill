@@ -1,0 +1,19 @@
+// error: freeing `files` gives back only its memory, so its items may leak
+File = struct: own {
+    fd: i64 = 0,
+
+    pub fn close(self: [~File, frees]) -> void {}
+};
+
+fn open(n: i64) -> !~File {
+    return .{ .fd = n };
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    files: own<[]~File> = try alloc.alloc(File, 3);
+    for (files, 0..) |&mut f, i| {
+        f.* = try open(i);
+    }
+    alloc.free(files);
+    return 0;
+}

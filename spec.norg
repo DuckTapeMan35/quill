@@ -56,7 +56,7 @@
   fn free_bar(bar: [own<Bar>, frees]) -> void
   fn flush(b: [own<Bar>, keeps]) -> !void
   fn find(list: [own<List>, keeps]) -> ?own<Item>
-  fn load(path: i64) -> [own<Foo>, fresh]: [fails, io]
+  fn load(path: i64) -> !own<Foo>: io
   @end
 
   - `x: [e1, e2]`: effects on parameter `x`
@@ -158,15 +158,21 @@
     built, and `std` from `std.qu`. A file can import only inside its own package, and `std` from
     anywhere. No file of the program can be named `std` or `std.something`.
   - It's split by effect: what does `io` is in `std.io`. `std.io.print(text: &[]u8)` writes to
-    standard output; it doesn't format yet.
-  - `std.heap.page()` is the system's pages, a `static<Allocator>`. `FixedBuffer` is written in Quill:
-    `FixedBuffer.init(&mut bytes)` borrows the bytes, and its allocator borrows it. `Arena` is still
-    Zig's for now.
+    standard output, and `print_int` and `print_float` write numbers. `std.fmt` writes numbers into a
+    buffer, and `std.mem` compares, copies and searches slices. As in Zig, a container takes the
+    allocator in each call that may allocate.
+  - `std.heap.page()` is the system's pages, a `static<Allocator>`. `Arena` and `FixedBuffer` are written
+    in Quill: an arena's memory is borrowed from it, and a fixed buffer borrows the bytes it's given.
+  - `std.list.List(T)` and `std.hash_map.HashMap(K, V, Context)`, an ordered array map, can hold items
+    that need cleanup. They're moved in and out (`append`, `pop`, `replace`, `fetch_put`, `fetch_remove`),
+    and `take` and `take_values` hand over what's left; `deinit` with such items left is an error. Inside
+    std they're built on `xs.take(i)` and `xs.put(i, item)`, which only std can use, since the checker
+    doesn't follow which items they touch.
 
 * Body syntax
   - Source files use the `.qu` extension.
   - Local declarations are a name, then effects, as parameters are: `bar: Bar = Bar.init();`,
-    `b: [own<Bar>, fresh] = ...;`, `r: &Bar = &bar;`, `maybe: ?own<Item> = null;`. There's no
+    `b: own<Bar> = try load(1);`, `r: &Bar = &bar;`, `maybe: ?own<Item> = null;`. There's no
     `var` or `const`: the checker tracks what changes.
   - A local can be declared without a value: `n: i64;`, or `n: i64 = undefined;` as in Zig, which
     means the same. Every path must give it a whole value before anything reads it, lends it out or
@@ -232,6 +238,8 @@
   - Every parameter that holds an owned value, whether it's `own<T>` or a struct with owned fields,
     declares exactly one of `keeps` (ends Live), `moves` (ends Moved: returned, or stored in what's
     returned) or `frees` (ends Freed). A missing one is an error, and the message suggests the right one.
+  - A parameter that frees some of what it holds and gives back the rest `moves`: something of it went
+    back to the caller.
   - `moves` and `frees` look the same to the caller today: the value is gone. They stay separate because
     a Freed value can never be used again, while a moved one may come back, which matters once async exists.
   - An owned value can't be passed twice in one call.
@@ -288,7 +296,7 @@
     error, so cleanup is always written out.
   - A value with nothing inside that must be consumed, like `Point` or `i64`, is copied: after
     `b: Point = a;` or passing `a` by value, both are usable, and changing one doesn't change the other.
-    An `Allocator` is a small handle, so it is copied too.
+    An `Allocator` is a small handle, so it is copied too, along with what it borrows.
   - A value with `own` or `&mut` inside is shared instead (see Ownership), since a copy would duplicate
     its obligation.
   - A struct with an `own` field isn't `own` itself. The field carries the obligation, just as a return
@@ -383,6 +391,7 @@
   - To the checker, borrowing a part borrows all of `items`, as an index stands for every item.
   - A part of static data is static.
   - Items of a `struct: own` must be written owned: `[2]~File`, not `[2]File`.
+    In a call, such as `alloc(File, n)` or `List(File).init(gpa)`, the plain name means `~File`.
   - A string is a slice of bytes, as in Zig. A literal like `"path.txt"` is a `static<&[]u8>`: its bytes
     are there for the program's whole run and can't be written. `'a'` is a `u8`. Both take the escapes
     `\n \t \r \0 \\ \' \" \xNN`.
@@ -395,7 +404,11 @@
     statement writes the item, with a value that doesn't read it, where nothing else in the body
     mentions `xs` and no `break` can stop it early.
   - An owned string is an `own<[]u8>`.
-  - Not built yet: owned slices of items that need cleanup.
+  - An owned slice can hold items that need cleanup: `own<[]~File>`, made by `alloc.alloc(File, n)`.
+    Its items are tracked as one, like an array's: a filling loop makes them Live, a by-value `for`
+    consumes them, and `free` needs them consumed first. `dupe` would copy them and `realloc` would
+    leave some undefined or drop some, so both are errors; `std.list.List` grows them instead.
+  - Where every `File` needs cleanup (`struct: own`), `alloc(File, n)` and `List(File)` mean `~File`s.
   - Items can be references: `pair: [2]&Bar = .{ &a, &b };`, passed as `&[]&Bar`, or as
     `&mut []&mut Bar` to write through them.
   - As with any array, every item is the one path `pair[]`. It may point at everything any item was
@@ -467,15 +480,19 @@
    - Passing `&mut x` where `&` is expected is an error, not a silent conversion.
    - Passing `r.x` where a value is wanted copies what's read through `r`; only passing `r` itself
      passes the reference.
+   - A method that only reads lends its receiver again: `self.get(i)` works on a `&mut self`. A
+     computed argument, like `self.len + 1`, is worked out before the call, so it's no second use.
 
 ** References that outlive the call
    - `r: &Bar = &x;` and `r: &mut Bar = &mut x;` create local references, which follow the same rules as
      reference parameters.
    - A returned reference must say what it borrows from: `-> &Item from<list>`, where `list` is a
      reference parameter. The result then carries a *loan* on whatever the caller passed as `list`.
-   - `from<x>` must name a reference parameter, and a `&mut` result needs `x` to be `&mut`. The returned
-     reference has the kind of the return, not of the argument: `peek_mut(m)` gives a `&mut` loan,
-     `peek(&bar)` a `&` one.
+   - `from<x>` must name a reference parameter, or one passed by value that holds references, like an
+     `Allocator` or a `Cursor`, whose loans the result then carries. A `&mut` result needs `x` to be `&mut`.
+     The returned reference has the kind of the return, not of the argument: `peek_mut(m)` gives a `&mut` loan,
+     `peek(&bar)` a `&` one. What an arena's allocator makes is the one exception: it's new memory,
+     so it can be `&mut` while the arena is only borrowed.
    - A `static<&T>` borrows nothing, since what it points at outlives everything and never changes. A
      function can return one without `from<...>`, and the caller's result carries no loan. A struct
      field that's `static<...>` adds no loan to its struct.
@@ -671,6 +688,10 @@
    - `alloc.alloc(T, n)` makes an owned slice of `n` undefined items, `alloc.dupe(T, items)` copies a
      slice into a new one, and `alloc.free(xs)` frees it. Like create, each gets a signature per
      item type, and the first two fail with `OutOfMemory`.
+   - `alloc.realloc(xs, n)` makes the owned slice `n` long, keeping what fits; the rest is undefined.
+     `xs` stays its owner's, so it can be a field reached through `&mut`, and a failure later puts the
+     old one back. No items take no memory, so `alloc(T, 0)` and freeing an empty slice don't ask the
+     allocator.
    - An `Allocator` refers to what allocates, like a `&` to it. One that's there for the whole run, like
      the system's pages or `main`'s, is `static<Allocator>` and borrows nothing. One made from a value
      says so, `-> Allocator from<self>`, and what it borrows can't change, move or be freed while the
@@ -687,8 +708,10 @@
    - `@intFromPtr(p)` is where a C pointer points, as a `usize`.
    - Rollback works at that level: an allocation made during a transaction is destroyed by its allocator,
      and `destroy` is postponed until changes are final.
-   - An allocator's own bookkeeping runs outside transactions, so its changes are never undone a second
-     time.
+   - `Allocator.arena(self)` is `[Allocator, arena]`: what its `create`, `alloc` and `dupe` give is
+     borrowed from it, `&mut Bar from<a>`, so it needs no freeing and can't outlive what allocates. Each
+     is new memory, so writing through one doesn't conflict with the others. An arena's allocator works
+     wherever an allocator does; given as a plain `Allocator`, what it makes is owned as usual.
 
 * Code generation
 ** Built
@@ -730,9 +753,10 @@
    - `main` takes an `Allocator` or nothing, and returns `void` or `i64`, which is the exit code. A
      `main` that fails exits with 1.
    - Debug builds are unoptimized, and the runtime is built in Zig's debug mode, so it gets Zig's safety
-     checks and checks itself: an undo never writes below its own frame, and when `main` returns
-     nothing is still open or logged. It also checks that every allocation is freed exactly once,
-     and fills freed memory with 0xaa so reading it shows.
+      checks and checks itself: an undo never writes below its own frame, and when `main` returns
+     nothing is still open or logged. It also checks that every allocation from Zig's own allocators is
+     freed exactly once (an arena never frees one by one), and fills freed memory with 0xaa so reading
+     it shows.
    - `f64` is LLVM's `double`. Literals are written as their bits, since LLVM only takes a decimal that's
      exact. Comparisons follow Zig: `<`, `>`, `<=`, `>=` and `==` are false when either side is NaN,
      and `!=` is true.
@@ -869,6 +893,8 @@
   - An effect is either on values or on calls, never both. A spreading effect can't go on a parameter,
     a local, a field or a return value, and an effect on values can't go on a call.
   - Like other effects, a spreading effect is `pub` to be used from another file, as `store.db`.
+  - A method that only reads lends its receiver again: `self.get(i)` works on a `&mut self`. A
+    computed argument, like `self.len + 1`, is worked out before the call, so it's no second use.
 
 * Promised effects
   An effect with no `symbol<...>` is one a call promises to do. Its definition takes the values the
@@ -954,14 +980,14 @@
   - Numbers have no methods yet, so they have no traits that list one. Methods can't take types yet.
   - A bundle can take values and types too: `logged<n> = [audit<n>, io];`, `Items<T> = [&[]T];`.
     Each use gives all of them: `logged<1>`, `Items<i64>`.
+  - A function that returns `type` makes one, as in Zig: `fn List(T: type) -> type { return struct
+    { ... }; }`. `List(i64)` names the struct it makes for `i64`, once for the whole program, wherever a
+    type is written or as `List(i64).init(gpa)` and `alloc.create(List(i64))`. Inside it, `Self` and
+    `List(T)` are that struct. Its traits are checked where it's made, each of its methods is checked
+    and compiled once something calls it, as a generic function is, and it can also return another
+    such type: `return HashMap(K, V, AutoContext(K));`.
 
 * Error messages
   Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering
   and codegen errors give a line and column; the checker's name the function, and will give a line and
   column too.
-
-* Open questions
-  - ( ) Rollback functions: syntax (likely close to traits), what they receive (the same arguments, or
-        values the function kept for them), and their limits. They must not fail and must not do `io`,
-        or rollback itself could fail.
-  - ( ) Strings: a `Str` type, and how a literal like `"path.txt"` is borrowed as `&Str`.

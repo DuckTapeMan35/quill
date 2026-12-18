@@ -1,0 +1,27 @@
+// exit: 3
+// An owned slice of things that need cleanup: written by a loop, consumed by one, then freed
+File = struct: own {
+    fd: i64 = 0,
+
+    pub fn close(self: [~File, frees]) -> void {}
+};
+
+fn open(n: i64) -> !~File {
+    return .{ .fd = n };
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    files: own<[]~File> = try alloc.alloc(File, 3);
+    for (files, 0..) |&mut f, i| {
+        f.* = try open(i);
+    }
+    total: i64 = 0;
+    for (files) |&f| {
+        total += f.fd;
+    }
+    for (files) |f| {
+        f.close();
+    }
+    alloc.free(files);
+    return total;
+}

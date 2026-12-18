@@ -69,10 +69,11 @@ pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Progr
     var fns: std.ArrayList(FnDecl) = .empty;
     for (ms.list) |m| try lower_file(&l, m.tree.rootNode(), &structs, &machines, &fns);
     // Each copy of a generic function is lowered once something calls it, in that order, and may call
-    // more. Each struct a function makes has its methods lowered the same way, and they may name more.
+    // more. So is each method of a struct a function makes, and they may name more such structs.
     var next: usize = 0;
     var next_made: usize = 0;
-    while (next < l.pending.items.len or next_made < l.made_types.items.len) {
+    var next_method: usize = 0;
+    while (next < l.pending.items.len or next_made < l.made_types.items.len or next_method < l.called_methods.items.len) {
         if (next < l.pending.items.len) {
             const instance = l.instances.get(l.pending.items[next]).?;
             next += 1;
@@ -83,37 +84,39 @@ pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Progr
             l.naming = null;
             continue;
         }
-        const made = l.made_types.items[next_made];
-        next_made += 1;
-        l.subst.clearRetainingCapacity();
-        for (made.bindings) |b| try l.subst.put(arena, b.param, b.type);
-        var fields: std.ArrayList(syntax.StructField) = .empty;
-        var j: u32 = 0;
-        while (made.node.namedChild(j)) |member| : (j += 1) {
-            switch (kind(member)) {
-                .field_declaration => try fields.append(arena, .{
+        if (next_made < l.made_types.items.len) {
+            const made = l.made_types.items[next_made];
+            next_made += 1;
+            l.subst.clearRetainingCapacity();
+            for (made.bindings) |b| try l.subst.put(arena, b.param, b.type);
+            var fields: std.ArrayList(syntax.StructField) = .empty;
+            var j: u32 = 0;
+            while (made.node.namedChild(j)) |member| : (j += 1) {
+                if (kind(member) == .field_declaration) try fields.append(arena, .{
                     .name = l.text(member.childByFieldName("name").?),
                     .effects = try l.field_effects(member, "effects"),
                     .has_default = member.childByFieldName("default") != null,
-                }),
-                .function_declaration => try fns.append(arena, try l.function(member, made.name)),
-                else => {},
+                });
             }
+            try structs.append(arena, .{
+                .name = made.name,
+                .fields = fields.items,
+                .effects = try l.field_effects(made.node, "effects"),
+            });
+            continue;
         }
-        try structs.append(arena, .{
-            .name = made.name,
-            .fields = fields.items,
-            .effects = try l.field_effects(made.node, "effects"),
-        });
+        const method = l.made_methods.get(l.called_methods.items[next_method]).?;
+        next_method += 1;
+        const made = l.made_types.items[method.made];
+        l.subst.clearRetainingCapacity();
+        for (made.bindings) |b| try l.subst.put(arena, b.param, b.type);
+        try fns.append(arena, try l.function(method.node, made.name));
     }
     l.subst.clearRetainingCapacity();
     // An allocator refers to what allocates, so to the checker it holds a `&` that can't be named
     try structs.append(arena, .{ .name = syntax.allocator_type, .fields = &.{.{
         .name = syntax.allocator_state,
-        .effects = &.{.{
-            .name = "ref",
-            .args = &.{"u8"},
-        }},
+        .effects = &.{.{ .name = "ref", .args = &.{"u8"} }},
     }} });
     try fns.appendSlice(arena, l.builtins.values());
     return .{
@@ -268,11 +271,14 @@ fn kind(node: ts.Node) Kind {
     return std.meta.stringToEnum(Kind, node.kind()) orelse .other;
 }
 
-const Var = struct { type: []const u8, is_ref: bool };
+// `arena`: an allocator whose memory is borrowed from it, `[Allocator, arena]`
+const Var = struct { type: []const u8, is_ref: bool, arena: bool = false };
 
 const Receiver = struct { type: ?[]const u8, kind: Arg.Kind };
 
 const Catching = struct { name: []const u8, caught: Stmt.Caught };
+
+const MadeMethod = struct { node: ts.Node, made: usize, called: bool = false };
 
 const Lowerer = struct {
     arena: Allocator,
@@ -287,6 +293,7 @@ const Lowerer = struct {
     loop_depth: u32 = 0,
     builtins: std.array_hash_map.String(FnDecl) = .empty,
     defaulted: std.array_hash_map.String(void) = .empty,
+    always_owned: std.array_hash_map.String(void) = .empty, // `File = struct: own { ... }`
     fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
     in_scope: std.array_hash_map.String([]const u8) = .empty, // as written -> as the compiler names it
     declared: std.array_hash_map.String(u32) = .empty, // how many declarations of each name the function has
@@ -300,6 +307,9 @@ const Lowerer = struct {
     type_fns: std.array_hash_map.String(ts.Node) = .empty, // "List" -> `fn List(T: type) -> type { ... }`
     made_types: std.ArrayList(MadeType) = .empty, // in the order they're first named
     made_names: std.array_hash_map.String([]const u8) = .empty,
+    // "List(i64).append" -> its declaration, lowered once something calls it, as a generic function's copy is
+    made_methods: std.array_hash_map.String(MadeMethod) = .empty,
+    called_methods: std.ArrayList([]const u8) = .empty,
     methods: std.array_hash_map.String(ts.Node) = .empty, // "Point.less" -> its declaration
     returning: std.array_hash_map.String([]const Effect) = .empty, // "make" -> what it returns, for methods called on it
     // While a copy of a generic function is lowered: "T" -> "Point", and its name
@@ -440,8 +450,13 @@ const Lowerer = struct {
     }
 
     // The struct `name` makes for `args`, named `List(i64)` across the program. Its fields, methods and
-    // what they return are known as soon as it's made; its methods are lowered after every file.
-    fn make_type(l: *Lowerer, node: ts.Node, name: []const u8, args: []const []const u8) Allocator.Error![]const u8 {
+    // what they return are known as soon as it's made; each method is lowered once something calls it.
+    fn make_type(l: *Lowerer, node: ts.Node, name: []const u8, written: []const []const u8) Allocator.Error![]const u8 {
+        // `List(File)` holds `~File`s when every `File` needs cleanup
+        const args = try l.arena.dupe([]const u8, written);
+        for (args) |*a| if (l.always_owned.contains(a.*)) {
+            a.* = try std.fmt.allocPrint(l.arena, "~{s}", .{a.*});
+        };
         const made_name = try std.fmt.allocPrint(
             l.arena,
             "{s}({s})",
@@ -534,6 +549,7 @@ const Lowerer = struct {
                     });
                     try l.methods.put(l.arena, method, member);
                     try l.returning.put(l.arena, method, f.returns);
+                    try l.made_methods.put(l.arena, method, .{ .node = member, .made = l.made_types.items.len });
                 },
                 else => {},
             }
@@ -596,6 +612,9 @@ const Lowerer = struct {
             }
             try l.fields.put(l.arena, name, fields.items);
             if (defaulted) try l.defaulted.put(l.arena, name, {});
+            for (try l.field_effects(item, "effects")) |e| {
+                if (eql(e.name, "own")) try l.always_owned.put(l.arena, name, {});
+            }
         }
         i = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
@@ -841,7 +860,13 @@ const Lowerer = struct {
                 .type = std.mem.trimStart(u8, e.args[0], "*"),
                 .is_ref = is_ref,
             };
-            if (l.types.contains(e.name) or element_of(e.name) != null) return .{ .type = e.name, .is_ref = false };
+            if (l.types.contains(e.name) or element_of(e.name) != null) return .{
+                .type = e.name,
+                .is_ref = false,
+                .arena = has_named(effects, "arena"),
+            };
+            // `~File`, a type given to a copy for its `T`
+            if (std.mem.startsWith(u8, e.name, "~") and l.types.contains(e.name[1..])) return .{ .type = e.name[1..], .is_ref = false };
         }
         return null;
     }
@@ -1051,12 +1076,17 @@ const Lowerer = struct {
         try l.uses.append(l.arena, .{ .unwrap = c });
         const source = try l.unwrapped(out, condition) orelse return;
         if (replace) |r| try out.append(l.arena, r);
-        const unwrapped_var = l.var_of(condition);
+        const unwrapped_var = try l.value_var(condition);
         const outer = l.in_scope.count();
         try l.introduce(capture.childByFieldName("name").?);
         const name = l.text(capture.childByFieldName("name").?);
         const role = kind_of_capture(capture);
-        try l.captures.append(l.arena, .{ .name = name, .kind = role, .of = c, .unwraps = true });
+        try l.captures.append(l.arena, .{
+            .name = name,
+            .kind = role,
+            .of = c,
+            .unwraps = true,
+        });
         if (unwrapped_var) |v| try l.vars.put(l.arena, name, .{ .type = v.type, .is_ref = v.is_ref or role != .value });
         var then_body: std.ArrayList(Stmt) = .empty;
         try then_body.append(l.arena, .{ .unwrap = .{
@@ -1179,12 +1209,17 @@ const Lowerer = struct {
         try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(condition) } });
         const source = try l.unwrapped(out, condition) orelse return;
         const of = try l.expr(condition);
-        const unwrapped_var = l.var_of(condition);
+        const unwrapped_var = try l.value_var(condition);
         const outer = l.in_scope.count();
         try l.introduce(capture.childByFieldName("name").?);
         const name = l.text(capture.childByFieldName("name").?);
         const role = kind_of_capture(capture);
-        try l.captures.append(l.arena, .{ .name = name, .kind = role, .of = of, .unwraps = true });
+        try l.captures.append(l.arena, .{
+            .name = name,
+            .kind = role,
+            .of = of,
+            .unwraps = true,
+        });
         if (unwrapped_var) |v| try l.vars.put(l.arena, name, .{ .type = v.type, .is_ref = v.is_ref or role != .value });
         var then_body: std.ArrayList(Stmt) = .empty;
         try then_body.append(l.arena, .{ .unwrap = .{
@@ -1288,7 +1323,7 @@ const Lowerer = struct {
                 l.arena,
                 .{ .name = name, .kind = capture_kind, .of = try l.expr(iterable) },
             );
-            if (l.vars.get(root_of(source))) |v| if (element_of(v.type)) |element| {
+            if (try l.value_var(iterable)) |v| if (element_of(v.type)) |element| {
                 try l.vars.put(l.arena, name, .{ .type = element, .is_ref = capture_kind != .value });
             };
             try start.append(
@@ -1703,6 +1738,7 @@ const Lowerer = struct {
         }
         var args: std.ArrayList(Arg) = .empty;
         var func = l.text(callee);
+        defer l.calling(func) catch {};
         if (try l.function_named(callee)) |named| switch (named) {
             .name => |name| {
                 func = name;
@@ -1729,7 +1765,8 @@ const Lowerer = struct {
                     try l.report(object, try std.fmt.allocPrint(l.arena, "can't tell the type of `{s}`", .{name}));
                     return null;
                 };
-                if (eql(v.type, syntax.allocator_type)) return l.allocator_call(out, node, name, method);
+                if (eql(v.type, syntax.allocator_type)) return l.allocator_call(out, node, name, method, v.arena);
+                if (std.mem.startsWith(u8, v.type, "[]")) return l.slot_call(out, node, object, v.type[2..], method);
                 func = try l.qualified(v.type, method);
                 const entry = l.receivers.get(func) orelse {
                     try l.report(callee, try std.fmt.allocPrint(l.arena, "`{s}` has no method `{s}`", .{ v.type, method }));
@@ -1790,7 +1827,7 @@ const Lowerer = struct {
         return .{ .func = func, .args = args.items };
     }
 
-    fn allocator_call(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, allocator: []const u8, method: []const u8) Allocator.Error!?Call {
+    fn allocator_call(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, allocator: []const u8, method: []const u8, arena: bool) Allocator.Error!?Call {
         const arguments = node.childByFieldName("arguments").?;
         var args: std.ArrayList(ts.Node) = .empty;
         var i: u32 = 0;
@@ -1838,7 +1875,8 @@ const Lowerer = struct {
                 .effects = try l.arena.dupe(Effect, &.{.{ .name = "fails" }}),
                 .builtin = .{ .create = t },
             });
-            return .{ .func = name, .args = try l.arena.dupe(Arg, &.{.{ .value = allocator }}) };
+            const func = if (arena) try l.borrowed_from_arena(name, t) else name;
+            return .{ .func = func, .args = try l.arena.dupe(Arg, &.{.{ .value = allocator }}) };
         }
         if (eql(method, "destroy")) {
             const target = if (args.items.len == 1) l.var_of(args.items[0]) else null;
@@ -1870,6 +1908,14 @@ const Lowerer = struct {
                     "`dupe` takes the item type and the items to copy, such as `dupe(u8, \"text\")`");
                 return null;
             };
+            if (!allocating and l.cleaned_up(item)) {
+                try l.report(arguments, try std.fmt.allocPrint(
+                    l.arena,
+                    "`dupe` copies each item, but `{s}`s need cleanup, so they can't be copied",
+                    .{item},
+                ));
+                return null;
+            }
             const slice = try std.fmt.allocPrint(l.arena, "[]{s}", .{item});
             const name = (try l.allocator_fn(method, args.items)).?.name;
             const second: Param = if (allocating)
@@ -1890,7 +1936,8 @@ const Lowerer = struct {
                 .builtin = if (allocating) .{ .alloc = item } else .{ .dupe = item },
             });
             const arg = try l.operand(out, args.items[1]) orelse return null;
-            return .{ .func = name, .args = try l.arena.dupe(Arg, &.{ .{ .value = allocator }, arg }) };
+            const func = if (arena) try l.borrowed_from_arena(name, slice) else name;
+            return .{ .func = func, .args = try l.arena.dupe(Arg, &.{ .{ .value = allocator }, arg }) };
         }
         if (eql(method, "free")) {
             const found = if (args.items.len == 1) try l.allocator_fn(method, args.items) else null;
@@ -1920,6 +1967,15 @@ const Lowerer = struct {
                 try l.report(arguments, "`realloc` takes the owned slice to resize and its new length, such as `realloc(xs, n)`");
                 return null;
             };
+            // Growing leaves new items undefined among live ones, and shrinking drops some
+            if (l.cleaned_up(f.item) and !std.mem.startsWith(u8, l.current, "std.")) {
+                try l.report(arguments, try std.fmt.allocPrint(
+                    l.arena,
+                    "`realloc` would leave `{s}`s undefined or drop some, so only the standard library's containers resize these; use `std.list.List`",
+                    .{f.item},
+                ));
+                return null;
+            }
             const items: Param = .{ .name = "items", .effects = try l.arena.dupe(Effect, &.{
                 .{
                     .name = "own",
@@ -1946,6 +2002,102 @@ const Lowerer = struct {
         return null;
     }
 
+    // `xs.take(i)` moves item `i` out of an owned slice and `xs.put(i, item)` moves one in, without the
+    // checker following which items are there. The standard library's containers are built on them,
+    // and say in their signatures what goes in and out.
+    fn slot_call(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, object: ts.Node, item: []const u8, method: []const u8) Allocator.Error!?Call {
+        const callee = node.childByFieldName("function").?;
+        const taking = eql(method, "take");
+        if (!taking and !eql(method, "put")) {
+            try l.report(callee, try std.fmt.allocPrint(l.arena, "a slice has no method `{s}`", .{method}));
+            return null;
+        }
+        if (!std.mem.startsWith(u8, l.current, "std.")) {
+            try l.report(callee, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` moves one item {s} a slice without the checker following which items are there, so only the standard library uses it",
+                .{
+                    method,
+                    if (taking) "out of" else "into",
+                },
+            ));
+            return null;
+        }
+        const slice = try std.fmt.allocPrint(l.arena, "[]{s}", .{item});
+        const name = try std.fmt.allocPrint(l.arena, "{s}.{s}", .{ slice, method });
+        const items: Param = .{ .name = "items", .effects = try l.effect_list(&.{.{
+            .name = "refmut",
+            .args = &.{slice},
+        }}) };
+        const index: Param = .{ .name = "i", .effects = try l.effect_list(&.{.{ .name = "i64" }}) };
+        const value = try l.item_effects(item);
+        if (!l.builtins.contains(name)) try l.builtin(if (taking) .{
+            .name = name,
+            .params = try l.arena.dupe(Param, &.{ items, index }),
+            .returns = value,
+            .builtin = .{ .take = item },
+        } else .{
+            .name = name,
+            .params = try l.arena.dupe(Param, &.{ items, index, .{
+                .name = "item",
+                .effects = if (l.cleaned_up(item)) try std.mem.concat(l.arena, Effect, &.{
+                    value,
+                    &.{.{ .name = "moves" }},
+                }) else value,
+            } }),
+            .builtin = .{ .put = item },
+        });
+        var args: std.ArrayList(Arg) = .empty;
+        try args.append(l.arena, .{ .ref_mut = try l.reached(
+            out,
+            object,
+            "items are moved in and out of names and fields",
+        ) orelse return null });
+        const arguments = node.childByFieldName("arguments").?;
+        var i: u32 = 0;
+        while (arguments.namedChild(i)) |a| : (i += 1) {
+            if (kind(a) != .comment) try args.append(l.arena, try l.operand(out, a) orelse return null);
+        }
+        return .{ .func = name, .args = args.items };
+    }
+
+    // `~File` is an `own<File>`, `&Bar` a `ref<Bar>`
+    fn item_effects(l: *Lowerer, item: []const u8) Allocator.Error![]const Effect {
+        if (std.mem.startsWith(u8, item, "~")) return l.effect_list(&.{.{
+            .name = "own",
+            .args = &.{item[1..]},
+        }});
+        if (std.mem.startsWith(u8, item, "&mut ")) return l.effect_list(&.{.{
+            .name = "refmut",
+            .args = &.{item[5..]},
+        }});
+        if (std.mem.startsWith(u8, item, "&")) return l.effect_list(&.{.{
+            .name = "ref",
+            .args = &.{item[1..]},
+        }});
+        return l.effect_list(&.{.{ .name = item }});
+    }
+
+    // Whether a value of this type must be consumed: it's owned, or holds something that is
+    fn cleaned_up(l: *Lowerer, t: []const u8) bool {
+        if (std.mem.startsWith(u8, t, "~")) return true;
+        for (l.fields.get(t) orelse return false) |f| {
+            for (f.effects) |e| {
+                if (eql(e.name, "own")) return true;
+                if (!eql(e.name, t) and l.cleaned_up(e.name)) return true;
+            }
+        }
+        return false;
+    }
+
+    // A method of a struct a function makes is lowered, checked and compiled once something calls it
+    fn calling(l: *Lowerer, func: []const u8) Allocator.Error!void {
+        const method = l.made_methods.getPtr(func) orelse return;
+        if (method.called) return;
+        method.called = true;
+        try l.called_methods.append(l.arena, func);
+    }
+
     // `Allocator.init(self)`: an allocator that asks `self`. Its `alloc`, `resize` and `free` are called by
     // the runtime, so what they take and give is fixed. Each type has its own.
     fn allocator_init(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
@@ -1957,24 +2109,24 @@ const Lowerer = struct {
             try l.report(arg, try std.fmt.allocPrint(l.arena, "can't tell the type of `{s}`", .{l.text(arg)}));
             return null;
         };
-        const name = try std.fmt.allocPrint(l.arena, "{s}.init({s})", .{ syntax.allocator_type, v.type });
+        // `Allocator.arena(self)` is one whose memory is borrowed from `self`, freed all at once
+        const way = l.text(node.childByFieldName("function").?.childByFieldName("field").?);
+        const name = try std.fmt.allocPrint(l.arena, "{s}.{s}({s})", .{ syntax.allocator_type, way, v.type });
         if (l.builtins.contains(name)) return name;
         if (try l.not_allocating(v.type)) |why| {
             try l.report(arg, why);
             return null;
         }
-        try l.builtin(.{
-            .name = name,
-            .params = try l.arena.dupe(Param, &.{.{
-                .name = "state",
-                .effects = try l.effect_list(&.{.{ .name = "refmut", .args = &.{v.type} }}),
-            }}),
-            .returns = try l.effect_list(&.{
-                .{ .name = syntax.allocator_type },
-                .{ .name = "from", .args = &.{"state"} },
-            }),
-            .builtin = .{ .allocator = v.type },
-        });
+        const allocator: Effect = .{ .name = syntax.allocator_type };
+        const from: Effect = .{ .name = "from", .args = &.{"state"} };
+        try l.builtin(.{ .name = name, .params = try l.arena.dupe(Param, &.{.{
+            .name = "state",
+            .effects = try l.effect_list(&.{.{ .name = "refmut", .args = &.{v.type} }}),
+        }}), .returns = if (eql(way, "arena")) try l.effect_list(
+            &.{ allocator, .{ .name = "arena" }, from },
+        ) else try l.effect_list(
+            &.{ allocator, from },
+        ), .builtin = .{ .allocator = v.type } });
         return name;
     }
 
@@ -2032,7 +2184,25 @@ const Lowerer = struct {
                 },
             );
         }
+        // The runtime calls them
+        for (wanted) |want| try l.calling(try l.qualified(t, want.name));
         return null;
+    }
+
+    // What an arena's allocator makes is borrowed from it: `&mut Bar`, which needs no freeing and can't
+    // outlive the arena. Code generation calls `name`, which this has the signature of for the checker.
+    fn borrowed_from_arena(l: *Lowerer, name: []const u8, made: []const u8) Allocator.Error![]const u8 {
+        const plain = l.builtins.get(name).?;
+        const borrowed = try std.fmt.allocPrint(l.arena, "{s} in an arena", .{name});
+        if (l.builtins.contains(borrowed)) return borrowed;
+        var f = plain;
+        f.name = borrowed;
+        f.returns = try l.effect_list(&.{
+            .{ .name = "refmut", .args = &.{made} },
+            .{ .name = "from", .args = &.{"self"} },
+        });
+        try l.builtin(f);
+        return borrowed;
     }
 
     const AllocatorFn = struct { name: []const u8, item: []const u8 = "", typed: bool = false };
@@ -2063,11 +2233,13 @@ const Lowerer = struct {
         };
     }
 
+    // `alloc(File, n)` makes `~File`s when every `File` needs cleanup
     fn item_type(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
         const written = l.text(node);
         if (kind(node) == .identifier) if (l.subst.get(written)) |t| return t;
         if (syntax.int_types.has(written) or eql(written, "f64") or eql(written, "bool")) return written;
-        return l.struct_named(node);
+        const name = try l.struct_named(node) orelse return null;
+        return if (l.always_owned.contains(name)) try std.fmt.allocPrint(l.arena, "~{s}", .{name}) else name;
     }
 
     // With `data: own<*Bytes>`, `buf.data` is a `Bytes`
@@ -2335,6 +2507,8 @@ const Lowerer = struct {
                         if (try l.allocator_fn(l.text(callee.childByFieldName("field").?), nodes.items)) |f| {
                             func = f.name;
                             if (f.typed) args.items = args.items[1..];
+                            // The statement this is in makes it
+                            if (v.?.arena and f.typed) func = try std.fmt.allocPrint(l.arena, "{s} in an arena", .{f.name});
                         }
                     }
                 }
@@ -2565,8 +2739,18 @@ const Lowerer = struct {
         return if (found == .bundle) found.bundle else null;
     }
 
-    // own<Bar> is `own` with argument "Bar"; &mut Bar is `refmut` with argument "Bar"
+    // `T` given `~File` is `own<File>`
     fn effect(l: *Lowerer, node: ts.Node) Allocator.Error!Effect {
+        const e = try l.written_effect(node);
+        if (e.args.len == 0 and std.mem.startsWith(u8, e.name, "~")) return .{
+            .name = "own",
+            .args = try l.arena.dupe([]const u8, &.{e.name[1..]}),
+        };
+        return e;
+    }
+
+    // own<Bar> is `own` with argument "Bar"; &mut Bar is `refmut` with argument "Bar"
+    fn written_effect(l: *Lowerer, node: ts.Node) Allocator.Error!Effect {
         // A pointer is a type of its own: `*Path`
         if (node.childByFieldName("pointee") != null) return .{ .name = try l.typed(node, l.text(node)) };
         if (node.childByFieldName("types") != null) return .{ .name = try l.typed(node, l.text(node)) };
@@ -2718,7 +2902,15 @@ fn root_of(path: []const u8) []const u8 {
 pub fn allocator_init_callee(ms: *const modules.Modules, callee: ts.Node) bool {
     if (kind(callee) != .field_expression) return false;
     const object = callee.childByFieldName("value").?;
-    return kind(object) == .identifier and eql(ms.text(object), syntax.allocator_type) and eql(ms.text(callee.childByFieldName("field").?), "init");
+    const way = ms.text(callee.childByFieldName("field").?);
+    return kind(object) == .identifier and eql(ms.text(object), syntax.allocator_type) and (eql(way, "init") or eql(way, "arena"));
+}
+
+fn has_named(effects: []const Effect, name: []const u8) bool {
+    for (effects) |e| {
+        if (eql(e.name, name)) return true;
+    }
+    return false;
 }
 
 // Field names and error names are written like other names, but aren't the values in scope

@@ -1,5 +1,6 @@
 // A list that grows as items are added, like Zig's `std.ArrayList`: whatever may allocate is given the
-// allocator, and `deinit` gives its memory back. Its items can't need cleanup yet.
+// allocator. Items that need cleanup are moved in and out, never copied, and `take` hands over the ones
+// left, so they can be consumed before their memory is freed.
 pub fn List(T: type) -> type {
     return struct {
         // Its length is how many items there's room for; the first `len` are the list's
@@ -16,8 +17,15 @@ pub fn List(T: type) -> type {
             return list;
         }
 
+        // Gives back the list's memory. Items that need cleanup can't be left in it: `take` them first.
         pub fn deinit(self: [Self, frees], gpa: Allocator) -> void {
             gpa.free(self.buffer);
+        }
+
+        // The items, in an owned slice exactly as long as the list
+        pub fn take(self: [Self, moves], gpa: Allocator) -> !own<[]T> {
+            try gpa.realloc(self.buffer, self.len);
+            return self.buffer;
         }
 
         pub fn items(self: &Self) -> &[]T from<self> {
@@ -33,6 +41,14 @@ pub fn List(T: type) -> type {
             slots[i] = item;
         }
 
+        // Puts `item` at `i`, and gives back what was there
+        pub fn replace(self: &mut Self, i: i64, item: [T, moves]) -> T {
+            self.check(i);
+            old: T = self.buffer.take(i);
+            self.buffer.put(i, item);
+            return old;
+        }
+
         // Room for `n` items in all, growing by half again at least, so adding one at a time is cheap
         pub fn ensure_capacity(self: &mut Self, gpa: Allocator, n: i64) -> !void {
             if (n <= self.buffer.len) {
@@ -42,28 +58,32 @@ pub fn List(T: type) -> type {
             try gpa.realloc(self.buffer, if (grown > n) grown else n);
         }
 
-        pub fn append(self: &mut Self, gpa: Allocator, item: T) -> !void {
+        pub fn append(self: &mut Self, gpa: Allocator, item: [T, moves]) -> !void {
             try self.ensure_capacity(gpa, self.len + 1);
-            self.buffer[self.len] = item;
+            self.buffer.put(self.len, item);
             self.len += 1;
         }
 
         pub fn append_slice(self: &mut Self, gpa: Allocator, more: &[]T) -> !void {
             try self.ensure_capacity(gpa, self.len + more.len);
             for (more) |x| {
-                self.buffer[self.len] = x;
+                self.buffer.put(self.len, x);
                 self.len += 1;
             }
         }
 
         // Puts `item` at `i`, moving the ones after it along
-        pub fn insert(self: &mut Self, gpa: Allocator, i: i64, item: T) -> !void {
+        pub fn insert(self: &mut Self, gpa: Allocator, i: i64, item: [T, moves]) -> !void {
+            if (i != self.len) {
+                self.check(i);
+            }
             try self.ensure_capacity(gpa, self.len + 1);
             j: i64 = self.len;
             while (j > i) : (j -= 1) {
-                self.buffer[j] = self.buffer[j - 1];
+                moved: T = self.buffer.take(j - 1);
+                self.buffer.put(j, moved);
             }
-            self.buffer[i] = item;
+            self.buffer.put(i, item);
             self.len += 1;
         }
 
@@ -72,15 +92,17 @@ pub fn List(T: type) -> type {
                 return null;
             }
             self.len -= 1;
-            return self.buffer[self.len];
+            return self.buffer.take(self.len);
         }
 
         // Takes out the item at `i`, moving the ones after it back
         pub fn ordered_remove(self: &mut Self, i: i64) -> T {
-            item: T = self.get(i);
+            self.check(i);
+            item: T = self.buffer.take(i);
             j: i64 = i;
             while (j + 1 < self.len) : (j += 1) {
-                self.buffer[j] = self.buffer[j + 1];
+                moved: T = self.buffer.take(j + 1);
+                self.buffer.put(j, moved);
             }
             self.len -= 1;
             return item;
@@ -88,14 +110,29 @@ pub fn List(T: type) -> type {
 
         // Takes out the item at `i`, putting the last one in its place
         pub fn swap_remove(self: &mut Self, i: i64) -> T {
-            item: T = self.get(i);
-            self.buffer[i] = self.buffer[self.len - 1];
+            self.check(i);
+            item: T = self.buffer.take(i);
             self.len -= 1;
+            if (i < self.len) {
+                last: T = self.buffer.take(self.len);
+                self.buffer.put(i, last);
+            }
             return item;
         }
 
+        // Items that need cleanup can't just be dropped: `pop` or `take` them instead
         pub fn clear(self: &mut Self) -> void {
-            self.len = 0;
+            while (self.len > 0) {
+                self.len -= 1;
+                item: T = self.buffer.take(self.len);
+            }
+        }
+
+        // Panics as an index past the end does, unless `i` is one of the list's items: the buffer alone
+        // can't tell, since it has room for more
+        fn check(self: &Self, i: i64) -> void {
+            all: &[]T = self.items();
+            one: &[]T = &all[i..i + 1];
         }
     };
 }

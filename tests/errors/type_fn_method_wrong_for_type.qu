@@ -10,4 +10,6 @@ fn Pair(T: type) -> type {
     };
 }
 
-fn f(p: Pair(bool)) -> void {}
+fn f(p: Pair(bool)) -> bool {
+    return p.sum();
+}

@@ -1,0 +1,14 @@
+// error: `dupe` copies each item, but `~File`s need cleanup, so they can't be copied
+File = struct: own {
+    fd: i64 = 0,
+
+    pub fn close(self: [~File, frees]) -> void {}
+};
+
+fn f(alloc: Allocator, files: &[]~File) -> !void {
+    copy: own<[]~File> = try alloc.dupe(File, files);
+    for (copy) |c| {
+        c.close();
+    }
+    alloc.free(copy);
+}

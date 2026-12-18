@@ -267,6 +267,8 @@ pub const Builtin = union(enum) {
     free: []const u8,
     realloc: []const u8,
     allocator: []const u8, // `Allocator.init(self)`: the type that allocates
+    take: []const u8, // `xs.take(i)` in the standard library: the item type
+    put: []const u8,
 };
 
 pub const FnDecl = struct {

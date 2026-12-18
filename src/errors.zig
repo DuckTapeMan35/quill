@@ -68,7 +68,7 @@ const System = struct {
         if (!f.can_fail()) return .{};
         if (f.builtin) |b| return switch (b) {
             .create, .alloc, .dupe, .realloc => .{ .names = &.{"OutOfMemory"} },
-            .destroy, .free, .allocator => .{},
+            .destroy, .free, .allocator, .take, .put => .{},
         };
         return .{ .any = f.body == null };
     }

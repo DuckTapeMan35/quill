@@ -1,0 +1,27 @@
+// A method of a struct a function makes is checked once something calls it, as a generic function is,
+// and one that calls itself is still checked once
+fn Pair(T: type) -> type {
+    return struct {
+        first: T,
+        second: T,
+
+        pub fn sum(self: &Self) -> T {
+            return self.first + self.second;
+        }
+
+        pub fn first_of(self: &Self) -> T {
+            return self.first;
+        }
+
+        pub fn depth(self: &Self, n: i64) -> i64 {
+            if (n == 0) {
+                return 0;
+            }
+            return self.depth(n - 1) + 1;
+        }
+    };
+}
+
+fn f(p: Pair(bool)) -> bool {
+    return p.first_of() && p.depth(3) == 3;
+}

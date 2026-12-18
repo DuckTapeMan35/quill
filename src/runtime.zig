@@ -45,12 +45,7 @@ const Entry = union(enum) {
     created: Block, // undone by freeing it
     destroyed: Block, // freed once nothing can undo it
     undo: Undo, // a call that succeeded, whose undo runs if a call around it fails
-    opened: Closer, // an allocator made, closed if its call is undone
-    closed: Closer, // an allocator closed once nothing can undo it
 };
-
-// What closes an allocator the runtime keeps for a program, and its state
-const Closer = struct { run: *const fn (*anyopaque) void, state: *anyopaque };
 
 const Copy = []align(16) u8;
 
@@ -76,7 +71,9 @@ var base: usize = 0;
 var saved_base: usize = 0;
 // The latest entry that saved each address
 var latest: std.AutoHashMapUnmanaged(usize, usize) = .empty;
-var live_blocks: usize = 0; // only counted in debug builds
+// Only counted in debug builds, and only for Zig's allocators: one written in Quill, like an arena, may
+// free what it handed out all at once
+var live_blocks: usize = 0;
 
 const heap: Allocator = std.heap.smp_allocator;
 
@@ -187,7 +184,7 @@ fn block_of(allocator: *const Interface, memory: [*]u8, size: usize, alignment: 
 export fn quill_create(allocator: *const Interface, size: usize, alignment: usize) ?[*]u8 {
     var block = block_of(allocator, undefined, size, alignment);
     block.memory = raw_alloc(block.allocator, block.size, block.alignment) orelse return null;
-    if (checks) live_blocks += 1;
+    if (checks and counted(block)) live_blocks += 1;
     if (marks.items.len > 0) log(.{ .created = block });
     return block.memory;
 }
@@ -226,17 +223,24 @@ const Cancel = struct {
             .created => i == c.made,
             .destroyed => |b| @intFromPtr(b.memory) == c.start,
             .write => |w| @intFromPtr(w.addr) >= c.start and @intFromPtr(w.addr) < c.end,
-            .undo, .opened, .closed => false,
+            .undo,
+            => false,
         };
     }
 };
+
+fn counted(block: Block) bool {
+    return block.allocator.vtable == &zig_vtable;
+}
 
 fn release(block: Block) void {
     if (checks) {
         // Reading it after this is a bug, so make it look like one
         @memset(block.memory[0..block.size], 0xaa);
-        if (live_blocks == 0) @panic("more allocations freed than made");
-        live_blocks -= 1;
+        if (counted(block)) {
+            if (live_blocks == 0) @panic("more allocations freed than made");
+            live_blocks -= 1;
+        }
     }
     raw_free(block.allocator, block.memory, block.size, block.alignment);
 }
@@ -249,7 +253,6 @@ fn close_call() void {
     while (i < entries.items.len) : (i += 1) switch (entries.items[i]) {
         .destroyed => |block| release(block),
         .undo => |*u| u.discard(),
-        .closed => |c| c.run(c.state),
         else => {},
     };
     entries.shrinkRetainingCapacity(base);
@@ -353,9 +356,8 @@ export fn quill_undo(mark: usize) void {
                 relink(entries.items.len, w.addr, w.before);
             },
             .created => |block| release(block),
-            .opened => |c| c.run(c.state),
-            // It was never freed or closed, so dropping the entry is the whole undo
-            .destroyed, .closed => {},
+            // It was never freed, so dropping the entry is the whole undo
+            .destroyed => {},
         }
     }
     close_call();
@@ -459,73 +461,11 @@ test "an allocator runs outside the calls that ask it, and undo frees what it ga
     try expect_closed();
 }
 
-// The allocators of `std.heap` that Zig has: the system's pages, and an arena. Each one's state stays
-// where it is, so an `Allocator` can point to it.
+// The system's pages, for `std.heap.page()`. Its state stays where it is, so an `Allocator` can point to it.
 const page: Allocator = std.heap.page_allocator;
 
 export fn quill_page() Interface {
     return wrap(&page);
-}
-
-// The arena takes its memory from the program's allocator, through a Zig one that asks it
-const Parent = struct {
-    interface: Interface,
-
-    const vtable: Allocator.VTable = .{ .alloc = alloc, .resize = resize, .remap = Allocator.noRemap, .free = free };
-
-    fn alloc(state: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
-        const p: *Parent = @ptrCast(@alignCast(state));
-        return raw_alloc(p.interface, len, alignment.toByteUnits());
-    }
-
-    fn resize(state: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, _: usize) bool {
-        const p: *Parent = @ptrCast(@alignCast(state));
-        const was = step_outside();
-        defer step_back(was);
-        return p.interface.vtable.resize(p.interface.state, memory.ptr, memory.len, alignment.toByteUnits(), new_len);
-    }
-
-    fn free(state: *anyopaque, memory: []u8, alignment: std.mem.Alignment, _: usize) void {
-        const p: *Parent = @ptrCast(@alignCast(state));
-        raw_free(p.interface, memory.ptr, memory.len, alignment.toByteUnits());
-    }
-};
-
-const ArenaState = struct { parent: Parent, arena: std.heap.ArenaAllocator, zig: Allocator };
-
-export fn quill_arena_init(parent: Interface) ?*ArenaState {
-    const a = gpa.create(ArenaState) catch return null;
-    a.parent = .{ .interface = parent };
-    a.arena = .init(.{ .ptr = &a.parent, .vtable = &Parent.vtable });
-    a.zig = a.arena.allocator();
-    open(.{ .run = close_arena, .state = a });
-    return a;
-}
-
-export fn quill_arena_allocator(a: *ArenaState) Interface {
-    return wrap(&a.zig);
-}
-
-export fn quill_arena_deinit(a: *ArenaState) void {
-    close(.{ .run = close_arena, .state = a });
-}
-
-fn close_arena(state: *anyopaque) void {
-    const a: *ArenaState = @ptrCast(@alignCast(state));
-    a.arena.deinit();
-    gpa.destroy(a);
-}
-
-// Made inside a call, an allocator is closed again if that call is undone
-fn open(c: Closer) void {
-    if (marks.items.len > 0) log(.{ .opened = c });
-}
-
-// Inside a call, closing waits until nothing can undo it, since memory from the allocator may be
-// written back by an undo
-fn close(c: Closer) void {
-    if (marks.items.len == 0) return c.run(c.state);
-    log(.{ .closed = c });
 }
 
 // Just below the undoing call's frame are the frames of calls that have returned. The window keeps heap

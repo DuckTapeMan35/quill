@@ -1,0 +1,4 @@
+// error: `take` moves one item out of a slice without the checker following which items are there, so only the standard library uses it
+fn f(xs: &mut []i64) -> i64 {
+    return xs.take(0);
+}

@@ -108,8 +108,9 @@ const Env = struct {
 
 const Paths = []const Env;
 
-// A reference pointed elsewhere on only some paths may point at any of its targets
-const LocalRef = struct { kind: Arg.Kind, targets: []const []const u8 };
+// `fresh`: it points to new memory, like what an arena's allocator hands out, which it borrows only so
+// it doesn't outlive the arena; writing through it changes nothing else
+const LocalRef = struct { kind: Arg.Kind, targets: []const []const u8, fresh: bool = false };
 
 const Rebinding = struct { name: []const u8, keeps: bool };
 
@@ -152,7 +153,9 @@ fn ownership(p: Param) ?[]const u8 {
 
 fn is_under(k: []const u8, x: []const u8) bool {
     if (std.mem.eql(u8, k, x)) return true;
-    return k.len > x.len and std.mem.startsWith(u8, k, x) and (k[x.len] == '.' or k[x.len] == '[');
+    // What `files.pop()` gives is a value of its own, not part of `files`
+    return k.len > x.len and std.mem.startsWith(u8, k, x) and (k[x.len] == '.' or k[x.len] == '[') and
+        std.mem.indexOfScalar(u8, k[x.len..], '(') == null;
 }
 
 fn overlaps(a: []const u8, b: []const u8) bool {
@@ -363,7 +366,8 @@ const Checker = struct {
         };
         const p = f.params[i];
         switch (param_kind(p)) {
-            .value => try c.report(
+            // A value that holds references, like an allocator, lends what they borrow
+            .value => if ((try c.ref_fields(p.effects, p.name)).len == 0) try c.report(
                 try c.print("`from<{s}>` must name a reference parameter, but `{s}` is passed by value", .{ p.name, p.name }),
                 "a returned reference can only borrow from what the caller lent",
             ),
@@ -421,8 +425,13 @@ const Checker = struct {
                 if (c.ref_kind(x) == null) try c.require_live(env, x, "reading it");
             },
             .write => |x| try c.check_write(&env, x),
-            // The items are tracked only while they may not be written
-            .fill => |x| env.drop(try c.print("{s}[]", .{x})),
+            // Once every item is written, owned items are Live, and others are no longer tracked
+            .fill => |x| {
+                const items = try c.print("{s}[]", .{x});
+                if (env.get(items) != null and (try c.leaves(try c.effects_of(items) orelse &.{}, items)).len > 0) {
+                    try env.put(c.arena, items, .just(.live));
+                } else env.drop(items);
+            },
             // For the effects system; what an expression reads is in the statements around it
             .evaluate, .choose => {},
             // The assigned system makes sure it's given a value before it's used
@@ -766,12 +775,22 @@ const Checker = struct {
             );
         }
         if (declares) |x| {
-            if (callee) |f| for (try c.leaves(f.returns, x)) |k| try env.put(c.arena, k, .just(.live));
+            // What's given to a place reached through a reference becomes that place's, like an item in `f.* = try open();`
+            const through_ref = if (c.ref_name(x)) |r| !std.mem.eql(u8, r, x) else false;
+            if (callee) |f| if (!through_ref) for (try c.leaves(f.returns, x)) |k| try env.put(
+                c.arena,
+                k,
+                .just(.live),
+            );
             if (callee) |f| if (f.builtin) |b| if (b == .alloc and !std.mem.eql(u8, call.args[1].name(), "0")) {
                 try env.put(c.arena, try c.print("{s}[]", .{x}), .just(.undefined));
             };
             if (callee) |f| if (from_index(f)) |i| if (i < call.args.len) {
-                for (try c.ref_fields(f.returns, x)) |r| try c.bind(env, r.path, r.kind, call.args[i].name());
+                for (try c.ref_fields(f.returns, x)) |r| {
+                    try c.bind(env, r.path, r.kind, call.args[i].name());
+                    // Only an arena's allocator makes a `&mut`, and what it points to is new
+                    if (f.builtin != null and r.kind == .ref_mut) c.local_refs.getPtr(r.path).?.fresh = true;
+                }
             };
         }
         env.rebinding = null;
@@ -881,7 +900,8 @@ const Checker = struct {
             }
             switch (a) {
                 .value => if (owned) {
-                    if (callee.builtin != null) {
+                    // `realloc` keeps its items, so only freeing them asks whether they're consumed
+                    if (callee.builtin != null and std.mem.eql(u8, ownership(p) orelse "", "frees")) {
                         try c.check_destroy(env.*, x);
                     } else try c.require_live(env.*, x, try c.print("passing it to `{s}`", .{callee.name}));
                     const effect = ownership(p) orelse "";
@@ -908,7 +928,7 @@ const Checker = struct {
     fn check_aliasing(c: *Checker, env: Env, callee: *const FnDecl, args: []const Arg) Allocator.Error!void {
         for (args, 0..) |a, i| {
             for (args[i + 1 ..]) |b| {
-                if (!overlaps(a.name(), b.name()) or computed(a.name()) or computed(b.name())) continue;
+                if (!c.same_value(a.name(), b.name()) or computed(a.name()) or computed(b.name())) continue;
                 if (!try c.exclusive_use(env, a) and !try c.exclusive_use(env, b)) continue;
                 try c.report(
                     try c.print("`{s}` is passed to `{s}` twice, as `{f}` and `{f}`", .{ a.name(), callee.name, a, b }),
@@ -916,6 +936,15 @@ const Checker = struct {
                 );
             }
         }
+    }
+
+    // `list` and what `list.at(1)` gave, which points into it
+    fn same_value(c: *Checker, a: []const u8, b: []const u8) bool {
+        if (overlaps(a, b)) return true;
+        for ([_][2][]const u8{ .{ a, b }, .{ b, a } }) |pair| {
+            if (c.local_refs.contains(pair[0]) and c.borrows_from(pair[0], root(pair[1]))) return true;
+        }
+        return false;
     }
 
     fn exclusive_use(c: *Checker, env: Env, a: Arg) Allocator.Error!bool {
@@ -978,7 +1007,7 @@ const Checker = struct {
             var it = c.local_refs.iterator();
             while (it.next()) |e| {
                 const k = e.key_ptr.*;
-                if (e.value_ptr.kind != .ref_mut or !overlaps(k, nodes.items[i]) or contains(via.items, k)) continue;
+                if (e.value_ptr.kind != .ref_mut or e.value_ptr.fresh or !overlaps(k, nodes.items[i]) or contains(via.items, k)) continue;
                 for (e.value_ptr.targets) |target| {
                     try via.append(c.arena, k);
                     try nodes.append(c.arena, target);
@@ -1131,9 +1160,16 @@ const Checker = struct {
 
     fn collect_leaves(c: *Checker, out: *std.ArrayList([]const u8), effects: []const Effect, x: []const u8, inside: []const []const u8) Allocator.Error!void {
         if (has_effect(effects, "ref") or has_effect(effects, "refmut")) return;
-        // An owned slice is one block of memory; its items need no cleanup, which the type system makes sure of
+        // An owned slice is one block of memory, and items that need cleanup are tracked too, all as one
         if (find_effect(effects, "own")) |e| if (e.args.len == 1 and std.mem.startsWith(u8, e.args[0], "[]")) {
-            return out.append(c.arena, x);
+            try out.append(c.arena, x);
+            if (try c.element_effects(effects)) |items| try c.collect_leaves(
+                out,
+                items,
+                try c.print("{s}[]", .{x}),
+                inside,
+            );
+            return;
         };
         if (try c.element_effects(effects)) |items| return c.collect_leaves(
             out,
@@ -1437,6 +1473,15 @@ const Checker = struct {
                     "destroying it needs `{s}` to be Live, but it may be {f}",
                     .{ k, c.on_any_path(k, s) },
                 ), null);
+            } else if (s.set.contains(.live) and std.mem.eql(u8, k[x.len..], "[]")) {
+                try c.report(
+                    try c.print("freeing `{s}` gives back only its memory, so its items may leak", .{x}),
+                    // A container's copy for items that need cleanup is checked once the program calls it
+                    if (std.mem.startsWith(u8, c.self.name, "std."))
+                        try c.print("the program calls `{s}` with items that need cleanup, so they must be taken out first", .{c.self.name})
+                    else
+                        try c.print("consume them first, e.g. `for ({s}) |item| {{ ... }}`", .{x}),
+                );
             } else if (s.set.contains(.live)) {
                 try c.report(
                     try c.print("destroying `{s}` frees only its memory, so `{s}` may leak", .{ x, k }),
@@ -1476,7 +1521,9 @@ const Checker = struct {
             // A path where it's null has nothing to keep, free or move
             s.set.remove(.null);
             if (s.set.count() == 0) continue;
-            const fit = fitting_effect(s);
+            // Freeing some of what it holds and giving back the rest still gives something back
+            const parts_moved = s.set.count() == 2 and s.set.contains(.freed) and s.set.contains(.moved);
+            const fit = if (parts_moved) "moves" else fitting_effect(s);
             if (ownership(p)) |declared| {
                 if (fit == null or !std.mem.eql(u8, fit.?, declared)) {
                     try c.report(

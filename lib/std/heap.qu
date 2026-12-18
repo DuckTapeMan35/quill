@@ -1,36 +1,123 @@
 // Allocators. As in Zig, whatever allocates is given an allocator, and these make one: the system's
-// pages, an arena over another allocator, or a buffer of the program's own. What they hand out is undone
-// with the call that took it, and so is making or closing an arena.
+// pages, an arena over another allocator, or a buffer of the program's own. What they hand out is
+// undone with the call that took it.
 extern fn quill_page() -> static<Allocator>;
-extern fn quill_arena_init(parent: Allocator) -> [*c]u8;
-extern fn quill_arena_allocator(state: [*c]u8) -> static<Allocator>;
-extern fn quill_arena_deinit(state: [*c]u8) -> void;
 
 // Whole pages from the system for each allocation, like Zig's `std.heap.page_allocator`
 pub fn page() -> static<Allocator> {
     return quill_page();
 }
 
-// Takes memory from `parent` in growing chunks, and gives it all back at once in `deinit`. What its
-// allocator hands out must not be used after that.
-pub Arena = struct: own {
-    state: [*c]u8,
+// Takes memory from `parent` in chunks, each at least twice the last, and gives it all back at once in
+// `deinit`. What its allocator hands out is borrowed from it: it needs no freeing, and the arena can't
+// be deinit while any of it is still used.
+pub Arena = struct {
+    parent: Allocator,
+    chunks: own<[]Chunk>,
+    end: i64 = 0, // how much of the last chunk is used
 
-    pub fn init(parent: Allocator) -> !~Arena {
-        state: [*c]u8 = quill_arena_init(parent);
-        if (state == null) {
-            return error.OutOfMemory;
+    pub fn init(parent: Allocator) -> !Arena from<parent> {
+        return .{ .parent = parent, .chunks = try parent.alloc(Chunk, 0) };
+    }
+
+    pub fn allocator(self: &mut Arena) -> [Allocator, arena, from<self>] {
+        return Allocator.arena(self);
+    }
+
+    pub fn deinit(self: [Arena, frees]) -> void {
+        for (self.chunks) |chunk| {
+            self.parent.free(chunk.bytes);
         }
-        return .{ .state = state };
+        self.parent.free(self.chunks);
     }
 
-    pub fn allocator(self: &Arena) -> static<Allocator> {
-        return quill_arena_allocator(self.state);
+    pub fn alloc(self: &mut Arena, len: usize, alignment: usize) -> [*c]u8 {
+        n: i64 = @intCast(len);
+        if (self.chunks.len == 0 || n > self.room(alignment)) {
+            if (!self.grow(n + @intCast(alignment))) {
+                return null;
+            }
+        }
+        last: i64 = self.chunks.len - 1;
+        start: i64 = self.aligned(alignment);
+        bytes: &mut []u8 = &mut self.chunks[last].bytes;
+        part: &mut []u8 = &mut bytes[start..];
+        at: [*c]u8 = part.ptr;
+        self.end = start + n;
+        return at;
     }
 
-    pub fn deinit(self: [~Arena, frees]) -> void {
-        quill_arena_deinit(self.state);
+    // Only the latest allocation can grow or shrink, as far as its chunk goes
+    pub fn resize(self: &mut Arena, memory: [*c]u8, len: usize, alignment: usize, new_len: usize) -> bool {
+        if (!self.latest(memory, len)) {
+            return new_len <= len;
+        }
+        start: i64 = self.end - @intCast(len);
+        n: i64 = @intCast(new_len);
+        if (n > self.chunks[self.chunks.len - 1].bytes.len - start) {
+            return false;
+        }
+        self.end = start + n;
+        return true;
     }
+
+    // Only the latest allocation is given back before `deinit`
+    pub fn free(self: &mut Arena, memory: [*c]u8, len: usize, alignment: usize) -> void {
+        if (self.latest(memory, len)) {
+            self.end -= @intCast(len);
+        }
+    }
+
+    // How much the last chunk has left, once aligned
+    fn room(self: &Arena, alignment: usize) -> i64 {
+        return self.chunks[self.chunks.len - 1].bytes.len - self.aligned(alignment);
+    }
+
+    fn aligned(self: &Arena, alignment: usize) -> i64 {
+        address: usize = @intFromPtr(self.chunks[self.chunks.len - 1].bytes.ptr) + @intCast(self.end);
+        over: usize = address % alignment;
+        if (over == 0) {
+            return self.end;
+        }
+        return self.end + @intCast(alignment - over);
+    }
+
+    fn latest(self: &Arena, memory: [*c]u8, len: usize) -> bool {
+        if (self.chunks.len == 0) {
+            return false;
+        }
+        last: &[]u8 = &self.chunks[self.chunks.len - 1].bytes;
+        return @intFromPtr(memory) + len == @intFromPtr(last.ptr) + @intCast(self.end);
+    }
+
+    // A new chunk with room for `at_least`
+    fn grow(self: &mut Arena, at_least: i64) -> bool {
+        size: i64 = 4096;
+        if (self.chunks.len > 0) {
+            size = self.chunks[self.chunks.len - 1].bytes.len * 2;
+        }
+        while (size < at_least) {
+            size *= 2;
+        }
+        bytes: own<[]u8> = self.parent.alloc(u8, size) catch {
+            return false;
+        };
+        // A chunk is handed out a part at a time, and each part is written before it's read
+        for (bytes) |&mut b| {
+            b.* = 0;
+        }
+        self.parent.realloc(self.chunks, self.chunks.len + 1) catch {
+            self.parent.free(bytes);
+            return false;
+        };
+        self.chunks.put(self.chunks.len - 1, .{ .bytes = bytes });
+        self.end = 0;
+        return true;
+    }
+};
+
+Chunk = struct {
+    bytes: own<[]u8>,
 };
 
 // Hands out parts of `buffer`, one after another, and fails with `OutOfMemory` once it's used up. Only

@@ -1,120 +1,167 @@
-// A map from keys to values, like Zig's `std.HashMap`: each key goes in the slot `Context.hash` gives
-// it, or the next free one after, and keys are compared with `Context.eql`. Whatever may allocate is
-// given the allocator, and `deinit` gives its memory back. Keys and values can't need cleanup yet.
+// A map from keys to values that keeps them in the order they were put in, like Zig's
+// `std.ArrayHashMap`: keys and values are in lists, and a table of slots says where each key is, found
+// from `Context.hash` and compared with `Context.eql`. Whatever may allocate is given the allocator.
+// Values that need cleanup are moved in and out, and `take_values` hands over the ones left. Keys are
+// copied, so they can't need cleanup.
+list = @import("list.qu");
+
 pub fn HashMap(K: type, V: type, Context: type) -> type {
     return struct {
-        // Each slot's key and value mean something only where it's `used`
-        keys: own<[]K>,
-        values: own<[]V>,
-        used: own<[]bool>,
-        count: i64 = 0,
+        keys: list.List(K),
+        values: list.List(V),
+        // Where in `keys` each slot's key is, plus one, or 0 for a free slot
+        index: own<[]i64>,
 
         pub fn init(gpa: Allocator) -> !Self {
-            return .{ .keys = try gpa.alloc(K, 0), .values = try gpa.alloc(V, 0), .used = try gpa.alloc(bool, 0) };
+            return .{ .keys = try list.List(K).init(gpa), .values = try list.List(V).init(gpa), .index = try gpa.alloc(i64, 0) };
         }
 
+        // Gives back the map's memory. Values that need cleanup can't be left in it: take them first.
         pub fn deinit(self: [Self, frees], gpa: Allocator) -> void {
-            gpa.free(self.keys);
-            gpa.free(self.values);
-            gpa.free(self.used);
+            self.keys.deinit(gpa);
+            self.values.deinit(gpa);
+            gpa.free(self.index);
+        }
+
+        // The values, in the order they were put in
+        pub fn take_values(self: [Self, moves], gpa: Allocator) -> !own<[]V> {
+            values: own<[]V> = try self.values.take(gpa);
+            self.keys.deinit(gpa);
+            gpa.free(self.index);
+            return values;
+        }
+
+        pub fn count(self: &Self) -> i64 {
+            return self.keys.len;
+        }
+
+        pub fn keys_in_order(self: &Self) -> &[]K from<self> {
+            return self.keys.items();
+        }
+
+        pub fn values_in_order(self: &Self) -> &[]V from<self> {
+            return self.values.items();
         }
 
         pub fn put(self: &mut Self, gpa: Allocator, key: K, value: V) -> !void {
-            // At most three slots in four are used, so a free one is never far
-            if ((self.count + 1) * 4 > self.used.len * 3) {
-                try self.grow(gpa);
+            if (self.find(key)) |at| {
+                old: V = self.values.replace(at, value);
+                return;
             }
-            i: i64 = self.slot(key);
-            if (!self.used[i]) {
-                self.count += 1;
+            try self.add(gpa, key, value);
+        }
+
+        // Puts `value` in for `key`, and gives back the one that was there
+        pub fn fetch_put(self: &mut Self, gpa: Allocator, key: K, value: [V, moves]) -> !?V {
+            if (self.find(key)) |at| {
+                return self.values.replace(at, value);
             }
-            self.used[i] = true;
-            self.keys[i] = key;
-            self.values[i] = value;
+            try self.add(gpa, key, value);
+            return null;
         }
 
         pub fn get(self: &Self, key: K) -> ?V {
-            if (self.count == 0) {
-                return null;
-            }
-            i: i64 = self.slot(key);
-            if (self.used[i]) {
-                return self.values[i];
+            if (self.find(key)) |at| {
+                return self.values.get(at);
             }
             return null;
         }
 
         pub fn contains(self: &Self, key: K) -> bool {
-            if (self.count == 0) {
-                return false;
-            }
-            return self.used[self.slot(key)];
+            return self.find(key) != null;
         }
 
-        // Takes `key` out. A key after it that couldn't go in its own slot moves back, so no key is
-        // ever past a free slot from where it belongs.
         pub fn remove(self: &mut Self, key: K) -> bool {
-            if (self.count == 0) {
-                return false;
+            if (self.fetch_remove(key)) |value| {
+                return true;
+            }
+            return false;
+        }
+
+        // Takes `key` out, and gives back its value. The last key and value take their place.
+        pub fn fetch_remove(self: &mut Self, key: K) -> ?V {
+            if (self.keys.len == 0) {
+                return null;
             }
             i: i64 = self.slot(key);
-            if (!self.used[i]) {
-                return false;
+            if (self.index[i] == 0) {
+                return null;
             }
-            self.used[i] = false;
-            self.count -= 1;
-            j: i64 = (i + 1) % self.used.len;
-            while (self.used[j]) : (j = (j + 1) % self.used.len) {
-                home: i64 = self.home(self.keys[j]);
-                // It can move to `i` if `i` is between where it belongs and where it is, going round
-                if ((j > i && (home <= i || home > j)) || (j < i && home <= i && home > j)) {
-                    self.keys[i] = self.keys[j];
-                    self.values[i] = self.values[j];
-                    self.used[i] = true;
-                    self.used[j] = false;
-                    i = j;
-                }
+            at: i64 = self.index[i] - 1;
+            self.free_slot(i);
+            last: i64 = self.keys.len - 1;
+            if (at != last) {
+                self.index[self.slot(self.keys.get(last))] = at + 1;
             }
-            return true;
+            gone: K = self.keys.swap_remove(at);
+            return self.values.swap_remove(at);
+        }
+
+        // Where `key` is in `keys`
+        fn find(self: &Self, key: K) -> ?i64 {
+            if (self.keys.len == 0) {
+                return null;
+            }
+            i: i64 = self.slot(key);
+            if (self.index[i] == 0) {
+                return null;
+            }
+            return self.index[i] - 1;
+        }
+
+        fn add(self: &mut Self, gpa: Allocator, key: K, value: [V, moves]) -> !void {
+            // At most three slots in four are used, so a free one is never far
+            if ((self.keys.len + 1) * 4 > self.index.len * 3) {
+                try self.grow(gpa);
+            }
+            try self.keys.ensure_capacity(gpa, self.keys.len + 1);
+            try self.values.ensure_capacity(gpa, self.values.len + 1);
+            self.index[self.slot(key)] = self.keys.len + 1;
+            try self.keys.append(gpa, key);
+            try self.values.append(gpa, value);
         }
 
         fn home(self: &Self, key: K) -> i64 {
-            h: i64 = Context.hash(key) % self.used.len;
-            return if (h < 0) h + self.used.len else h;
+            h: i64 = Context.hash(key) % self.index.len;
+            return if (h < 0) h + self.index.len else h;
         }
 
-        // Where `key` is, or the free slot it would go in
+        // The slot `key` is in, or the free one it would go in
         fn slot(self: &Self, key: K) -> i64 {
             i: i64 = self.home(key);
-            while (self.used[i] && !Context.eql(self.keys[i], key)) {
-                i = (i + 1) % self.used.len;
+            while (self.index[i] != 0 && !Context.eql(self.keys.get(self.index[i] - 1), key)) {
+                i = (i + 1) % self.index.len;
             }
             return i;
         }
 
-        // Twice the slots, with every key put again where it now belongs
-        fn grow(self: &mut Self, gpa: Allocator) -> !void {
-            old_keys: own<[]K> = try gpa.dupe(K, &self.keys);
-            old_values: own<[]V> = try gpa.dupe(V, &self.values);
-            old_used: own<[]bool> = try gpa.dupe(bool, &self.used);
-            n: i64 = if (self.used.len == 0) 8 else self.used.len * 2;
-            try gpa.realloc(self.keys, n);
-            try gpa.realloc(self.values, n);
-            try gpa.realloc(self.used, n);
-            for (self.used) |&mut u| {
-                u.* = false;
-            }
-            for (old_used, old_keys, old_values) |was_used, k, v| {
-                if (was_used) {
-                    i: i64 = self.slot(k);
-                    self.used[i] = true;
-                    self.keys[i] = k;
-                    self.values[i] = v;
+        // A key after the freed slot that couldn't go in its own moves back, so no key is ever past a free
+        // slot from where it belongs
+        fn free_slot(self: &mut Self, freed: i64) -> void {
+            i: i64 = freed;
+            self.index[i] = 0;
+            j: i64 = (i + 1) % self.index.len;
+            while (self.index[j] != 0) : (j = (j + 1) % self.index.len) {
+                h: i64 = self.home(self.keys.get(self.index[j] - 1));
+                // It can move to `i` if `i` is between where it belongs and where it is, going round
+                if ((j > i && (h <= i || h > j)) || (j < i && h <= i && h > j)) {
+                    self.index[i] = self.index[j];
+                    self.index[j] = 0;
+                    i = j;
                 }
             }
-            gpa.free(old_keys);
-            gpa.free(old_values);
-            gpa.free(old_used);
+        }
+
+        // Twice the slots, with every key put again where it now belongs
+        fn grow(self: &mut Self, gpa: Allocator) -> !void {
+            n: i64 = if (self.index.len == 0) 8 else self.index.len * 2;
+            try gpa.realloc(self.index, n);
+            for (self.index) |&mut s| {
+                s.* = 0;
+            }
+            for (0..self.keys.len) |at| {
+                self.index[self.slot(self.keys.get(at))] = at + 1;
+            }
         }
     };
 }

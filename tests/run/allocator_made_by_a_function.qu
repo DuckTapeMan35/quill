@@ -1,0 +1,48 @@
+// exit: 24
+// An allocator can be a struct a function makes: its methods are compiled because the runtime calls them
+Point = struct {
+    x: i64 = 3,
+};
+
+fn Counting(T: type) -> type {
+    return struct {
+        bytes: &mut []u8,
+        end: i64 = 0,
+        made: T = 0,
+
+        pub fn allocator(self: &mut Self) -> Allocator from<self> {
+            return Allocator.init(self);
+        }
+
+        pub fn alloc(self: &mut Self, len: usize, alignment: usize) -> [*c]u8 {
+            n: i64 = @intCast(len);
+            rest: &mut []u8 = &mut self.bytes[self.end..];
+            start: [*c]u8 = rest.ptr;
+            self.end += (n + 7) / 8 * 8;
+            self.made += 1;
+            return start;
+        }
+
+        pub fn resize(self: &mut Self, memory: [*c]u8, len: usize, alignment: usize, new_len: usize) -> bool {
+            return false;
+        }
+
+        pub fn free(self: &mut Self, memory: [*c]u8, len: usize, alignment: usize) -> void {}
+    };
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    bytes: own<[]u8> = try alloc.alloc(u8, 64);
+    for (bytes) |&mut b| {
+        b.* = 0;
+    }
+    counting: Counting(i64) = .{ .bytes = &mut bytes };
+    a: Allocator = counting.allocator();
+    p: own<*Point> = try a.create(Point);
+    q: own<*Point> = try a.create(Point);
+    total: i64 = p.x + q.x + counting.made * 9;
+    a.destroy(q);
+    a.destroy(p);
+    alloc.free(bytes);
+    return total;
+}

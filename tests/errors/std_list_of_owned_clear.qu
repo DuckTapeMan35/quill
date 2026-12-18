@@ -1,0 +1,13 @@
+// error: `item` is created in the loop but may still be Live at the end of a pass, so it leaks
+std = @import("std");
+
+File = struct: own {
+    fd: i64 = 0,
+
+    pub fn close(self: [~File, frees]) -> void {}
+};
+
+fn f(alloc: Allocator, files: &mut std.list.List(File)) -> i64 {
+    files.clear();
+    return files.get(0).fd;
+}

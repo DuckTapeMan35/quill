@@ -1,0 +1,2 @@
+// error: `n` is a `i64`, but `arena` says an allocator's memory is borrowed from it, so it goes on an `Allocator`
+fn f(n: [i64, arena]) -> void {}

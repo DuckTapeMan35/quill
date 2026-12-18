@@ -1,7 +1,0 @@
-// error: `files` is an owned slice of `own<File>`s, which need cleanup, and slices of those aren't built yet
-File = struct: own {
-    fd: i64 = 0,
-};
-
-fn close(files: [own<[]~File>, frees]) -> void {
-}

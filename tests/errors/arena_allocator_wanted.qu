@@ -1,0 +1,8 @@
+// error: `plain` takes an arena's allocator as `a`, whose memory is borrowed from it, but it's given `Allocator`
+std = @import("std");
+
+fn plain(a: [Allocator, arena]) -> void {}
+
+fn f(alloc: Allocator) -> void {
+    plain(alloc);
+}
