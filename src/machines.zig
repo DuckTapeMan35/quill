@@ -104,8 +104,8 @@ const Transition = struct {
     to: Pattern,
 };
 
-// What a parameter is when the function is called, and must be when it succeeds
-const Wanted = struct { from: State, to: State, moves: bool };
+// What a parameter is when the function is called, and must be when it succeeds. `from` null: `_`, any state.
+const Wanted = struct { from: ?State, to: State, moves: bool };
 
 // A parameter or local in a state
 const Tracked = struct {
@@ -358,14 +358,32 @@ const System = struct {
             return null;
         }
         const sides = split_transition(e.args[0]) orelse {
+            if (eql(e.args[0], "_")) {
+                try s.report(
+                    try s.print("`_` stands for any state, so `{s}` must say which one it ends in", .{name}),
+                    try s.print("write it like `{s}<_ -> {s}>`", .{ m.name, try s.example(m.states[0]) }),
+                );
+                return null;
+            }
             const st = try s.state(m, e.args[0]) orelse return null;
             return .{ .from = st, .to = st, .moves = false };
         };
-        return .{
-            .from = try s.state(m, sides.from) orelse return null,
-            .to = try s.state(m, sides.to) orelse return null,
-            .moves = true,
+        const to = try s.state(m, sides.to) orelse return null;
+        if (!eql(sides.from, "_")) return .{ .from = try s.state(m, sides.from) orelse return null, .to = to, .moves = true };
+        // Each state is followed from, so none can carry values
+        for (m.states) |st| if (st.carries.len > 0) {
+            try s.report(try s.print(
+                "`_` stands for any state of `{s}`, but `{s}` carries values, so not every state can be followed",
+                .{ m.name, st.name },
+            ), null);
+            return null;
         };
+        return .{ .from = null, .to = to, .moves = true };
+    }
+
+    // `unlocked`, or `_` for any state
+    fn shown_from(s: *System, m: *const Info, from: ?State) Allocator.Error![]const u8 {
+        return if (from) |st| s.shown(m, st) else "_";
     }
 
     fn track(s: *System, out: *std.ArrayList(Tracked), name: []const u8, list: []const Effect, local: bool) Allocator.Error!void {
@@ -382,7 +400,7 @@ const System = struct {
                     try s.report(
                         try s.print("`{s}` goes from `{s}` to `{s}`, which only a value borrowed with `&mut` can do", .{
                             name,
-                            try s.shown(m, t.wanted.from),
+                            try s.shown_from(m, t.wanted.from),
                             try s.shown(m, t.wanted.to),
                         }),
                         "the caller sees the value change only through a `&mut`",
@@ -405,7 +423,7 @@ const System = struct {
                 continue;
             } else {
                 const w = try s.wanted(name, m, e) orelse continue;
-                t.begins = w.from;
+                t.begins = w.from.?;
             }
             try out.append(s.arena, t);
         }
@@ -469,10 +487,8 @@ const System = struct {
             for (callee.params[arg.index].effects) |e| {
                 const m = s.machines.getPtr(e.name) orelse continue;
                 if (s.is_tracked(arg.value, m)) continue;
-                const needs = if (e.args.len == 1)
-                    try s.print("{s}<{s}>", .{ m.name, if (split_transition(e.args[0])) |sides| sides.from else e.args[0] })
-                else
-                    m.name;
+                const from = if (e.args.len == 1) if (split_transition(e.args[0])) |sides| sides.from else e.args[0] else "_";
+                const needs = if (eql(from, "_")) m.name else try s.print("{s}<{s}>", .{ m.name, from });
                 if (named(arg.value)) |name| {
                     try s.report(
                         try s.print("`{s}` needs `{s}` to be `{s}`, but nothing says what state `{s}` is in", .{ func, name, needs, name }),
@@ -496,8 +512,13 @@ const System = struct {
     fn follow(s: *System, t: Tracked, body: []const Stmt) Allocator.Error!void {
         s.tracked = t;
         s.options_of = .empty;
-        const start: Now = if (t.local) .{ .status = .absent } else try s.at(t.wanted.from);
-        const end = try s.walk(body, &.{start});
+        var starts: std.ArrayList(Now) = .empty;
+        if (t.local) {
+            try starts.append(s.arena, .{ .status = .absent });
+        } else if (t.wanted.from) |from| {
+            try starts.append(s.arena, try s.at(from));
+        } else for (0..t.machine.states.len) |i| try starts.append(s.arena, try s.at(.{ .index = i }));
+        const end = try s.walk(body, starts.items);
         try s.returning(end, true);
     }
 
@@ -638,8 +659,8 @@ const System = struct {
     fn unended(s: *System, st: State, how: []const u8) Allocator.Error!void {
         const m = s.tracked.machine;
         if (!m.has_end() or m.states[st.index].end) return;
-        var way: ?[]const u8 = null;
-        for (try s.options(st)) |o| if (m.states[o.to.index].end) {
+        var way = try s.calling_to(st, null);
+        if (way == null) for (try s.options(st)) |o| if (m.states[o.to.index].end) {
             way = try s.doing(o);
             break;
         };
@@ -670,21 +691,43 @@ const System = struct {
                     "`{s}` says `{s}` is `{s}`, but it can return while it's `{s}`",
                     .{ s.self.name, t.name, try s.shown(m, t.wanted.to), now },
                 )
-            else if (p.state.eql(t.wanted.from))
+            else if (t.wanted.from != null and p.state.eql(t.wanted.from.?))
                 try s.print("`{s}` says `{s}` goes from `{s}` to `{s}`, but it can return with `{s}` still `{s}`", .{
                     s.self.name, t.name, now, try s.shown(m, t.wanted.to), t.name, now,
                 })
             else
                 try s.print("`{s}` says `{s}` goes from `{s}` to `{s}`, but it can return while it's `{s}`", .{
-                    s.self.name, t.name, try s.shown(m, t.wanted.from), try s.shown(m, t.wanted.to), now,
+                    s.self.name, t.name, try s.shown_from(m, t.wanted.from), try s.shown(m, t.wanted.to), now,
                 });
-            var way: ?[]const u8 = null;
-            for (try s.options(p.state)) |o| if (o.to.eql(t.wanted.to)) {
+            var way = try s.calling_to(p.state, t.wanted.to);
+            if (way == null) for (try s.options(p.state)) |o| if (o.to.eql(t.wanted.to)) {
                 way = try s.doing(o);
                 break;
             };
             try s.report(message, way);
         }
+    }
+
+    // A function that takes the tracked value from `from` to `to`, or to an end state when `to` is null:
+    // what to call, rather than the operations a transition is defined by
+    fn calling_to(s: *System, from: State, to: ?State) Allocator.Error!?[]const u8 {
+        const t = s.tracked;
+        for (s.fns) |*f| {
+            if (f.compile_time() or f == s.self) continue;
+            for (f.params) |p| for (p.effects) |e| {
+                if (!eql(e.name, t.machine.name)) continue;
+                if (t.type_name) |mine| if (s.type_of(p.effects)) |theirs| if (!eql(mine, theirs)) continue;
+                s.quiet = true;
+                const w = try s.wanted(p.name, t.machine, e);
+                s.quiet = false;
+                const want = w orelse continue;
+                if (!want.moves) continue;
+                if (want.from) |needs| if (!needs.eql(from)) continue;
+                const reaches = if (to) |st| want.to.eql(st) else t.machine.states[want.to.index].end;
+                if (reaches) return try s.print("call `{s}`, which takes it to `{s}`", .{ f.name, try s.shown(t.machine, want.to) });
+            };
+        }
+        return null;
     }
 
     fn doing(s: *System, o: Option) Allocator.Error![]const u8 {
@@ -768,9 +811,9 @@ const System = struct {
                 const w = try s.wanted(param.name, t.machine, e);
                 s.quiet = false;
                 const needs = w orelse return now;
-                if (!now.state.eql(needs.from)) {
-                    var way: ?[]const u8 = null;
-                    for (try s.options(now.state)) |o| if (o.to.eql(needs.from)) {
+                if (needs.from != null and !now.state.eql(needs.from.?)) {
+                    var way = try s.calling_to(now.state, needs.from.?);
+                    if (way == null) for (try s.options(now.state)) |o| if (o.to.eql(needs.from.?)) {
                         way = try s.doing(o);
                         break;
                     };
@@ -778,7 +821,7 @@ const System = struct {
                         try s.print("`{s}` needs `{s}` to be `{s}`, but it may be `{s}`", .{
                             callee.name,
                             t.name,
-                            try s.shown(t.machine, needs.from),
+                            try s.shown(t.machine, needs.from.?),
                             try s.shown(t.machine, now.state),
                         }),
                         way,

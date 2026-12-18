@@ -150,17 +150,25 @@
   @code quill
   std = @import("std");
 
-  fn main() -> void: io {
+  fn main() -> void: [std.io.stdout, io] {
     std.io.print("hello, world\n");
   }
   @end
   - Files are grouped into packages, each named from one directory: the program's from the file being
     built, and `std` from `std.qu`. A file can import only inside its own package, and `std` from
     anywhere. No file of the program can be named `std` or `std.something`.
-  - It's split by effect: what does `io` is in `std.io`. `std.io.print(text: &[]u8)` writes to
-    standard output, and `print_int` and `print_float` write numbers. `std.fmt` writes numbers into a
-    buffer, and `std.mem` compares, copies and searches slices. As in Zig, a container takes the
-    allocator in each call that may allocate.
+  - It's split by what it does, and says so with effects a program is held to like its own:
+    - `std.io.print`, `print_int` and `print_float` write to standard output and do `std.io.stdout`;
+      `std.io.eprint` writes to standard error and does `std.io.stderr`.
+    - Every `create`, `alloc`, `dupe` and `realloc`, on any allocator, does `std.heap.allocates`.
+      Giving memory back doesn't.
+    These are spreading effects defined in Quill, so a program that imports `std` says them, like
+    `-> void: [std.io.stdout, io]`.
+  - `std.io.Writer` buffers standard output. It's declared `out: [std.io.Writer, std.io.Flush]`, its
+    methods need that, and it must be flushed before it goes out of scope. A helper says what it leaves
+    behind: `std.io.Flush<_ -> written>`, or `<_ -> flushed>` if it flushes.
+  - `std.mem.wiped` is an effect on values: a function that says `key: [&mut []u8, std.mem.wiped]`
+    calls `std.mem.wipe(key)` on every path that succeeds.
   - `std.heap.page()` is the system's pages, a `static<Allocator>`. `Arena` and `FixedBuffer` are written
     in Quill: an arena's memory is borrowed from it, and a fixed buffer borrows the bytes it's given.
   - `std.list.List(T)` and `std.hash_map.HashMap(K, V, Context)`, an ordered array map, can hold items
@@ -708,6 +716,8 @@
    - `@intFromPtr(p)` is where a C pointer points, as a `usize`.
    - Rollback works at that level: an allocation made during a transaction is destroyed by its allocator,
      and `destroy` is postponed until changes are final.
+   - An allocator's `alloc`, `resize` and `free` don't say spreading effects, even when they allocate
+     from another allocator: their signatures are fixed, and the runtime calls them.
    - `Allocator.arena(self)` is `[Allocator, arena]`: what its `create`, `alloc` and `dupe` give is
      borrowed from it, `&mut Bar from<a>`, so it needs no freeing and can't outlive what allocates. Each
      is new memory, so writing through one doesn't conflict with the others. An arena's allocator works
@@ -805,6 +815,8 @@
      since it may have been undone. A loop's body may not run.
    - An effect can have several definitions; doing what any one requires meets it.
    - Effects are named like other declarations: `telemetry.log`, and `pub` on a definition exports it.
+   - A `symbol<&mut Writer>` can have methods called on it, and `symbol<own<[]u8>>` stands for an owned
+     slice.
    - A write to part of the symbol, like `m.held = true;`, is an operation too. A definition's `x` and a
     body's `&mut x` pass the same value, as do a definition's `&mut x` and a body's `x`: which one is
     written depends on whether the function holds a reference.
@@ -842,9 +854,11 @@
     with `+` or `-` and an integer. If the new value doesn't fit the state's type, the transition can't
     happen: from `retrying<0>`, there's no `retrying<-1>`.
   - *Parameters.* `m: [&mut Mutex, Lock<unlocked -> locked>]` is `unlocked` when the function is called,
-    and must be `locked` wherever it succeeds. Only a `&mut` can change state, since that's how the caller
-    sees the change. `Lock<locked>` is `locked` when the function is called and wherever it succeeds.
-    Where the function fails, nothing is checked, since the caller sees its values as they were.
+    and must be `locked` wherever it succeeds.`Lock<_ -> unlocked>` may be in any state when it's called;
+    its body is followed from each one, so none of the states can carry values. `_` only goes before the arrow.
+    Only a `&mut` can change state, since that's how the caller sees the change. `Lock<locked>` is `locked`
+    when the function is called and wherever it succeeds. Where the function fails, nothing is checked,
+    since the caller sees its values as they were.
   - *Following a value.* Every parameter and local in a state is followed along every path. Doing a
     transition's operations moves it. So does passing it to a parameter whose state changes, which needs
     it in that parameter's state on every path. A caught call that fails did nothing, so its handler sees
@@ -893,6 +907,10 @@
   - An effect is either on values or on calls, never both. A spreading effect can't go on a parameter,
     a local, a field or a return value, and an effect on values can't go on a call.
   - Like other effects, a spreading effect is `pub` to be used from another file, as `store.db`.
+  - In a definition, an allocator's `create`, `alloc`, `dupe` and `realloc` match whatever type they're
+    given, and an arena's do too, so one definition of each covers every allocation.
+  - The standard library can't say an effect a program defines, so what its functions do of one is
+    worked out from their bodies, and their callers are held to it.
   - A method that only reads lends its receiver again: `self.get(i)` works on a `&mut self`. A
     computed argument, like `self.len + 1`, is worked out before the call, so it's no second use.
 
@@ -970,8 +988,10 @@
   @end
 
   - Each type a generic function is called with gets its own copy, `max<Point>`, which is checked and
-    compiled like any other function. Its effects are those of its body with that type. A generic
-    function nothing calls isn't checked, as in Zig.
+    compiled like any other function. It does what its body does with that type:
+    its `io` and spreading effects are worked out, as Zig works out error sets, and its callers are held to them.
+    So do the methods of a struct a function makes, like `Box(Loud).go`. A generic function nothing calls isn't checked,
+    as in Zig.
   - Where it's called, the type must have each method the trait lists, with the same parameters, value
     and effects, `Self` being the type. A trait is checked there, not against the body, which can call
     any method the type has.

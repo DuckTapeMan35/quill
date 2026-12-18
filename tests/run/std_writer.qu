@@ -1,0 +1,24 @@
+// exit: 0
+// stdout: hello, 42 and a line longer than the buffer\nagain\n
+// `std.io.Writer` buffers standard output, and must be flushed before it goes out of scope. A helper
+// that leaves it written to says so, and one that flushes it can be given it in any state.
+std = @import("std");
+
+fn greet(out: [&mut std.io.Writer, std.io.Flush<_ -> written>]) -> void: [std.io.stdout, io] {
+    out.print("hello, ");
+    out.print_int(42);
+}
+
+fn finish(out: [&mut std.io.Writer, std.io.Flush<_ -> flushed>], last: &[]u8) -> void: [std.io.stdout, io] {
+    out.print(last);
+    out.flush();
+}
+
+fn main() -> i64: [std.io.stdout, io] {
+    bytes: [8]u8 = .{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    out: [std.io.Writer, std.io.Flush] = std.io.Writer.init(&mut bytes);
+    greet(&mut out);
+    finish(&mut out, " and a line longer than the buffer\n");
+    finish(&mut out, "again\n");
+    return 0;
+}

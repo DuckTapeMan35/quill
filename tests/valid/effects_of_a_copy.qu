@@ -1,0 +1,36 @@
+// A copy made for type arguments does what they bring: `Box(Loud).go` does `io` because `Loud.say` does,
+// and `Box(Quiet).go` doesn't. Its callers are held to what it does.
+extern fn record(key: i64) -> void: [io];
+
+Loud = struct {
+    pub fn say(key: i64) -> void: [io] {
+        record(key);
+    }
+};
+
+Quiet = struct {
+    pub fn say(key: i64) -> void {}
+};
+
+fn Box(T: type) -> type {
+    return struct {
+        pub fn go(key: i64) -> void {
+            T.say(key);
+        }
+    };
+}
+
+fn twice(T: type, key: i64) -> void {
+    Box(T).go(key);
+    Box(T).go(key);
+}
+
+fn quiet() -> void {
+    twice(Quiet, 1);
+}
+
+fn main() -> i64: [io] {
+    twice(Loud, 1);
+    quiet();
+    return 0;
+}

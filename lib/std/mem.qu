@@ -60,3 +60,15 @@ pub fn reverse(T: type, items: &mut []T) -> void {
         items[items.len - 1 - i] = x;
     }
 }
+
+// What a function that says `secret: [&mut []u8, std.mem.wiped]` must do to it on every path that
+// succeeds, so a key or password it's handed doesn't outlive its use
+pub fn wiping(bytes: symbol<&mut []u8>) -> void: effect<wiped> {
+    wipe(bytes);
+}
+
+pub fn wipe(bytes: &mut []u8) -> void {
+    for (bytes) |&mut b| {
+        b.* = 0;
+    }
+}

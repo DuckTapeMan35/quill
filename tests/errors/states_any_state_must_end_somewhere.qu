@@ -1,0 +1,13 @@
+// error: `_` stands for any state, so `m` must say which one it ends in
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn peek(m: [&mut Mutex, Lock<_>]) -> bool {
+    return m.held;
+}

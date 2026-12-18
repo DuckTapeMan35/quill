@@ -282,6 +282,7 @@ pub const FnDecl = struct {
     captures: []const Captured = &.{}, // every capture: `i` of a range, an item, or what `if (maybe) |p|` holds
     builtin: ?Builtin = null,
     link_name: ?[]const u8 = null, // an extern's name as C knows it, whichever file declares it
+    made: bool = false, // a copy for type arguments, whose call effects are worked out
 
     // `of`: null for a range
     pub const Captured = struct { name: []const u8, kind: Arg.Kind = .value, of: ?Expr = null, unwraps: bool = false };

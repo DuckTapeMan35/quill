@@ -3,7 +3,7 @@
 // `print` takes any bytes, not only literals: an owned copy, part of one, or nothing at all
 std = @import("std");
 
-fn main(alloc: Allocator) -> !void: [io] {
+fn main(alloc: Allocator) -> !void: [std.heap.allocates, std.io.stdout, io] {
     word: own<[]u8> = try alloc.dupe(u8, "quill\n");
     std.io.print(&word);
     std.io.print(&word[2..]);

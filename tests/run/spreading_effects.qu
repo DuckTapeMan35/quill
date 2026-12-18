@@ -7,11 +7,11 @@ fn printing(text: symbol<&[]u8>) -> void: effect<spreads<shown>> {
     std.io.print(text);
 }
 
-fn show(n: i64) -> i64: [shown, io] {
+fn show(n: i64) -> i64: [std.io.stdout, shown, io] {
     std.io.print("shown\n");
     return n;
 }
 
-fn main() -> i64: [shown, io] {
+fn main() -> i64: [std.io.stdout, shown, io] {
     return show(2) + show(3);
 }

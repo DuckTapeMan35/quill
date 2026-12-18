@@ -2,6 +2,6 @@
 // stdout: hello, world\n
 std = @import("std");
 
-fn main() -> void: [io] {
+fn main() -> void: [std.io.stdout, io] {
     std.io.print("hello, world\n");
 }

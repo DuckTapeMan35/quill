@@ -6,11 +6,11 @@ std = @import("std");
 Text = [static<&[]u8>];
 printing = [io];
 
-fn say(text: Text) -> void: [printing] {
+fn say(text: Text) -> void: [std.io.stdout, printing] {
     std.io.print(text);
 }
 
-fn main() -> i64: [printing] {
+fn main() -> i64: [std.io.stdout, printing] {
     say("hello\n");
     return 0;
 }

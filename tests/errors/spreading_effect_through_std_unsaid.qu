@@ -1,0 +1,28 @@
+// error: `count` can do `audit`: it calls `std.hash_map
+std = @import("std");
+
+fn record(key: i64) -> i64 {
+    return key * 31;
+}
+
+fn auditing(key: symbol<i64>) -> void: effect<spreads<audit>> {
+    record(key);
+}
+
+Logged = struct {
+    pub fn hash(key: i64) -> i64: [audit] {
+        return record(key);
+    }
+
+    pub fn eql(a: i64, b: i64) -> bool {
+        return a == b;
+    }
+};
+
+fn count(gpa: Allocator) -> !i64: [std.heap.allocates] {
+    seen: std.hash_map.HashMap(i64, i64, Logged) = try std.hash_map.HashMap(i64, i64, Logged).init(gpa);
+    try seen.put(gpa, 1, 2);
+    n: i64 = seen.count();
+    seen.deinit(gpa);
+    return n;
+}

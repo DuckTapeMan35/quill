@@ -1,7 +1,7 @@
 // error: `f` returns a struct holding a reference but doesn't say what it borrows from
 std = @import("std");
 
-fn f(bytes: &mut []u8) -> std.heap.Arena {
+fn f(bytes: &mut []u8) -> std.heap.Arena: [std.heap.allocates] {
     fixed: std.heap.FixedBuffer = std.heap.FixedBuffer.init(bytes);
     return try std.heap.Arena.init(fixed.allocator());
 }

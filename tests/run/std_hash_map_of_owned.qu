@@ -13,7 +13,7 @@ fn open(n: i64) -> !~File {
     return .{ .fd = n };
 }
 
-fn main(gpa: Allocator) -> !i64 {
+fn main(gpa: Allocator) -> !i64: [std.heap.allocates] {
     files: std.hash_map.AutoHashMap(i64, File) = try std.hash_map.AutoHashMap(i64, File).init(gpa);
     for (0..5) |i| {
         if (try files.fetch_put(gpa, i, try open(i * 10))) |old| {

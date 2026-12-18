@@ -5,7 +5,7 @@ Node = struct {
     value: i64 = 0,
 };
 
-fn f(alloc: Allocator) -> !i64 {
+fn f(alloc: Allocator) -> !i64: [std.heap.allocates] {
     arena: std.heap.Arena = try std.heap.Arena.init(alloc);
     a: [Allocator, arena] = arena.allocator();
     first: &mut Node = try a.create(Node);

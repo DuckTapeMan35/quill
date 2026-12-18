@@ -8,7 +8,7 @@ Point = struct {
     x: i64 = 1,
 };
 
-fn fill_and_fail(a: [Allocator, arena]) -> !void {
+fn fill_and_fail(a: [Allocator, arena]) -> !void: [std.heap.allocates] {
     xs: &mut []i64 = try a.alloc(i64, 1000);
     for (xs) |&mut x| {
         x.* = 5;
@@ -16,7 +16,7 @@ fn fill_and_fail(a: [Allocator, arena]) -> !void {
     return error.Planned;
 }
 
-fn main(alloc: Allocator) -> !i64 {
+fn main(alloc: Allocator) -> !i64: [std.heap.allocates] {
     arena: std.heap.Arena = try std.heap.Arena.init(alloc);
     a: [Allocator, arena] = arena.allocator();
     fill_and_fail(a) catch {};

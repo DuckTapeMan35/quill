@@ -213,8 +213,9 @@ fn fitting_effect(s: StateSet) ?[]const u8 {
     return null;
 }
 
-pub fn check_program(arena: Allocator, structs: []const StructDecl, machines: []const syntax.Machine, fns: []const FnDecl) Allocator.Error![]Diagnostic {
+pub fn check_program(arena: Allocator, structs: []const StructDecl, machines: []const syntax.Machine, written: []const FnDecl) Allocator.Error![]Diagnostic {
     var diagnostics: std.ArrayList(Diagnostic) = .empty;
+    const fns = try defined_calls.work_out(arena, written);
     try types.check(arena, structs, machines, fns, &diagnostics);
     for (fns) |*f| {
         // A definition never runs; the effects and states systems read it

@@ -1,0 +1,13 @@
+// error: `_` stands for any state of `Retry`, but `waiting` carries values, so not every state can be followed
+Retry = states {
+    idle: [start, end],
+    waiting: [i64],
+};
+
+Job = struct {
+    tries: i64 = 0,
+};
+
+fn reset(j: [&mut Job, Retry<_ -> idle>]) -> void {
+    j.tries = 0;
+}

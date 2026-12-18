@@ -1,0 +1,23 @@
+// exit: 10
+// A function that says `std.mem.wiped` on what it's handed zeroes it on every path that succeeds
+std = @import("std");
+
+fn checksum(key: [&mut []u8, std.mem.wiped]) -> i64 {
+    sum: i64 = 0;
+    for (key) |b| {
+        sum += @intCast(b);
+    }
+    std.mem.wipe(key);
+    return sum;
+}
+
+fn main() -> i64 {
+    key: [4]u8 = .{ 1, 2, 3, 4 };
+    sum: i64 = checksum(&mut key);
+    for (key) |b| {
+        if (b != 0) {
+            return 1;
+        }
+    }
+    return sum;
+}

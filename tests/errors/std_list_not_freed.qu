@@ -1,7 +1,7 @@
 // error: `xs.buffer` may still be Live at exit, so it leaks
 std = @import("std");
 
-fn main(gpa: Allocator) -> !void {
+fn main(gpa: Allocator) -> !void: [std.heap.allocates] {
     xs: std.list.List(i64) = try std.list.List(i64).init(gpa);
     try xs.append(gpa, 1);
 }

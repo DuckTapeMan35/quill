@@ -1,15 +1,15 @@
 // An effect is named as its file's other declarations are
 telemetry = @import("modules/telemetry.qu");
 
-fn forwards(text: [&[]u8, telemetry.log]) -> void: [io] {
+fn forwards(text: [&[]u8, telemetry.log]) -> void: [std.io.stdout, io] {
     telemetry.report(text);
 }
 
-fn loud(text: [&[]u8, telemetry.shout]) -> void: [io] {
+fn loud(text: [&[]u8, telemetry.shout]) -> void: [std.io.stdout, io] {
     telemetry.yell(text);
 }
 
-fn main() -> i64: [io] {
+fn main() -> i64: [std.io.stdout, io] {
     forwards("hello\n");
     loud("hey");
     return 0;

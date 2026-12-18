@@ -354,6 +354,8 @@ const System = struct {
     fn element_type(s: *System, text: []const u8) ?Type {
         const t: Type = if (std.mem.startsWith(u8, text, "~"))
             .{ .wrapper = .own, .name = text[1..] }
+        else if (std.mem.startsWith(u8, text, "own<") and std.mem.endsWith(u8, text, ">"))
+            .{ .wrapper = .own, .name = text["own<".len .. text.len - 1] }
         else if (std.mem.startsWith(u8, text, "&mut "))
             .{ .wrapper = .refmut, .name = text[5..] }
         else if (std.mem.startsWith(u8, text, "&"))

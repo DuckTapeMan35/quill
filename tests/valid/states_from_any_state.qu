@@ -1,0 +1,30 @@
+// `Lock<_ -> unlocked>` takes a value in any state, and must leave it `unlocked` wherever it succeeds:
+// its body is followed from each state
+Lock = states {
+    unlocked: [start, end],
+    locked,
+};
+
+Mutex = struct {
+    held: bool = false,
+};
+
+fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+    m.held = true;
+}
+
+fn unlocking(m: symbol<&mut Mutex>) -> void: Lock<locked -> unlocked> {
+    m.held = false;
+}
+
+fn release(m: [&mut Mutex, Lock<_ -> unlocked>]) -> void {
+    m.held = false;
+}
+
+fn main() -> i64 {
+    m: [Mutex, Lock] = .{};
+    release(&mut m);
+    m.held = true;
+    release(&mut m);
+    return 0;
+}

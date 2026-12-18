@@ -11,7 +11,7 @@ fn open(n: i64) -> !~File {
     return .{ .fd = n };
 }
 
-fn f(alloc: Allocator) -> !void {
+fn f(alloc: Allocator) -> !void: [std.heap.allocates] {
     files: std.list.List(File) = try std.list.List(File).init(alloc);
     try files.append(alloc, try open(1));
     files.deinit(alloc);

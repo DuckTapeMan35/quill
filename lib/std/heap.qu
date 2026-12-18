@@ -3,6 +3,25 @@
 // undone with the call that took it.
 extern fn quill_page() -> static<Allocator>;
 
+// Taking memory from any allocator, for any type, is `allocates`, and spreads to callers as `io` does:
+// a program that imports `std` says `-> T: [std.heap.allocates]` wherever it can allocate. Giving
+// memory back isn't.
+pub fn allocating(gpa: symbol<Allocator>, n: symbol<i64>) -> void: effect<spreads<allocates>> {
+    gpa.alloc(u8, n);
+}
+
+pub fn creating(gpa: symbol<Allocator>) -> void: effect<spreads<allocates>> {
+    gpa.create(Memory);
+}
+
+pub fn duping(gpa: symbol<Allocator>, items: symbol<&[]u8>) -> void: effect<spreads<allocates>> {
+    gpa.dupe(u8, items);
+}
+
+pub fn reallocating(gpa: symbol<Allocator>, items: symbol<own<[]u8>>, n: symbol<i64>) -> void: effect<spreads<allocates>> {
+    gpa.realloc(items, n);
+}
+
 // Whole pages from the system for each allocation, like Zig's `std.heap.page_allocator`
 pub fn page() -> static<Allocator> {
     return quill_page();
@@ -16,7 +35,7 @@ pub Arena = struct {
     chunks: own<[]Chunk>,
     end: i64 = 0, // how much of the last chunk is used
 
-    pub fn init(parent: Allocator) -> !Arena from<parent> {
+    pub fn init(parent: Allocator) -> !Arena from<parent>: [allocates] {
         return .{ .parent = parent, .chunks = try parent.alloc(Chunk, 0) };
     }
 
@@ -91,7 +110,7 @@ pub Arena = struct {
     }
 
     // A new chunk with room for `at_least`
-    fn grow(self: &mut Arena, at_least: i64) -> bool {
+    fn grow(self: &mut Arena, at_least: i64) -> bool: [allocates] {
         size: i64 = 4096;
         if (self.chunks.len > 0) {
             size = self.chunks[self.chunks.len - 1].bytes.len * 2;
@@ -118,6 +137,11 @@ pub Arena = struct {
 
 Chunk = struct {
     bytes: own<[]u8>,
+};
+
+// What `allocates` creates: any type is the same to it
+Memory = struct {
+    byte: u8 = 0,
 };
 
 // Hands out parts of `buffer`, one after another, and fails with `OutOfMemory` once it's used up. Only

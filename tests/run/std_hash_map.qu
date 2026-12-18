@@ -3,7 +3,7 @@
 // is taken out
 std = @import("std");
 
-fn main(gpa: Allocator) -> !i64 {
+fn main(gpa: Allocator) -> !i64: [std.heap.allocates] {
     squares: std.hash_map.AutoHashMap(i64, i64) = try std.hash_map.AutoHashMap(i64, i64).init(gpa);
     for (0..1000) |i| {
         try squares.put(gpa, i * 7919, i * i);

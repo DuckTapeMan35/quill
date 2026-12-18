@@ -1,0 +1,9 @@
+// error: `std.io.Writer.print` needs `out` to be `std.io.Flush`, but nothing says what state `out` is in
+std = @import("std");
+
+fn main() -> i64: [std.io.stdout, io] {
+    bytes: [8]u8 = .{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    out: std.io.Writer = std.io.Writer.init(&mut bytes);
+    out.print("untracked\n");
+    return 0;
+}

@@ -1,0 +1,9 @@
+// error: `out` can go out of scope while `written`, but `std.io.Flush` only ends in `flushed`
+std = @import("std");
+
+fn main() -> i64: [std.io.stdout, io] {
+    bytes: [8]u8 = .{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    out: [std.io.Writer, std.io.Flush] = std.io.Writer.init(&mut bytes);
+    out.print("lost\n");
+    return 0;
+}

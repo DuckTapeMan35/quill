@@ -40,6 +40,13 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         s.where = try s.print("struct {s}", .{st.name});
         for (st.fields) |field| try s.only_on_calls(field.effects);
     }
+    for (fns) |f| if (f.builtin) |b| if (b == .allocator) {
+        for ([_][]const u8{ "alloc", "resize", "free" }) |method| try s.allocating.put(
+            arena,
+            try s.print("{s}.{s}", .{ b.allocator, method }),
+            {},
+        );
+    };
     for (fns) |*f| {
         s.where = try s.print("fn {s}", .{f.name});
         s.self = f;
@@ -48,11 +55,10 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
         try s.only_on_calls(f.returns);
         if (f.compile_time()) continue;
         const body = f.body orelse continue;
-        for (s.spreading.keys(), s.spreading.values()) |name, definitions| {
-            // The standard library can't say an effect a program defines, so it isn't held to one
-            if (in_std(f.name) and !in_std(name)) continue;
+        // What an allocator does for the runtime is its own bookkeeping, and its signature is fixed
+        if (!s.allocating.contains(f.name)) for (s.spreading.keys(), s.spreading.values()) |name, definitions| {
             if (!f.has_call_effect(name)) try s.check_undeclared(f, name, definitions.items, body);
-        }
+        };
         for (f.effects) |e| if (s.promised.get(e.name)) |definitions| try s.check_promise(
             f,
             e,
@@ -65,6 +71,51 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
 // No file of a program can be named `std`, so only the standard library's names start with `std.`
 fn in_std(name: []const u8) bool {
     return std.mem.startsWith(u8, name, "std.");
+}
+
+// A copy made for type arguments calls what they bring, so what it can do depends on them. As Zig works
+// out error sets, its `io` and the effects calls can do are worked out from its body, until nothing more
+// is found, and its callers are held to them. The standard library can't say an effect a program
+// defines, so what its functions do of one is worked out the same way.
+pub fn work_out(arena: Allocator, written: []const FnDecl) Allocator.Error![]const FnDecl {
+    const fns = try arena.dupe(FnDecl, written);
+    // What's wrong with a definition is reported once, by `check`
+    var unread: std.ArrayList(Diagnostic) = .empty;
+    var s: System = .{ .arena = arena, .fns = fns, .diagnostics = &unread };
+    for (fns) |*f| if (f.spreads()) {
+        const d = try s.spreading.getOrPut(arena, f.defines().?);
+        if (!d.found_existing) d.value_ptr.* = .empty;
+        if (try s.read_definition(f)) |definition| try d.value_ptr.append(arena, definition);
+    };
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (fns) |*f| {
+            if (f.compile_time()) continue;
+            const body = f.body orelse continue;
+            var found: std.ArrayList(Effect) = .empty;
+            if (f.made and !f.does_io() and (s.callee_with(
+                body,
+                "io",
+            ) orelse s.callee_with(
+                body,
+                "irrevocable",
+            )) != null) try found.append(
+                arena,
+                .{ .name = "io" },
+            );
+            for (s.spreading.keys(), s.spreading.values()) |name, definitions| {
+                if (!f.made and !(in_std(f.name) and !in_std(name))) continue;
+                if (f.has_call_effect(name)) continue;
+                if (s.callee_with(body, name) == null and try s.done_by(body, definitions.items) == null) continue;
+                try found.append(arena, .{ .name = name });
+            }
+            if (found.items.len == 0) continue;
+            f.effects = try std.mem.concat(arena, Effect, &.{ f.effects, found.items });
+            changed = true;
+        }
+    }
+    return fns;
 }
 
 const Kind = enum {
@@ -130,6 +181,7 @@ const System = struct {
     fns: []const FnDecl,
     diagnostics: *std.ArrayList(Diagnostic),
     spreading: std.StringArrayHashMapUnmanaged(std.ArrayList(Definition)) = .empty,
+    allocating: std.StringHashMapUnmanaged(void) = .empty, // "Bump.alloc": what the runtime calls
     promised: std.StringArrayHashMapUnmanaged(std.ArrayList(*const FnDecl)) = .empty,
     where: []const u8 = "",
     // While one body is walked for one definition
@@ -390,17 +442,23 @@ const System = struct {
             try s.print("`{s}` can do `{s}`: it calls `{s}`, which can", .{ f.name, name, callee }),
             help,
         );
+        if (try s.done_by(body, definitions)) |d| return s.report(
+            try s.print("`{s}` can do `{s}`: it does what `{s}` defines", .{ f.name, name, d.function.name }),
+            help,
+        );
+    }
+
+    // The definition the body does, in order, on one path
+    fn done_by(s: *System, body: []const Stmt, definitions: []const Definition) Allocator.Error!?Definition {
         for (definitions) |d| {
             s.definition = d;
             s.completed = false;
             const bound = try s.arena.alloc(?Expr, d.any.len);
             @memset(bound, null);
             _ = try s.walk(body, &.{.{ .step = 0, .bound = bound }});
-            if (s.completed) return s.report(
-                try s.print("`{s}` can do `{s}`: it does what `{s}` defines", .{ f.name, name, d.function.name }),
-                help,
-            );
+            if (s.completed) return d;
         }
+        return null;
     }
 
     // A call the body makes, caught or not, to a function that says it can do `name`
@@ -670,7 +728,7 @@ fn matches(op: Expr, e: Expr, any: []const []const u8, bound: []?Expr) bool {
         .call => |c| {
             if (e != .call) return false;
             const func = c.func orelse return false;
-            if (!eql(u8, func, e.call.func orelse return false)) return false;
+            if (!same_function(func, e.call.func orelse return false)) return false;
             if ((c.receiver == null) != (e.call.receiver == null)) return false;
             if (c.receiver) |receiver| if (!matches(receiver.*, e.call.receiver.?.*, any, bound)) return false;
             return all_match(c.args, e.call.args, any, bound);
@@ -685,6 +743,17 @@ fn matches(op: Expr, e: Expr, any: []const []const u8, bound: []?Expr) bool {
         },
         .other => return false,
     }
+}
+
+// An allocator's `create`, `alloc`, `dupe` and `realloc` are one function each, whatever type they're
+// for and whether they're an arena's: `Allocator.alloc(u8)` is `Allocator.alloc(i64) in an arena`
+fn same_function(a: []const u8, b: []const u8) bool {
+    if (std.mem.eql(u8, a, b)) return true;
+    const prefix = syntax.allocator_type ++ ".";
+    if (!std.mem.startsWith(u8, a, prefix) or !std.mem.startsWith(u8, b, prefix)) return false;
+    const ma = a[prefix.len .. std.mem.indexOfScalar(u8, a, '(') orelse a.len];
+    const mb = b[prefix.len .. std.mem.indexOfScalar(u8, b, '(') orelse b.len];
+    return std.mem.eql(u8, ma, mb);
 }
 
 fn all_match(a: []const Expr, b: []const Expr, any: []const []const u8, bound: []?Expr) bool {

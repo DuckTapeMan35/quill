@@ -13,19 +13,19 @@ Score = struct {
 };
 
 Shown = trait {
-    fn show(self: &Self) -> void: [io];
+    fn show(self: &Self) -> void: [std.io.stdout, io];
 };
 
 Label = struct {
     text: static<&[]u8> = "label\n",
 
-    pub fn show(self: &Label) -> void: [io] {
+    pub fn show(self: &Label) -> void: [std.io.stdout, io] {
         std.io.print(self.text);
     }
 };
 
 // A copy has the effects its body has with the type it's given
-fn display(T: [type, Shown], x: T) -> void: [io] {
+fn display(T: [type, Shown], x: T) -> void: [std.io.stdout, io] {
     x.show();
 }
 
@@ -47,7 +47,7 @@ fn audited(n: i64) -> void: effect<audit> {
     std.io.print("audit\n");
 }
 
-logged<n> = [audit<n>, io];
+logged<n> = [audit<n>, std.io.stdout, io];
 Items<T> = [&[]T];
 
 fn total(xs: Items<i64>) -> i64: [logged<1>] {
@@ -59,14 +59,14 @@ fn total(xs: Items<i64>) -> i64: [logged<1>] {
     return n;
 }
 
-fn made(alloc: Allocator) -> !i64 {
+fn made(alloc: Allocator) -> !i64: [std.heap.allocates] {
     b: own<*Score> = try boxed(Score, alloc);
     n: i64 = b.points;
     alloc.destroy(b);
     return n;
 }
 
-fn main(alloc: Allocator) -> i64: [io] {
+fn main(alloc: Allocator) -> i64: [std.io.stdout, std.heap.allocates, io] {
     scores: [3]Score = .{ .{ .points = 4 }, .{ .points = 9 }, .{ .points = 2 } };
     best: Score = ordering.largest(Score, &scores);
     top: Score = ordering.max3(Score, .{ .points = 1 }, .{ .points = 12 }, .{ .points = 3 });

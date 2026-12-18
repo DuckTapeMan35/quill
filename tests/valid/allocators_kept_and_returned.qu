@@ -15,7 +15,7 @@ fn pages() -> static<Allocator> {
     return std.heap.page();
 }
 
-fn use(bytes: &mut []u8) -> !void {
+fn use(bytes: &mut []u8) -> !void: [std.heap.allocates] {
     fixed: std.heap.FixedBuffer = std.heap.FixedBuffer.init(bytes);
     h: Holder = keep(&mut fixed);
     xs: own<[]i64> = try h.gpa.alloc(i64, 2);

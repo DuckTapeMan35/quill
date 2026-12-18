@@ -1,7 +1,7 @@
 // error: can't pass `arena` to `std.heap.Arena.deinit` while `a` borrows it
 std = @import("std");
 
-fn f(alloc: Allocator) -> !void {
+fn f(alloc: Allocator) -> !void: [std.heap.allocates] {
     arena: std.heap.Arena = try std.heap.Arena.init(alloc);
     a: Allocator = arena.allocator();
     xs: own<[]i64> = try a.alloc(i64, 3);

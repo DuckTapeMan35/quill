@@ -1,0 +1,42 @@
+// The standard library can't say an effect a program defines, so what it does of one is worked out: here
+// `HashMap.put` calls `Logged.hash`, which does `audit`, so whatever puts into the map does `audit`.
+std = @import("std");
+
+fn record(key: i64) -> i64 {
+    return key * 31;
+}
+
+fn auditing(key: symbol<i64>) -> void: effect<spreads<audit>> {
+    record(key);
+}
+
+Logged = struct {
+    pub fn hash(key: i64) -> i64: [audit] {
+        return record(key);
+    }
+
+    pub fn eql(a: i64, b: i64) -> bool {
+        return a == b;
+    }
+};
+
+fn count(gpa: Allocator) -> !i64: [std.heap.allocates, audit] {
+    seen: std.hash_map.HashMap(i64, i64, Logged) = try std.hash_map.HashMap(i64, i64, Logged).init(gpa);
+    try seen.put(gpa, 1, 2);
+    n: i64 = seen.count();
+    seen.deinit(gpa);
+    return n;
+}
+
+// A map whose context does nothing of it doesn't
+fn plain(gpa: Allocator) -> !i64: [std.heap.allocates] {
+    seen: std.hash_map.AutoHashMap(i64, i64) = try std.hash_map.AutoHashMap(i64, i64).init(gpa);
+    try seen.put(gpa, 1, 2);
+    n: i64 = seen.count();
+    seen.deinit(gpa);
+    return n;
+}
+
+fn main(gpa: Allocator) -> !i64: [std.heap.allocates, audit] {
+    return try count(gpa) + try plain(gpa);
+}

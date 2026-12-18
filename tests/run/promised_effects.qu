@@ -7,11 +7,11 @@ fn audited() -> void: effect<audit> {
     std.io.print("audited\n");
 }
 
-fn transfer(n: i64) -> i64: [audit, io] {
+fn transfer(n: i64) -> i64: [std.io.stdout, audit, io] {
     std.io.print("audited\n");
     return n;
 }
 
-fn main() -> i64: [io] {
+fn main() -> i64: [std.io.stdout, io] {
     return transfer(3);
 }

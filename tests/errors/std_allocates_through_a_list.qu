@@ -1,0 +1,6 @@
+// error: `push` can do `std.heap.allocates`: it calls `std.list.List(i64).append`, which can
+std = @import("std");
+
+fn push(xs: &mut std.list.List(i64), gpa: Allocator) -> !void {
+    try xs.append(gpa, 1);
+}

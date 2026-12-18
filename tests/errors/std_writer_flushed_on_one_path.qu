@@ -1,0 +1,9 @@
+// error: `finish` says `out` goes from `_` to `flushed`, but it can return while it's `written`
+std = @import("std");
+
+fn finish(out: [&mut std.io.Writer, std.io.Flush<_ -> flushed>], done: bool) -> void: [std.io.stdout, io] {
+    out.print("end\n");
+    if (done) {
+        out.flush();
+    }
+}

@@ -15,11 +15,11 @@ fn to_stderr(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
 
 extern fn eprint(text: &[]u8) -> void: [io];
 
-fn is_logged(msg: [&[]u8, log]) -> void: [io] {
+fn is_logged(msg: [&[]u8, log]) -> void: [std.io.stdout, io] {
     std.io.print(msg);
 }
 
-fn logged_either_way(msg: [&[]u8, log], failing: bool) -> void: [io] {
+fn logged_either_way(msg: [&[]u8, log], failing: bool) -> void: [std.io.stdout, io] {
     if (failing) {
         eprint(msg);
         return;
@@ -28,7 +28,7 @@ fn logged_either_way(msg: [&[]u8, log], failing: bool) -> void: [io] {
 }
 
 // Passed on to a parameter with the same effect, which promises to do it
-fn passes_it_on(msg: [&[]u8, log]) -> void: [io] {
+fn passes_it_on(msg: [&[]u8, log]) -> void: [std.io.stdout, io] {
     is_logged(msg);
 }
 
@@ -105,11 +105,11 @@ fn shout(msg: symbol<&[]u8>) -> void: [effect, io] {
     std.io.print("!");
 }
 
-fn shouted(msg: [&[]u8, shout]) -> void: [io] {
+fn shouted(msg: [&[]u8, shout]) -> void: [std.io.stdout, io] {
     std.io.print(msg);
 }
 
-fn main() -> i64: [io] {
+fn main() -> i64: [std.io.stdout, io] {
     is_logged("hi\n");
     return multiply_by_100(1) + by_100(1) + untouched(1);
 }

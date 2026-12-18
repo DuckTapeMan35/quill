@@ -1,0 +1,8 @@
+// error: `make` can do `std.heap.allocates`: it does what `std.heap.allocating` defines
+// Any allocation is `allocates`, whatever its type or allocator
+std = @import("std");
+
+fn make(gpa: Allocator) -> !void {
+    xs: own<[]i64> = try gpa.alloc(i64, 4);
+    gpa.free(xs);
+}

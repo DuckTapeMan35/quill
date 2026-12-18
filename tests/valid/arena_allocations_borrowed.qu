@@ -6,7 +6,7 @@ Node = struct {
     value: i64 = 0,
 };
 
-fn f(alloc: Allocator) -> !i64 {
+fn f(alloc: Allocator) -> !i64: [std.heap.allocates] {
     arena: std.heap.Arena = try std.heap.Arena.init(alloc);
     a: [Allocator, arena] = arena.allocator();
     first: &mut Node = try a.create(Node);
@@ -19,13 +19,13 @@ fn f(alloc: Allocator) -> !i64 {
     return n;
 }
 
-fn make(a: [Allocator, arena]) -> !&mut Node from<a> {
+fn make(a: [Allocator, arena]) -> !&mut Node from<a>: [std.heap.allocates] {
     n: &mut Node = try a.create(Node);
     n.value = 7;
     return n;
 }
 
-fn g(alloc: Allocator) -> !i64 {
+fn g(alloc: Allocator) -> !i64: [std.heap.allocates] {
     arena: std.heap.Arena = try std.heap.Arena.init(alloc);
     a: [Allocator, arena] = arena.allocator();
     n: &mut Node = try make(a);

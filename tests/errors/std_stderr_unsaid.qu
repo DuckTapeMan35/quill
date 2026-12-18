@@ -1,0 +1,6 @@
+// error: `warn` can do `std.io.stderr`: it calls `std.io.eprint`, which can
+std = @import("std");
+
+fn warn() -> void: [std.io.stdout, io] {
+    std.io.eprint("careful\n");
+}

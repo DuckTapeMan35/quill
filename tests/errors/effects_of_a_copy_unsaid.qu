@@ -1,0 +1,25 @@
+// error: `loud` calls `twice<Loud>`, which does `io`
+extern fn record(key: i64) -> void: [io];
+
+Loud = struct {
+    pub fn say(key: i64) -> void: [io] {
+        record(key);
+    }
+};
+
+fn Box(T: type) -> type {
+    return struct {
+        pub fn go(key: i64) -> void {
+            T.say(key);
+        }
+    };
+}
+
+fn twice(T: type, key: i64) -> void {
+    Box(T).go(key);
+    Box(T).go(key);
+}
+
+fn loud() -> void {
+    twice(Loud, 1);
+}

@@ -11,7 +11,7 @@ fn multiplied_by_n(x: symbol<i64>, n: i64) -> void: effect<mul> {
     x * n;
 }
 
-fn logged(msg: [&[]u8, log]) -> void: [io] {
+fn logged(msg: [&[]u8, log]) -> void: [std.io.stdout, io] {
     std.io.print(msg);
 }
 
@@ -19,7 +19,7 @@ fn doubled(y: [i64, mul<2>]) -> i64 {
     return y * 2;
 }
 
-fn main() -> i64: [io] {
+fn main() -> i64: [std.io.stdout, io] {
     logged("logged\n");
     return doubled(21);
 }

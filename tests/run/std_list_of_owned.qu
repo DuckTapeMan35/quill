@@ -12,7 +12,7 @@ fn open(n: i64) -> !~File {
     return .{ .fd = n };
 }
 
-fn main(alloc: Allocator) -> !i64 {
+fn main(alloc: Allocator) -> !i64: [std.heap.allocates] {
     files: std.list.List(File) = try std.list.List(File).init(alloc);
     try files.append(alloc, try open(1));
     f: ~File = try open(2);

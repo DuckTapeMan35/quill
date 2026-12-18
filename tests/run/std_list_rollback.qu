@@ -3,7 +3,7 @@
 // and the list still has its old one. An item replaced in such a call is put back.
 std = @import("std");
 
-fn grow_then_fail(xs: &mut std.list.List(i64), gpa: Allocator) -> !void {
+fn grow_then_fail(xs: &mut std.list.List(i64), gpa: Allocator) -> !void: [std.heap.allocates] {
     for (0..100) |i| {
         try xs.append(gpa, i);
     }
@@ -15,7 +15,7 @@ fn replace_then_fail(xs: &mut std.list.List(i64)) -> !void {
     return error.Planned;
 }
 
-fn main(gpa: Allocator) -> !i64 {
+fn main(gpa: Allocator) -> !i64: [std.heap.allocates] {
     xs: std.list.List(i64) = try std.list.List(i64).init(gpa);
     try xs.append(gpa, 1);
     try xs.append(gpa, 2);

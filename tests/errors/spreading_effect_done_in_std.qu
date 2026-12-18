@@ -1,0 +1,10 @@
+// error: `total` can do `shown`: it calls `std.io.print_int`, which can
+std = @import("std");
+
+fn printing(text: symbol<&[]u8>) -> void: effect<spreads<shown>> {
+    std.io.print(text);
+}
+
+fn total(n: i64) -> void: [std.io.stdout, io] {
+    std.io.print_int(n);
+}

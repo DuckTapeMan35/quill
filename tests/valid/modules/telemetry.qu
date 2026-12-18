@@ -4,7 +4,7 @@ pub fn to_stdout(msg: symbol<&[]u8>) -> void: [effect<log>, io] {
     std.io.print(msg);
 }
 
-pub fn report(line: [&[]u8, log]) -> void: [io] {
+pub fn report(line: [&[]u8, log]) -> void: [std.io.stdout, io] {
     std.io.print(line);
 }
 
@@ -14,6 +14,6 @@ pub fn shout(msg: symbol<&[]u8>) -> void: [effect, io] {
     std.io.print("!");
 }
 
-pub fn yell(line: [&[]u8, shout]) -> void: [io] {
+pub fn yell(line: [&[]u8, shout]) -> void: [std.io.stdout, io] {
     std.io.print(line);
 }

@@ -80,7 +80,9 @@ pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Progr
             l.subst.clearRetainingCapacity();
             for (instance.bindings) |b| try l.subst.put(arena, b.param, b.type);
             l.naming = instance.name;
-            try fns.append(arena, try l.function(instance.node, null));
+            var copy = try l.function(instance.node, null);
+            copy.made = true;
+            try fns.append(arena, copy);
             l.naming = null;
             continue;
         }
@@ -110,7 +112,9 @@ pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Progr
         const made = l.made_types.items[method.made];
         l.subst.clearRetainingCapacity();
         for (made.bindings) |b| try l.subst.put(arena, b.param, b.type);
-        try fns.append(arena, try l.function(method.node, made.name));
+        var copy = try l.function(method.node, made.name);
+        copy.made = true;
+        try fns.append(arena, copy);
     }
     l.subst.clearRetainingCapacity();
     // An allocator refers to what allocates, so to the checker it holds a `&` that can't be named
@@ -866,7 +870,30 @@ const Lowerer = struct {
                 .arena = has_named(effects, "arena"),
             };
             // `~File`, a type given to a copy for its `T`
-            if (std.mem.startsWith(u8, e.name, "~") and l.types.contains(e.name[1..])) return .{ .type = e.name[1..], .is_ref = false };
+            if (std.mem.startsWith(u8, e.name, "~") and l.types.contains(e.name[1..])) return .{
+                .type = e.name[1..],
+                .is_ref = false,
+            };
+            // In a definition, `symbol<&mut Writer>` stands for any `&mut Writer`
+            if (eql(e.name, "symbol") and e.args.len == 1) {
+                const inner = e.args[0];
+                var rest = if (std.mem.startsWith(u8, inner, "&mut ")) inner["&mut ".len..] else std.mem.trimStart(
+                    u8,
+                    inner,
+                    "&",
+                );
+                const borrowed = rest.len != inner.len;
+                if (std.mem.startsWith(
+                    u8,
+                    rest,
+                    "own<",
+                ) and std.mem.endsWith(
+                    u8,
+                    rest,
+                    ">",
+                )) rest = rest["own<".len .. rest.len - 1];
+                if (l.types.contains(rest) or element_of(rest) != null) return .{ .type = rest, .is_ref = borrowed };
+            }
         }
         return null;
     }

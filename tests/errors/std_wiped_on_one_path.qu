@@ -1,0 +1,10 @@
+// error: `check` says `key` is `std.mem.wiped`, but it can return without doing it
+std = @import("std");
+
+fn check(key: [&mut []u8, std.mem.wiped], early: bool) -> i64 {
+    if (early) {
+        return 0;
+    }
+    std.mem.wipe(key);
+    return 1;
+}
