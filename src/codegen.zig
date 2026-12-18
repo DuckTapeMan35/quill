@@ -158,7 +158,7 @@ fn eql(a: []const u8, b: []const u8) bool {
 
 const Ty = union(enum) {
     int: syntax.Int,
-    float,
+    float: u16, // its bits: `f32` or `f64`
     boolean,
     void,
     structure: []const u8,
@@ -174,8 +174,28 @@ const Ty = union(enum) {
 
 const i64_ty: Ty = .{ .int = syntax.int_types.get("i64").? };
 const u8_ty: Ty = .{ .int = syntax.int_types.get("u8").? };
+const f64_ty: Ty = .{ .float = 64 };
 
 const Value = struct { text: []const u8, ty: Ty };
+
+// How a value crosses into C on x86-64 Linux, as the System V ABI has it: as itself, as the registers
+// each eightbyte of a struct is classified into, or in memory
+const CPass = union(enum) {
+    direct,
+    parts: []const []const u8, // the LLVM type of each eightbyte
+    memory,
+};
+
+// The registers left for passing values: integers and pointers, and floats
+const Registers = struct { int: u8, sse: u8 };
+
+const Layout = struct { size: u64, alignment: u64 };
+
+// A number or pointer inside a struct, where C sees it
+const Scalar = struct { offset: u64, size: u64, float: bool };
+
+// What a C function's values cross as
+const CSignature = struct { ret: CPass, params: []const CPass };
 
 // `shared` memory is outside this call, so writes to it are saved first
 const Place = struct { ptr: []const u8, ty: Ty, shared: bool };
@@ -276,7 +296,7 @@ const Gen = struct {
     fn llvm(g: *Gen, t: Ty) Allocator.Error![]const u8 {
         return switch (t) {
             .int => |n| g.print("i{d}", .{n.bits}),
-            .float => "double",
+            .float => |bits| if (bits == 32) "float" else "double",
             .boolean => "i1",
             .void => "void",
             .structure => |name| g.print("%\"{s}\"", .{name}),
@@ -342,7 +362,8 @@ const Gen = struct {
             return .{ .array = .{ .len = len, .item = item } };
         }
         if (syntax.int_types.get(name)) |n| return .{ .int = n };
-        if (eql(name, "f64")) return .float;
+        if (eql(name, "f64")) return f64_ty;
+        if (eql(name, "f32")) return .{ .float = 32 };
         if (eql(name, "bool")) return .boolean;
         if (eql(name, "void")) return .void;
         if (eql(name, syntax.allocator_type)) return .allocator;
@@ -426,9 +447,201 @@ const Gen = struct {
     }
 
     fn extern_decl(g: *Gen, f: *const FnDecl) Allocator.Error!void {
-        try g.out.appendSlice(g.arena, try g.print("declare {s} {s}({s})\n\n", .{
+        if (!is_c(f)) return g.out.appendSlice(g.arena, try g.print("declare {s} {s}({s})\n\n", .{
             try g.return_llvm(f), try g.symbol(f), try g.param_list(f, false),
         }));
+        const sig = try g.c_signature(f);
+        const ret_ty = try g.ty_of_effects(f.returns) orelse Ty.void;
+        var list: std.ArrayList(u8) = .empty;
+        if (sig.ret == .memory) try list.appendSlice(
+            g.arena,
+            try g.print("ptr sret({s}) align {d}", .{ try g.llvm(ret_ty), (try g.layout(ret_ty)).alignment }),
+        );
+        for (f.params, sig.params) |p, pass| {
+            const t = try g.param_ty(p) orelse i64_ty;
+            switch (pass) {
+                .direct => try g.c_arg(&list, try g.print("{s}{s}", .{ try g.llvm(t), c_attribute(t) })),
+                .memory => try g.c_arg(&list, try g.print("ptr byval({s}) align {d}", .{ try g.llvm(t), (try g.layout(t)).alignment })),
+                .parts => |parts| for (parts) |part| try g.c_arg(&list, part),
+            }
+        }
+        try g.out.appendSlice(g.arena, try g.print(
+            "declare {s} {s}({s})\n\n",
+            .{ try g.c_return(ret_ty, sig.ret), try g.symbol(f), list.items },
+        ));
+    }
+
+    fn c_arg(g: *Gen, list: *std.ArrayList(u8), arg: []const u8) Allocator.Error!void {
+        if (list.items.len > 0) try list.appendSlice(g.arena, ", ");
+        try list.appendSlice(g.arena, arg);
+    }
+
+    fn c_return(g: *Gen, t: Ty, pass: CPass) Allocator.Error![]const u8 {
+        return switch (pass) {
+            .direct => g.print("{s}{s}", .{ c_extension(t), try g.llvm(t) }),
+            .memory => "void",
+            .parts => |parts| if (parts.len == 1) parts[0] else g.print("{{ {s}, {s} }}", .{ parts[0], parts[1] }),
+        };
+    }
+
+    // A struct is returned in up to two registers of each kind, or written where the caller says,
+    // which takes the first integer register
+    fn c_signature(g: *Gen, f: *const FnDecl) Allocator.Error!CSignature {
+        const ret_ty = try g.ty_of_effects(f.returns) orelse Ty.void;
+        var returned: Registers = .{ .int = 2, .sse = 2 };
+        const ret = try g.c_pass(ret_ty, &returned);
+        var left: Registers = .{ .int = if (ret == .memory) 5 else 6, .sse = 8 };
+        const params = try g.arena.alloc(CPass, f.params.len);
+        for (f.params, params) |p, *pass| pass.* = try g.c_pass(try g.param_ty(p) orelse i64_ty, &left);
+        return .{ .ret = ret, .params = params };
+    }
+
+    // A struct of up to 16 bytes goes in registers, one per eightbyte: a float one if all it holds are
+    // floats, an integer one otherwise. One that's bigger, or doesn't fit in the registers left, goes in
+    // memory.
+    fn c_pass(g: *Gen, t: Ty, left: *Registers) Allocator.Error!CPass {
+        if (t != .structure) {
+            if (t == .float) {
+                if (left.sse > 0) left.sse -= 1;
+            } else if (t != .void and left.int > 0) left.int -= 1;
+            return .direct;
+        }
+        const l = try g.layout(t);
+        if (l.size == 0 or l.size > 16) return .memory;
+        var found: std.ArrayList(Scalar) = .empty;
+        try g.scalars(t, 0, &found);
+        const count = (l.size + 7) / 8;
+        var parts: [2][]const u8 = undefined;
+        var ints: u8 = 0;
+        var sses: u8 = 0;
+        for (0..count) |e| {
+            const start = e * 8;
+            const end = @min(start + 8, l.size);
+            var floats: u64 = 0;
+            var double = false;
+            var integer = false;
+            for (found.items) |s| {
+                if (s.offset >= end or s.offset + s.size <= start) continue;
+                if (!s.float) {
+                    integer = true;
+                } else if (s.size == 8) double = true else floats += 1;
+            }
+            if (integer) {
+                ints += 1;
+                parts[e] = try g.print("i{d}", .{(end - start) * 8});
+            } else {
+                sses += 1;
+                parts[e] = if (double) "double" else if (floats == 2) "<2 x float>" else "float";
+            }
+        }
+        if (ints > left.int or sses > left.sse) return .memory;
+        left.int -= ints;
+        left.sse -= sses;
+        return .{ .parts = try g.arena.dupe([]const u8, parts[0..count]) };
+    }
+
+    // As C lays it out: each field after the last, at a multiple of its alignment
+    fn layout(g: *Gen, t: Ty) Allocator.Error!Layout {
+        return switch (t) {
+            .int => |n| .{ .size = n.bits / 8, .alignment = n.bits / 8 },
+            .float => |bits| .{ .size = bits / 8, .alignment = bits / 8 },
+            .boolean => .{ .size = 1, .alignment = 1 },
+            .void => .{ .size = 0, .alignment = 1 },
+            .ref, .c_pointer => .{ .size = 8, .alignment = 8 },
+            .slice, .allocator => .{ .size = 16, .alignment = 8 },
+            .optional => |held| if (held.* == .ref) .{ .size = 8, .alignment = 8 } else blk: {
+                const inner = try g.layout(held.*);
+                break :blk .{ .size = round_up(inner.size + 1, inner.alignment), .alignment = inner.alignment };
+            },
+            .array => |a| blk: {
+                const item = try g.layout(a.item.*);
+                break :blk .{ .size = item.size * a.len, .alignment = item.alignment };
+            },
+            .structure => |name| blk: {
+                const st = g.find_struct(name);
+                var size: u64 = 0;
+                var alignment: u64 = 1;
+                for (0..st.fields.len) |i| {
+                    const part = try g.layout(try g.field_ty(st, i));
+                    size = round_up(size, part.alignment) + part.size;
+                    alignment = @max(alignment, part.alignment);
+                }
+                break :blk .{ .size = round_up(size, alignment), .alignment = alignment };
+            },
+        };
+    }
+
+    fn scalars(g: *Gen, t: Ty, at: u64, out: *std.ArrayList(Scalar)) Allocator.Error!void {
+        switch (t) {
+            .structure => |name| {
+                const st = g.find_struct(name);
+                var offset = at;
+                for (0..st.fields.len) |i| {
+                    const ft = try g.field_ty(st, i);
+                    const part = try g.layout(ft);
+                    offset = round_up(offset, part.alignment);
+                    try g.scalars(ft, offset, out);
+                    offset += part.size;
+                }
+            },
+            .array => |a| {
+                const item = try g.layout(a.item.*);
+                for (0..a.len) |i| try g.scalars(a.item.*, at + i * item.size, out);
+            },
+            else => try out.append(g.arena, .{ .offset = at, .size = (try g.layout(t)).size, .float = t == .float }),
+        }
+    }
+
+    // A call to C, with each value passed as `c_signature` says
+    fn c_call(g: *Gen, f: *const FnDecl, values: []const Value, tys: []const Ty) Allocator.Error!Value {
+        const sig = try g.c_signature(f);
+        const ret_ty = try g.ty_of_effects(f.returns) orelse Ty.void;
+        var args: std.ArrayList(u8) = .empty;
+        var into: ?[]const u8 = null;
+        if (sig.ret == .memory) {
+            into = try g.slot("c", ret_ty);
+            try g.c_arg(&args, try g.print("ptr sret({s}) align {d} {s}", .{ try g.llvm(ret_ty), (try g.layout(ret_ty)).alignment, into.? }));
+        }
+        for (values, tys, sig.params) |v, t, pass| switch (pass) {
+            .direct => try g.c_arg(&args, try g.print("{s}{s} {s}", .{ try g.llvm(t), c_attribute(t), v.text })),
+            .memory => {
+                const s = try g.slot("c", t);
+                try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(t), v.text, s });
+                try g.c_arg(&args, try g.print("ptr byval({s}) align {d} {s}", .{ try g.llvm(t), (try g.layout(t)).alignment, s }));
+            },
+            .parts => |parts| {
+                const s = try g.coerced_slot();
+                try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(t), v.text, s });
+                for (parts, 0..) |part, i| {
+                    const at = try g.fresh("t");
+                    try g.emit("{s} = getelementptr inbounds i8, ptr {s}, i64 {d}", .{ at, s, i * 8 });
+                    const loaded = try g.fresh("t");
+                    try g.emit("{s} = load {s}, ptr {s}", .{ loaded, part, at });
+                    try g.c_arg(&args, try g.print("{s} {s}", .{ part, loaded }));
+                }
+            },
+        };
+        const name = try g.symbol(f);
+        if (ret_ty == .void or sig.ret == .memory) {
+            try g.emit("call void {s}({s})", .{ name, args.items });
+            if (into) |s| return g.load(.{ .ptr = s, .ty = ret_ty, .shared = false });
+            return .{ .text = "", .ty = .void };
+        }
+        const r = try g.fresh("t");
+        const returned = try g.c_return(ret_ty, sig.ret);
+        try g.emit("{s} = call {s} {s}({s})", .{ r, returned, name, args.items });
+        if (sig.ret == .direct) return .{ .text = r, .ty = ret_ty };
+        const s = try g.coerced_slot();
+        try g.emit("store {s} {s}, ptr {s}", .{ returned, r, s });
+        return g.load(.{ .ptr = s, .ty = ret_ty, .shared = false });
+    }
+
+    // Room for a struct as the registers C passes it in, however they're split
+    fn coerced_slot(g: *Gen) Allocator.Error![]const u8 {
+        g.temp += 1;
+        const s = try g.print("%v.coerced.{d}", .{g.temp});
+        try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca [16 x i8], align 16\n", .{s}));
+        return s;
     }
 
     fn begin_function(g: *Gen, f: ?*const FnDecl) void {
@@ -1359,11 +1572,15 @@ const Gen = struct {
                 return .{ .text = try g.print("{d}", .{@as(i8, @bitCast(bytes[0]))}), .ty = u8_ty };
             },
             .string => return g.string(node, want),
-            // LLVM takes a decimal only when it's exact, so the literal is written as its bits
+            // LLVM takes a decimal only when it's exact, so the literal is written as its bits. An `f32`
+            // is rounded to one first, and still written as an `f64`'s bits, as LLVM has it.
             .float => {
                 const digits = try std.mem.replaceOwned(u8, g.arena, g.text(node), "_", "");
                 const x = std.fmt.parseFloat(f64, digits) catch unreachable;
-                return .{ .text = try g.print("0x{X:0>16}", .{@as(u64, @bitCast(x))}), .ty = .float };
+                const w = if (want) |t| (if (t == .optional) t.optional.* else t) else f64_ty;
+                const ty = if (w == .float) w else f64_ty;
+                const rounded: f64 = if (ty.float == 32) @as(f32, @floatCast(x)) else x;
+                return .{ .text = try float_bits(g, rounded), .ty = ty };
             },
             .boolean => return .{ .text = g.text(node), .ty = .boolean },
             .null => {
@@ -1398,11 +1615,11 @@ const Gen = struct {
                 if (eql(op, "!")) {
                     try g.emit("{s} = xor i1 {s}, true", .{ r, v.text });
                 } else if (v.ty == .float) {
-                    try g.emit("{s} = fneg double {s}", .{ r, v.text });
+                    try g.emit("{s} = fneg {s} {s}", .{ r, try g.llvm(v.ty), v.text });
                 } else try g.emit("{s} = sub {s} 0, {s}", .{ r, try g.llvm(v.ty), v.text });
                 return .{ .text = r, .ty = v.ty };
             },
-            .binary_expression => return g.binary(node),
+            .binary_expression => return g.binary(node, want),
             .builtin_call => return g.conversion(node, want),
             .borrow_expression => {
                 const target = node.childByFieldName("value").?;
@@ -1492,9 +1709,19 @@ const Gen = struct {
         const name = g.text(node.childByFieldName("name").?);
         const v = try g.expr(first_argument(node).?, null) orelse return null;
         const r = try g.fresh("t");
+        const float = if (want) |w| (if (w == .optional) w.optional.* else w) else f64_ty;
+        const to_float = if (float == .float) float else f64_ty;
         if (eql(name, "@floatFromInt")) {
-            try g.emit("{s} = {s} {s} {s} to double", .{ r, if (v.ty.int.signed) "sitofp" else "uitofp", try g.llvm(v.ty), v.text });
-            return .{ .text = r, .ty = .float };
+            try g.emit("{s} = {s} {s} {s} to {s}", .{ r, if (v.ty.int.signed) "sitofp" else "uitofp", try g.llvm(v.ty), v.text, try g.llvm(to_float) });
+            return .{ .text = r, .ty = to_float };
+        }
+        if (eql(name, "@floatCast")) {
+            if (v.ty.float == to_float.float) return v;
+            try g.emit(
+                "{s} = {s} {s} {s} to {s}",
+                .{ r, if (v.ty.float > to_float.float) "fptrunc" else "fpext", try g.llvm(v.ty), v.text, try g.llvm(to_float) },
+            );
+            return .{ .text = r, .ty = to_float };
         }
         if (eql(name, "@intFromPtr")) {
             try g.emit("{s} = ptrtoint ptr {s} to i64", .{ r, v.text });
@@ -1504,13 +1731,19 @@ const Gen = struct {
         const to = if (wanted == .optional) wanted.optional.* else wanted;
         const n = to.int;
         if (eql(name, "@intFromFloat")) {
+            // An `f32` is checked as the `f64` it widens to exactly
+            var x = v.text;
+            if (v.ty.float == 32) {
+                x = try g.fresh("t");
+                try g.emit("{s} = fpext float {s} to double", .{ x, v.text });
+            }
             const bounds = n.float_bounds();
             const above = try g.fresh("t");
-            try g.emit("{s} = fcmp {s} double {s}, {s}", .{ above, if (bounds.inclusive) "oge" else "ogt", v.text, try float_bits(g, bounds.low) });
+            try g.emit("{s} = fcmp {s} double {s}, {s}", .{ above, if (bounds.inclusive) "oge" else "ogt", x, try float_bits(g, bounds.low) });
             const below = try g.fresh("t");
-            try g.emit("{s} = fcmp olt double {s}, {s}", .{ below, v.text, try float_bits(g, bounds.high) });
+            try g.emit("{s} = fcmp olt double {s}, {s}", .{ below, x, try float_bits(g, bounds.high) });
             try g.check(above, below, "@quill_float_out_of_bounds");
-            try g.emit("{s} = {s} double {s} to {s}", .{ r, if (n.signed) "fptosi" else "fptoui", v.text, try g.llvm(to) });
+            try g.emit("{s} = {s} double {s} to {s}", .{ r, if (n.signed) "fptosi" else "fptoui", x, try g.llvm(to) });
             return .{ .text = r, .ty = to };
         }
         if (same(v.ty, to)) return v;
@@ -1545,8 +1778,10 @@ const Gen = struct {
         try g.label(ok);
     }
 
-    fn binary(g: *Gen, node: ts.Node) Allocator.Error!?Value {
+    fn binary(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
         const op = g.text(node.childByFieldName("operator").?);
+        // Arithmetic gives its literals the type wanted of it, as the types system does
+        const given: ?Ty = if (arithmetic(op, i64_ty) == null) null else if (want) |w| (if (w == .optional) w.optional.* else w) else null;
         if (eql(op, "&&") or eql(op, "||")) return g.short_circuit(node, eql(op, "&&"));
         // `maybe == null`
         const left = node.childByFieldName("left").?;
@@ -1562,11 +1797,11 @@ const Gen = struct {
         // A literal on either side takes the other side's type: `c == 97` with `c: u8`
         var l: Value = undefined;
         var r: Value = undefined;
-        if (kind(left) == .integer) {
-            r = try g.expr(right, null) orelse return null;
+        if (kind(left) == .integer or kind(left) == .float) {
+            r = try g.expr(right, given) orelse return null;
             l = try g.expr(left, r.ty) orelse return null;
         } else {
-            l = try g.expr(left, null) orelse return null;
+            l = try g.expr(left, given) orelse return null;
             r = try g.expr(right, l.ty) orelse return null;
         }
         const out = try g.fresh("t");
@@ -1852,6 +2087,7 @@ const Gen = struct {
         };
         const arg_nodes = node.childByFieldName("arguments").?;
         var values: std.ArrayList(Value) = .empty;
+        var tys: std.ArrayList(Ty) = .empty;
         // `alloc.alloc(i64, n)`: the type is part of the name, not an argument
         var n: u32 = if (f.builtin != null and takes_type(@tagName(f.builtin.?))) first_index(arg_nodes) + 1 else 0;
         // `max(Point, p, q)`: the types are part of the copy called, not arguments
@@ -1874,6 +2110,7 @@ const Gen = struct {
             };
             const v = given orelse return null;
             try values.append(g.arena, v);
+            try tys.append(g.arena, pt);
             if (i > 0) try args.appendSlice(g.arena, ", ");
             try args.appendSlice(g.arena, try g.print("{s} {s}", .{ try g.llvm(pt), v.text }));
         }
@@ -1881,6 +2118,11 @@ const Gen = struct {
         const ret = try g.return_llvm(f);
         if (!f.can_fail()) {
             if (f.snapshots() and !g.in_snapshot()) try g.copy_if_logging(f, values.items);
+            if (is_c(f)) {
+                const v = try g.c_call(f, values.items, tys.items);
+                if (f.undo() != null) try g.record_undo(f, values.items, if (ret_ty == .void) null else v);
+                return v;
+            }
             if (ret_ty == .void) {
                 try g.emit("call void {s}({s})", .{ try g.symbol(f), args.items });
                 if (f.undo() != null) try g.record_undo(f, values.items, null);
@@ -2239,8 +2481,36 @@ fn same(a: Ty, b: Ty) bool {
         .array => |x| b == .array and x.len == b.array.len and same(x.item.*, b.array.item.*),
         .optional => |t| b == .optional and same(t.*, b.optional.*),
         .int => |n| b == .int and n.bits == b.int.bits and n.signed == b.int.signed,
+        .float => |bits| b == .float and bits == b.float,
         else => std.meta.activeTag(a) == std.meta.activeTag(b),
     };
+}
+
+// An extern that can't fail is called as C calls it
+fn is_c(f: *const FnDecl) bool {
+    return f.link_name != null and f.body == null and f.builtin == null and !f.can_fail();
+}
+
+// C widens a small integer or a `bool` to 32 bits, and says how: before the type it returns, and after
+// each it takes
+fn c_extension(t: Ty) []const u8 {
+    return switch (t) {
+        .boolean => "zeroext ",
+        .int => |n| if (n.bits < 32) (if (n.signed) "signext " else "zeroext ") else "",
+        else => "",
+    };
+}
+
+fn c_attribute(t: Ty) []const u8 {
+    return switch (t) {
+        .boolean => " zeroext",
+        .int => |n| if (n.bits < 32) (if (n.signed) " signext" else " zeroext") else "",
+        else => "",
+    };
+}
+
+fn round_up(n: u64, alignment: u64) u64 {
+    return (n + alignment - 1) / alignment * alignment;
 }
 
 fn unsigned(t: Ty) bool {

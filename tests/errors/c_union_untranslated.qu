@@ -1,0 +1,7 @@
+// error: it's a union, and Quill has none yet
+c = @cImport(@cInclude("abi.h"));
+
+fn main() -> i64: [io] {
+    e: c.Either = .{ .whole = 1 };
+    return 0;
+}

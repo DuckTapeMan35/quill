@@ -1,0 +1,6 @@
+// exit: 3
+// Arithmetic gives the type wanted of it to its sides, so a conversion in it takes that type
+fn main() -> i64 {
+    x: f64 = 2.5;
+    return @intFromFloat(x) + 1;
+}

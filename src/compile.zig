@@ -14,8 +14,11 @@ pub const Result = union(enum) {
     link_failed: []const u8,
 };
 
+pub const Libraries = link.Libraries;
+
 pub const Options = struct {
     debug: bool = false, // unoptimized, and the runtime checks its own invariants
+    libraries: Libraries = .{},
 };
 
 // Builds `path`, and every file it imports
@@ -48,8 +51,7 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
         io,
         object_path,
         try alloc.dupeSentinel(u8, out, 0),
-    )) |message| return .{
-        .link_failed = message,
-    };
+        options.libraries,
+    )) |message| return .{ .link_failed = message };
     return .built;
 }

@@ -1,5 +1,9 @@
 // error: `@intFromFloat` takes its type from where it's used, and nothing here says which
+// A comparison doesn't say what type its sides are, though arithmetic passes on the type wanted of it
 fn main() -> i64 {
     x: f64 = 2.5;
-    return @intFromFloat(x) + 1;
+    if (@intFromFloat(x) > 1) {
+        return 1;
+    }
+    return 0;
 }

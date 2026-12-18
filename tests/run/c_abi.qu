@@ -1,0 +1,68 @@
+// exit: 20
+// Structs cross into C as C passes them on x86-64 Linux: in integer or float registers, one for each
+// eightbyte, or in memory when they're bigger than 16 bytes or the registers have run out. `bool`
+// and small integers are widened as C widens them. `tests/run/c/abi.c` is C's side.
+c = @cImport(@cInclude("abi.h"));
+
+fn main() -> i64: [io] {
+    total: i64 = 0;
+    color: c.Color = c.abi_brighter(.{ .r = 10, .g = 20, .b = 30, .a = 255 }, 5);
+    total += @intCast(color.r);
+    total += @intCast(color.g);
+    total += @intCast(color.b);
+    total += @intCast(color.a);
+    v: c.Vec2 = c.abi_scaled(.{ .x = 1.5, .y = 2.5 }, 2.0);
+    total += @intFromFloat(v.x * 10.0);
+    total += @intFromFloat(v.y * 10.0);
+    x: c.Vec3 = c.abi_cross(.{ .x = 1.0, .y = 2.0, .z = 3.0 }, .{ .x = 4.0, .y = 5.0, .z = 6.0 });
+    cx: i64 = @intFromFloat(x.x);
+    cy: i64 = @intFromFloat(x.y);
+    cz: i64 = @intFromFloat(x.z);
+    total += cx * 3 + cy * 5 + cz * 7;
+    r: c.Rect = c.abi_grown(.{ .x = 10.0, .y = 20.0, .width = 30.0, .height = 40.0 }, 1.5);
+    total += @intFromFloat(r.x);
+    total += @intFromFloat(r.y);
+    total += @intFromFloat(r.width);
+    total += @intFromFloat(r.height);
+    p: c.Pair = c.abi_swapped(.{ .first = 3, .second = 4 });
+    pf: i64 = @intCast(p.first);
+    ps: i64 = @intCast(p.second);
+    total += pf * 10 + ps;
+    m: c.Mixed = c.abi_doubled(.{ .count = 6, .scale = 1.25 });
+    total += @intCast(m.count);
+    total += @intFromFloat(m.scale * 4.0);
+    me: c.Measure = c.abi_longer(.{ .length = 2.5, .count = 9 }, 0.5);
+    total += @intFromFloat(me.length);
+    total += @intCast(me.count);
+    t: c.Tiny = c.abi_rotated(.{ .a = 1, .b = 2, .c = 3 });
+    ta: i64 = @intCast(t.a);
+    tb: i64 = @intCast(t.b);
+    tc: i64 = @intCast(t.c);
+    total += ta * 100 + tb * 10 + tc;
+    b: c.Big = c.abi_summed(.{ .values = .{ 1, 2, 3, 4 }, .weight = 1.5 }, 2);
+    for (b.values) |value| {
+        total += @intCast(value);
+    }
+    total += @intFromFloat(b.weight);
+    n: c.Nested = c.abi_moved(.{ .at = .{ .x = 1.0, .y = 2.0 }, .color = .{ .r = 9, .g = 8, .b = 7, .a = 6 } }, .{ .x = 10.0, .y = 20.0 });
+    total += @intFromFloat(n.at.x);
+    total += @intFromFloat(n.at.y);
+    total += @intCast(n.color.r);
+    total += @intCast(n.color.a);
+    total += @intCast(c.abi_four_pairs(.{ .first = 1, .second = 2 }, .{ .first = 3, .second = 4 }, .{ .first = 5, .second = 6 }, .{ .first = 7, .second = 8 }));
+    if (c.abi_is_even(4)) {
+        total += 1;
+    }
+    if (c.abi_is_even(3)) {
+        total += 1;
+    }
+    total += @intCast(c.abi_from_bool(true));
+    total += @intCast(c.abi_from_bool(false));
+    total += @intCast(c.abi_negated(-12));
+    longs: c.Big = c.abi_from_longs(1, 2, 3, 4, .{ .first = 5, .second = 6 });
+    total += @intCast(longs.values[3]);
+    point: c.Point = c.abi_mirrored(.{ .x = 3.0, .y = 4.0 });
+    same: c.Vec2 = point;
+    total += @intFromFloat(same.x);
+    return total % 256;
+}

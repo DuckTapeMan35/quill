@@ -1,0 +1,58 @@
+// Balls bouncing around a window. Build it with raylib, as in `README.md`.
+gfx = @import("gfx.qu");
+
+Window = gfx.Window;
+Frame = gfx.Frame;
+Drawing = gfx.Drawing;
+Color = gfx.Color;
+Vector2 = gfx.Vector2;
+draws = gfx.draws;
+
+Ball = struct {
+    at: Vector2,
+    velocity: Vector2,
+    radius: f32,
+    color: Color,
+};
+
+// Moves `b` on by `dt` seconds, bouncing off the edges
+fn moved(b: &mut Ball, dt: f32, width: f32, height: f32) -> void {
+    b.at.x += b.velocity.x * dt;
+    b.at.y += b.velocity.y * dt;
+    if (b.at.x < b.radius || b.at.x > width - b.radius) {
+        b.velocity.x = -b.velocity.x;
+    }
+    if (b.at.y < b.radius || b.at.y > height - b.radius) {
+        b.velocity.y = -b.velocity.y;
+    }
+}
+
+// Only an open frame can be drawn on, and drawing is `draws`
+fn drawn(frame: [&Frame, Drawing<open>], balls: &[]Ball) -> void: [draws, io] {
+    for (balls) |b| {
+        frame.circle(b.at, b.radius, b.color);
+    }
+    frame.rectangle(.{ .x = 0.0, .y = 0.0, .width = 230.0, .height = 40.0 }, .{ .r = 0, .g = 0, .b = 0, .a = 120 });
+    frame.text("Quill + raylib", 10, 10, 20, .{ .r = 245, .g = 245, .b = 245, .a = 255 });
+}
+
+fn main() -> i64: [draws, io] {
+    window: ~Window = Window.open(800, 450, "Quill");
+    balls: [3]Ball = .{
+        .{ .at = .{ .x = 120.0, .y = 100.0 }, .velocity = .{ .x = 220.0, .y = 160.0 }, .radius = 30.0, .color = .{ .r = 250, .g = 200, .b = 40, .a = 255 } },
+        .{ .at = .{ .x = 400.0, .y = 300.0 }, .velocity = .{ .x = -180.0, .y = 210.0 }, .radius = 45.0, .color = .{ .r = 230, .g = 70, .b = 90, .a = 255 } },
+        .{ .at = .{ .x = 650.0, .y = 150.0 }, .velocity = .{ .x = 140.0, .y = -240.0 }, .radius = 22.0, .color = .{ .r = 60, .g = 180, .b = 230, .a = 255 } },
+    };
+    frame: [Frame, Drawing] = .{};
+    while (!window.should_close()) {
+        dt: f32 = window.frame_time();
+        for (balls) |&mut b| {
+            moved(b, dt, window.width, window.height);
+        }
+        frame.begin(.{ .r = 20, .g = 24, .b = 40, .a = 255 });
+        drawn(&frame, &balls);
+        frame.end();
+    }
+    window.close();
+    return 0;
+}

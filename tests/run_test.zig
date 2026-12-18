@@ -4,8 +4,13 @@ const config = @import("config");
 
 const io = std.testing.io;
 
-// The repository's own standard library
-const tools: quill.modules.Tools = .{ .std_dir = "lib/std", .c_headers_dir = std.fs.path.dirname(config.stddef_h).? };
+// The repository's own standard library, and the C in `tests/run/c`
+const tools: quill.modules.Tools = .{
+    .std_dir = "lib/std",
+    .c_headers_dir = std.fs.path.dirname(config.stddef_h).?,
+    .include_dirs = &.{std.fs.path.dirname(config.abi_h).?},
+};
+const libraries: quill.compile.Libraries = .{ .dirs = &.{std.fs.path.dirname(config.abi_lib).?}, .names = &.{"abi"} };
 
 // A program that hangs fails, rather than stopping the whole run
 const seconds_allowed = 10;
@@ -78,7 +83,14 @@ test "each run program exits as its first line says" {
             const mode = if (debug) "debug" else "release";
             const exe = try std.fmt.allocPrint(alloc, "{s}/{s}-{s}", .{ out_dir, name[0 .. name.len - 3], mode });
             const path = try std.fmt.allocPrint(alloc, "tests/run/{s}", .{name});
-            switch (try quill.compile.compile(alloc, io, tools, path, exe, .{ .debug = debug })) {
+            switch (try quill.compile.compile(
+                alloc,
+                io,
+                tools,
+                path,
+                exe,
+                .{ .debug = debug, .libraries = libraries },
+            )) {
                 .built => {},
                 .rejected => |found| {
                     std.debug.print("FAIL run/{s}: rejected\n", .{name});

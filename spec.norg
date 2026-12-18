@@ -109,11 +109,15 @@
   x86-64 Linux, the only target for now.
   - `c_char` (8 bits, signed), `c_short` and `c_ushort` (16), `c_int` and `c_uint` (32), `c_long`,
     `c_ulong`, `c_longlong` and `c_ulonglong` (64), and `isize` and `usize` (64).
+  - `f32` is C's `float`, and `f64` its `double`. A float literal is an `f32` where one is wanted, and
+    `@floatCast` converts between the two. `bool` is C's `bool`.
   - Each integer type is distinct, and none converts to another by itself. `@intCast` converts
     between any two, and `@intFromFloat` and `@floatFromInt` work with all of them. A value that
     doesn't fit is a compile error when it's known, and a panic otherwise.
   - An integer literal takes the integer type wanted where it's used, if that type holds it:
-    `c: c_char = -128;`. `-` needs a signed integer or an `f64`.
+    `c: c_char = -128;`. `-` needs a signed integer or an `f64`. Arithmetic passes the type wanted of it to its sides,
+    so `dt: f32 = 1.0 / 60.0` divides `f32`\s and `n: i64 = @intFromFloat(x) + 1` converts to `i64`.
+    A comparison passes on nothing.
   - `[*c]T` and `[*c]const T` are C pointers. Nothing owns or borrows them, so the checker doesn't
     follow them; they're copied as plain values, may always be null, and compare with `==`. A
     `[*c]T` passes as a `[*c]const T`.
@@ -146,12 +150,22 @@
     the C library programs are linked with, and the compiler's, installed as `lib/include`.
   - Each C function becomes a `pub extern fn` in a namespace named `<stdio.h, stdlib.h>` across the
     program. Files that import the same headers share it.
+  - Each struct a C function takes or returns becomes a `pub` struct in the same namespace, with the same
+    fields in the same order, so it's laid out as C has it: `c.Color`, built with `.{ .r = 255, ... }`.
+    It keeps its own name, or its typedef's when it has none, and any other typedef of it is an
+    alias: `c.Camera` is `c.Camera3D`. A nested struct or an array in it comes too. Unions,
+    bit fields and structs the header doesn't fill in can't come in yet.
+  - A struct passed to or returned from C crosses as C passes it on x86-64 Linux: one register per
+    eightbyte, a float one when all it holds are floats, or in memory when it's bigger than 16 bytes or the
+    registers have run out. A `bool` or an integer smaller than 32 bits is widened as C widens it.
+  - `quill build hello.qu -I dir -L dir -l raylib` looks for headers in `dir` too, and links `libraylib`
+    from `dir`, where the program also finds it when it runs.
   - C can do anything, so every C function does `io`. Like any extern it's irrevocable, and it can't
     have an undo.
   - `char` is `u8`, so a C string is `[*c]const u8`. `size_t` is `usize`, and `ssize_t` and
     `ptrdiff_t` are `isize`. An enum is its integer type, and an array parameter is a C pointer.
   - What can't be translated yet is left out, and using it says why: variadic functions, `void *`,
-    pointers to structs, `float`, `_Bool`, and functions the header defines.
+    unions, bit fields, structs the header doesn't fill in, and functions the header defines.
 
 * The standard library
   `@import("std")` brings in the standard library. It's Quill files like any other, installed in
@@ -1023,3 +1037,8 @@
   Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering
   and codegen errors give a line and column; the checker's name the function, and will give a line and
   column too.
+
+* Examples
+  `examples/raylib` draws bouncing balls with raylib. A window there is owned, a frame has states so it
+  can only be drawn on while it's open and must be ended, drawing is a spreading effect, and the frame's
+  field is private.

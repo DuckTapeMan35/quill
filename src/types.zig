@@ -8,7 +8,7 @@ const Expr = syntax.Expr;
 const FnDecl = syntax.FnDecl;
 const StructDecl = syntax.StructDecl;
 
-const primitives = [_][]const u8{ "i64", "f64", "u8", "bool", "void" };
+const primitives = [_][]const u8{ "f64", "f32", "bool", "void" };
 
 // Effects the other systems claim. Anything that is neither one of these nor a type is unknown.
 const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from", "arena" };
@@ -54,7 +54,11 @@ const Type = struct {
     }
 
     fn is_number(t: Type) bool {
-        return t.int() != null or t.is("f64");
+        return t.int() != null or t.is_float();
+    }
+
+    fn is_float(t: Type) bool {
+        return t.is("f64") or t.is("f32");
     }
 
     fn is_c_pointer(t: Type) bool {
@@ -688,7 +692,14 @@ const System = struct {
             .name => |x| return s.type_of_name(x),
             .literal => |l| return switch (l) {
                 .integer => |digits| try s.type_of_integer(digits, false, want),
-                .float => .{ .name = "f64" },
+                // An `f64`, or the `f32` wanted
+                .float => if (want) |w| (if (w.unwrapped().is("f32")) Type{
+                    .name = "f32",
+                } else Type{
+                    .name = "f64",
+                }) else .{
+                    .name = "f64",
+                },
                 .char => .{ .name = "u8" },
                 .boolean => .{ .name = "bool" },
                 .null => .{ .name = "null" },
@@ -721,7 +732,7 @@ const System = struct {
                 return null;
             },
             .call => |c| return s.type_of_call(c),
-            .binary => |b| return s.type_of_binary(b.*),
+            .binary => |b| return s.type_of_binary(b.*, want),
             .unary => |u| {
                 const negated = !std.mem.eql(u8, u.op, "!");
                 const literal = u.value == .literal and u.value.literal == .integer;
@@ -729,9 +740,9 @@ const System = struct {
                     try s.type_of_integer(u.value.literal.integer, true, want)
                 else
                     try s.type_of(u.value, if (negated) want else null) orelse return null;
-                const ok = if (negated) t.is("f64") or (if (t.int()) |n| n.signed else false) else t.is("bool");
+                const ok = if (negated) t.is_float() or (if (t.int()) |n| n.signed else false) else t.is("bool");
                 if (!ok) {
-                    const needs = if (negated) "a signed integer or an `f64`" else "a `bool`";
+                    const needs = if (negated) "a signed integer or a float" else "a `bool`";
                     try s.report(try s.print("`{s}` needs {s}, but this is `{f}`", .{ u.op, needs, t }), null);
                     return null;
                 }
@@ -858,9 +869,25 @@ const System = struct {
 
     fn type_of_conversion(s: *System, c: Expr.Conversion, want: ?Type) Allocator.Error!?Type {
         const from = try s.type_of(c.value, null) orelse return null;
+        // An `f64`, or the `f32` wanted
+        const float: Type = if (want) |w| (if (w.unwrapped().is("f32")) .{
+            .name = "f32",
+        } else .{
+            .name = "f64",
+        }) else .{
+            .name = "f64",
+        };
         if (c.to == .float_from_int) {
             if (!is_integer(from)) try s.report(try s.print("`@floatFromInt` converts an integer, but this is `{f}`", .{from}), null);
-            return .{ .name = "f64" };
+            return float;
+        }
+        if (c.to == .float_cast) {
+            if (!from.is_float()) try s.report(try s.print("`@floatCast` converts an `f32` or an `f64`, but this is `{f}`", .{from}), null);
+            if (want) |w| if (!w.unwrapped().is_float()) try s.report(
+                try s.print("`@floatCast` gives a float, but `{f}` is wanted here", .{w.unwrapped()}),
+                null,
+            );
+            return float;
         }
         // Where a C pointer points, as in Zig
         if (c.to == .int_from_ptr) {
@@ -883,7 +910,10 @@ const System = struct {
             return null;
         }
         if (c.to == .int_from_float) {
-            if (!from.is("f64")) try s.report(try s.print("`@intFromFloat` converts an `f64`, but this is `{f}`", .{from}), null);
+            if (!from.is_float()) try s.report(
+                try s.print("`@intFromFloat` converts an `f32` or an `f64`, but this is `{f}`", .{from}),
+                null,
+            );
             if (known_float(c.value)) |x| if (!fits_float(x, to.int().?)) {
                 try s.report(try s.print("`{d}` doesn't fit in `{f}`, even rounded toward zero", .{ x, to }), null);
             };
@@ -1108,16 +1138,18 @@ const System = struct {
         return s.declared_type(f.returns);
     }
 
-    fn type_of_binary(s: *System, b: Expr.Binary) Allocator.Error!?Type {
-        // A literal on either side takes the other side's type: `c == 97` with `c: u8`
-        const left_literal = b.left == .literal and b.left.literal == .integer;
-        var left: ?Type = null;
-        if (!left_literal) left = try s.type_of(b.left, null);
-        const right = try s.type_of(b.right, left);
-        if (left_literal) left = try s.type_of(b.left, right);
+    // `want`: the type wanted of the result, which arithmetic gives its literals: `dt: f32 = 1.0 / 60.0`
+    fn type_of_binary(s: *System, b: Expr.Binary, want: ?Type) Allocator.Error!?Type {
         const is_logic = eql_any(b.op, &.{ "&&", "||" });
         const is_order = eql_any(b.op, &.{ "<", ">", "<=", ">=" });
         const is_equality = eql_any(b.op, &.{ "==", "!=" });
+        const given: ?Type = if (is_logic or is_order or is_equality) null else if (want) |w| w.unwrapped() else null;
+        // A literal on either side takes the other side's type: `c == 97` with `c: u8`
+        const left_literal = b.left == .literal and (b.left.literal == .integer or b.left.literal == .float);
+        var left: ?Type = null;
+        if (!left_literal) left = try s.type_of(b.left, given);
+        const right = try s.type_of(b.right, if (left_literal) given else left);
+        if (left_literal) left = try s.type_of(b.left, right);
         const result: ?Type = if (is_logic or is_order or is_equality) .{ .name = "bool" } else null;
         const l = left orelse return result;
         const r = right orelse return result;

@@ -1,4 +1,4 @@
-// error: `-` needs a signed integer or an `f64`, but this is `u8`
+// error: `-` needs a signed integer or a float, but this is `u8`
 fn f(b: u8) -> u8 {
     return -b;
 }

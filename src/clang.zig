@@ -38,8 +38,10 @@ pub const TypeKind = enum(c_int) {
 
 pub const ChildVisit = enum(c_int) { @"break", @"continue", recurse };
 pub const Visitor = *const fn (Cursor, Cursor, ?*anyopaque) callconv(.c) ChildVisit;
+pub const FieldVisitor = *const fn (Cursor, ?*anyopaque) callconv(.c) c_int; // 0 stops, 1 goes on
 
 pub const function_decl: c_int = 8;
+pub const struct_decl: c_int = 2;
 pub const storage_static: c_int = 3;
 pub const severity_error: c_int = 3;
 pub const skip_function_bodies: c_uint = 0x40;
@@ -88,3 +90,8 @@ pub extern fn clang_Type_getNamedType(Type) Type;
 pub extern fn clang_getTypedefName(Type) String;
 pub extern fn clang_getTypeDeclaration(Type) Cursor;
 pub extern fn clang_getEnumDeclIntegerType(Cursor) Type;
+pub extern fn clang_Type_visitFields(Type, FieldVisitor, ?*anyopaque) c_uint;
+pub extern fn clang_Type_getSizeOf(Type) c_longlong;
+pub extern fn clang_getArraySize(Type) c_longlong;
+pub extern fn clang_Cursor_isBitField(Cursor) c_uint;
+pub extern fn clang_getCursorUSR(Cursor) String;

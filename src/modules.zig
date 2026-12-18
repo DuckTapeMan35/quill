@@ -49,9 +49,9 @@ pub const Package = struct {
     }
 };
 
-// What loading needs from outside the program: `std_dir` holds the standard library, and
-// `c_headers_dir` the compiler's own C headers, like `stddef.h`
-pub const Tools = struct { std_dir: []const u8, c_headers_dir: []const u8 };
+// What loading needs from outside the program: `std_dir` holds the standard library,
+// `c_headers_dir` the compiler's own C headers, like `stddef.h`, and `include_dirs` the ones `-I` adds
+pub const Tools = struct { std_dir: []const u8, c_headers_dir: []const u8, include_dirs: []const []const u8 = &.{} };
 
 pub const Modules = struct {
     list: []const Module,
@@ -356,7 +356,7 @@ const Loader = struct {
         if (headers.items.len == 0) return l.problem(m, where, c_import_usage);
         const id = try std.fmt.allocPrint(l.arena, "<{s}>", .{try std.mem.join(l.arena, ", ", headers.items)});
         if (try l.imported(index, item, id)) return;
-        switch (try cimport.translate(l.arena, l.tools.c_headers_dir, headers.items)) {
+        switch (try cimport.translate(l.arena, l.tools.c_headers_dir, l.tools.include_dirs, headers.items)) {
             .failed => |why| return l.problem(m, where, try std.fmt.allocPrint(
                 l.arena,
                 "`{s}` can't be imported: {s}",

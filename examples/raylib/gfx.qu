@@ -1,0 +1,90 @@
+// Raylib, as Quill sees it. A window is owned, so it must be closed. Drawing happens in a frame, which
+// must be ended before it goes out of scope, and whatever draws says so with `draws`.
+pub c = @cImport(@cInclude("raylib.h"));
+
+pub Color = c.Color;
+pub Vector2 = c.Vector2;
+pub Rectangle = c.Rectangle;
+
+// Each of raylib's drawing calls is `draws`, so it spreads to whatever makes one, even straight
+// through `c`
+pub fn drawing_circles(at: symbol<Vector2>, radius: symbol<f32>, color: symbol<Color>) -> void: effect<spreads<draws>> {
+    c.DrawCircleV(at, radius, color);
+}
+
+pub fn drawing_rectangles(area: symbol<Rectangle>, color: symbol<Color>) -> void: effect<spreads<draws>> {
+    c.DrawRectangleRec(area, color);
+}
+
+pub fn drawing_text(text: symbol<[*c]const u8>, x: symbol<c_int>, y: symbol<c_int>, size: symbol<c_int>, color: symbol<Color>) -> void: effect<spreads<draws>> {
+    c.DrawText(text, x, y, size, color);
+}
+
+pub fn clearing(color: symbol<Color>) -> void: effect<spreads<draws>> {
+    c.ClearBackground(color);
+}
+
+pub Window = struct: own {
+    width: f32,
+    height: f32,
+
+    pub fn open(width: c_int, height: c_int, title: [*c]const u8) -> ~Window: [io] {
+        c.InitWindow(width, height, title);
+        c.SetTargetFPS(60);
+        return .{ .width = @floatFromInt(width), .height = @floatFromInt(height) };
+    }
+
+    pub fn should_close(self: &Window) -> bool: [io] {
+        return c.WindowShouldClose();
+    }
+
+    // Seconds since the last frame
+    pub fn frame_time(self: &Window) -> f32: [io] {
+        return c.GetFrameTime();
+    }
+
+    pub fn close(self: [~Window, frees]) -> void: [io] {
+        c.CloseWindow();
+    }
+};
+
+// A frame is `open` between `begin` and `end`, and only an open one can be drawn on
+pub Drawing = states {
+    idle: [start, end],
+    open,
+};
+
+fn opening(f: symbol<&mut Frame>) -> void: Drawing<idle -> open> {
+    f.open = true;
+}
+
+fn closing(f: symbol<&mut Frame>) -> void: Drawing<open -> idle> {
+    f.open = false;
+}
+
+pub Frame = struct {
+    open: [bool, private] = false,
+
+    pub fn begin(self: [&mut Frame, Drawing<idle -> open>], background: Color) -> void: [draws, io] {
+        c.BeginDrawing();
+        c.ClearBackground(background);
+        self.open = true;
+    }
+
+    pub fn end(self: [&mut Frame, Drawing<open -> idle>]) -> void: [io] {
+        c.EndDrawing();
+        self.open = false;
+    }
+
+    pub fn circle(self: [&Frame, Drawing<open>], at: Vector2, radius: f32, color: Color) -> void: [draws, io] {
+        c.DrawCircleV(at, radius, color);
+    }
+
+    pub fn rectangle(self: [&Frame, Drawing<open>], area: Rectangle, color: Color) -> void: [draws, io] {
+        c.DrawRectangleRec(area, color);
+    }
+
+    pub fn text(self: [&Frame, Drawing<open>], words: [*c]const u8, x: c_int, y: c_int, size: c_int, color: Color) -> void: [draws, io] {
+        c.DrawText(words, x, y, size, color);
+    }
+};

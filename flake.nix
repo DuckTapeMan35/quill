@@ -54,6 +54,8 @@
               zls.packages.${system}.zls
               pkgs.tree-sitter
               pkgs.nodejs
+              pkgs.raylib
+              pkgs.pkg-config
             ];
             # headers and library quill links against
             buildInputs = [

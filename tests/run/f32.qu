@@ -1,0 +1,35 @@
+// exit: 75
+// `f32` is C's `float`: a float literal is one where an `f32` is wanted, and `@floatCast` converts
+// between it and `f64`
+Ball = struct {
+    x: f32 = 0.0,
+    speed: f32 = 1.5,
+};
+
+fn step(b: &mut Ball, dt: f32) -> void {
+    b.x += b.speed * dt;
+    if (b.x > 10.0) {
+        b.speed = -b.speed;
+    }
+}
+
+fn main() -> i64 {
+    b: Ball = .{};
+    // Arithmetic gives its literals the type wanted of it, and a literal takes the other side's
+    dt: f32 = 1.0 / 2.0;
+    for (0..20) |i| {
+        step(&mut b, dt);
+    }
+    twice: f32 = 2.0 * b.x;
+    // Rounded to the nearest `f32`
+    tenth: f32 = 0.1;
+    wide: f64 = @floatCast(b.x);
+    narrow: f32 = @floatCast(wide * 2.0);
+    n: f32 = @floatFromInt(3);
+    a: i64 = @intFromFloat(b.x * 10.0);
+    c: i64 = @intFromFloat(narrow);
+    d: i64 = @intFromFloat(n);
+    e: i64 = @intFromFloat(twice);
+    t: i64 = @intFromFloat(tenth * 10.0);
+    return a + c + d + e - e + t - 1;
+}

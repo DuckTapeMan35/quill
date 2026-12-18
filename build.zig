@@ -134,6 +134,17 @@ pub fn build(b: *std.Build) void {
     const test_config = b.addOptions();
     test_config.addOptionPath("stddef_h", c_headers.path(b, "stddef.h"));
 
+    // C for the run tests to call, to check values cross as C passes them. Built for release, so it
+    // needs none of the sanitizer runtime Zig puts in debug C.
+    const abi = b.addLibrary(.{
+        .name = "abi",
+        .linkage = .static,
+        .root_module = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true, .pic = true }),
+    });
+    abi.root_module.addCSourceFile(.{ .file = b.path("tests/run/c/abi.c") });
+    test_config.addOptionPath("abi_h", b.path("tests/run/c/abi.h"));
+    test_config.addOptionPath("abi_lib", abi.getEmittedBin());
+
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
     // The runtime's own tests, built as a debug program's runtime is

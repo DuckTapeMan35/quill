@@ -103,7 +103,7 @@ pub const Expr = union(enum) {
     struct_literal: []const FieldValue, // .{ .x = 1 }: which struct depends on where it's used
     array_literal: []const Expr, // .{ a, b }: how long an array depends on where it's used
     index: *const Index, // items[i]
-    conversion: *const Conversion, // @floatFromInt(n), @intFromFloat(x), @intCast(n)
+    conversion: *const Conversion, // @floatFromInt(n), @intFromFloat(x), @intCast(n), @floatCast(x)
     part: *const Part, // items[1..3], which only means something borrowed
     deref: *const Expr, // value.*
     fallback: *const Fallback, // maybe orelse other
@@ -138,7 +138,7 @@ pub const Expr = union(enum) {
         to: To,
         value: Expr,
 
-        pub const To = enum { float_from_int, int_from_float, int_cast, int_from_ptr };
+        pub const To = enum { float_from_int, int_from_float, int_cast, int_from_ptr, float_cast };
 
         pub fn name(c: Conversion) []const u8 {
             return switch (c.to) {
@@ -146,6 +146,7 @@ pub const Expr = union(enum) {
                 .int_from_float => "@intFromFloat",
                 .int_cast => "@intCast",
                 .int_from_ptr => "@intFromPtr",
+                .float_cast => "@floatCast",
             };
         }
     };

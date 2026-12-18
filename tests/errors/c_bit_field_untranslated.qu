@@ -1,0 +1,6 @@
+// error: its field `ready` is a bit field
+c = @cImport(@cInclude("abi.h"));
+
+fn main() -> i64: [io] {
+    return @intCast(c.abi_flags(.{ .ready = 1, .done = 0 }));
+}

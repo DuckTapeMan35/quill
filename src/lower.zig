@@ -768,7 +768,7 @@ const Lowerer = struct {
     fn type_given(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
         const written = l.text(node);
         if (kind(node) == .identifier) if (l.subst.get(written)) |t| return t;
-        if (syntax.int_types.has(written) or eql(written, "f64") or eql(written, "bool")) return written;
+        if (syntax.int_types.has(written) or eql(written, "f64") or eql(written, "f32") or eql(written, "bool")) return written;
         if (try l.struct_named(node)) |name| return name;
         try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` is given where a type goes, but it isn't one", .{written}));
         return null;
@@ -2254,7 +2254,7 @@ const Lowerer = struct {
     fn item_type(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
         const written = l.text(node);
         if (kind(node) == .identifier) if (l.subst.get(written)) |t| return t;
-        if (syntax.int_types.has(written) or eql(written, "f64") or eql(written, "bool")) return written;
+        if (syntax.int_types.has(written) or eql(written, "f64") or eql(written, "f32") or eql(written, "bool")) return written;
         const name = try l.struct_named(node) orelse return null;
         return if (l.always_owned.contains(name)) try std.fmt.allocPrint(l.arena, "~{s}", .{name}) else name;
     }
@@ -2975,6 +2975,7 @@ const conversions = std.StaticStringMap(Expr.Conversion.To).initComptime(.{
     .{ "@intFromFloat", .int_from_float },
     .{ "@intFromPtr", .int_from_ptr },
     .{ "@intCast", .int_cast },
+    .{ "@floatCast", .float_cast },
 });
 
 fn is_path(node: ts.Node) bool {

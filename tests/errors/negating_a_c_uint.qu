@@ -1,4 +1,4 @@
-// error: `-` needs a signed integer or an `f64`, but this is `c_uint`
+// error: `-` needs a signed integer or a float, but this is `c_uint`
 fn main() -> i64 {
     u: c_uint = 3;
     v: c_uint = -u;

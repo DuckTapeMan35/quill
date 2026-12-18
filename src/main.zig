@@ -3,13 +3,24 @@ const Io = std.Io;
 const quill = @import("quill");
 
 const usage =
-    \\usage: quill <command> <file>
+    \\usage: quill <command> <file> [-I dir] [-L dir] [-l library]
     \\
     \\  parse  print the syntax tree
     \\  check  check the program's effects
     \\  build  compile the program to an executable beside it
     \\
+    \\  -I     look for `@cInclude`d headers in this directory too
+    \\  -L     look for libraries in this directory, when linking and when the program runs
+    \\  -l     link this C library: `-l raylib` is `libraylib`
+    \\
 ;
+
+// What's given beside the command and the file
+const Flags = struct {
+    include_dirs: std.ArrayList([]const u8) = .empty,
+    library_dirs: std.ArrayList([]const u8) = .empty,
+    libraries: std.ArrayList([]const u8) = .empty,
+};
 
 const Command = enum { parse, check, build };
 
@@ -19,17 +30,38 @@ fn main_impl(init: std.process.Init) !void {
     const alloc = arena.allocator();
 
     const args = try init.minimal.args.toSlice(alloc);
-    const command = if (args.len == 3) std.meta.stringToEnum(Command, args[1]) else null;
-    if (command == null) {
-        std.debug.print("{s}", .{usage});
-        return error.InvalidArgs;
-    }
-    const path = args[2];
-    switch (command.?) {
-        .parse => return parse(init, alloc, path),
-        .check => return check(init, alloc, path),
-        .build => return build(init, alloc, path),
-    }
+    const command = if (args.len >= 3) std.meta.stringToEnum(Command, args[1]) else null;
+    var path: ?[]const u8 = null;
+    var flags: Flags = .{};
+    var i: usize = 2;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        const list = if (std.mem.startsWith(u8, arg, "-I"))
+            &flags.include_dirs
+        else if (std.mem.startsWith(u8, arg, "-L"))
+            &flags.library_dirs
+        else if (std.mem.startsWith(u8, arg, "-l"))
+            &flags.libraries
+        else {
+            // Only one file is built
+            if (path != null) break;
+            path = arg;
+            continue;
+        };
+        // `-Idir` or `-I dir`
+        if (arg.len > 2) {
+            try list.append(alloc, arg[2..]);
+        } else if (i + 1 < args.len) {
+            i += 1;
+            try list.append(alloc, args[i]);
+        } else break;
+    } else if (command != null and path != null) switch (command.?) {
+        .parse => return parse(init, alloc, path.?),
+        .check => return check(init, alloc, path.?, flags),
+        .build => return build(init, alloc, path.?, flags),
+    };
+    std.debug.print("{s}", .{usage});
+    return error.InvalidArgs;
 }
 
 // The one file's syntax tree, without what it imports
@@ -48,18 +80,22 @@ fn parse(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
     try out.flush();
 }
 
-// Installed, quill is `bin/quill`, the standard library `lib/std` and the C headers `lib/include`, under
-// the same prefix
-fn tools(init: std.process.Init, alloc: std.mem.Allocator) !quill.modules.Tools {
+fn tools(init: std.process.Init, alloc: std.mem.Allocator, flags: Flags) !quill.modules.Tools {
     const bin = try std.process.executableDirPathAlloc(init.io, alloc);
     return .{
         .std_dir = try std.fs.path.resolve(alloc, &.{ bin, "..", "lib", "std" }),
         .c_headers_dir = try std.fs.path.resolve(alloc, &.{ bin, "..", "lib", "include" }),
+        .include_dirs = flags.include_dirs.items,
     };
 }
 
-fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !void {
-    const ms = switch (try quill.modules.load(alloc, init.io, path, try tools(init, alloc))) {
+fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, flags: Flags) !void {
+    const ms = switch (try quill.modules.load(
+        alloc,
+        init.io,
+        path,
+        try tools(init, alloc, flags),
+    )) {
         .modules => |ms| ms,
         .rejected => |problems| {
             for (problems) |p| std.debug.print("{s}\n", .{p});
@@ -76,14 +112,25 @@ fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
     if (found.len > 0) return error.Reported;
 }
 
-// `quill build hello.qu` makes `hello`
-fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !void {
-    const out = if (std.mem.endsWith(u8, path, ".qu")) path[0 .. path.len - 3] else try std.fmt.allocPrint(
+fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, flags: Flags) !void {
+    const out = if (std.mem.endsWith(
+        u8,
+        path,
+        ".qu",
+    )) path[0 .. path.len - 3] else try std.fmt.allocPrint(
         alloc,
         "{s}.out",
         .{path},
     );
-    switch (try quill.compile.compile(alloc, init.io, try tools(init, alloc), path, out, .{})) {
+    const libraries: quill.compile.Libraries = .{ .dirs = flags.library_dirs.items, .names = flags.libraries.items };
+    switch (try quill.compile.compile(
+        alloc,
+        init.io,
+        try tools(init, alloc, flags),
+        path,
+        out,
+        .{ .libraries = libraries },
+    )) {
         .built => {},
         .rejected => |found| {
             for (found) |d| std.debug.print("{s}\n", .{d});

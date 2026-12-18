@@ -3,9 +3,10 @@ const Allocator = std.mem.Allocator;
 const clang = @import("clang.zig");
 const libc = @import("libc");
 
-// As Zig's translate-c, what headers declare becomes Quill source: each C function a `pub extern fn`.
-// C can do anything, so every one does `io`, and like any extern it's irrevocable. What can't be
-// translated yet is kept with the reason, for when it's used.
+// As Zig's translate-c, what headers declare becomes Quill source: each C function a `pub extern fn`,
+// and each struct one takes or gives a `pub` struct. C can do anything, so every function does `io`,
+// and like any extern it's irrevocable. What can't be translated yet is kept with the reason, for when
+// it's used.
 pub const Translated = union(enum) {
     source: struct { src: []const u8, untranslated: std.StringArrayHashMapUnmanaged([]const u8) },
     failed: []const u8,
@@ -13,7 +14,7 @@ pub const Translated = union(enum) {
 
 const source_name = "quill_cimport.c";
 
-pub fn translate(arena: Allocator, c_headers_dir: []const u8, headers: []const []const u8) Allocator.Error!Translated {
+pub fn translate(arena: Allocator, c_headers_dir: []const u8, include_dirs: []const []const u8, headers: []const []const u8) Allocator.Error!Translated {
     var code: std.ArrayList(u8) = .empty;
     for (headers) |h| try code.appendSlice(arena, try std.fmt.allocPrint(arena, "#include <{s}>\n", .{h}));
     // Without builtins, `strlen` returns the `size_t` its header says rather than the `unsigned long`
@@ -21,13 +22,21 @@ pub fn translate(arena: Allocator, c_headers_dir: []const u8, headers: []const [
     var args: std.ArrayList([*:0]const u8) = .empty;
     try args.append(arena, "-nostdinc");
     try args.append(arena, "-fno-builtin");
+    for (include_dirs) |d| {
+        try args.append(arena, "-I");
+        try args.append(arena, try arena.dupeSentinel(u8, d, 0));
+    }
     for ([_][]const u8{c_headers_dir} ++ libc.include_dirs) |d| {
         try args.append(arena, "-isystem");
         try args.append(arena, try arena.dupeSentinel(u8, d, 0));
     }
     const index = clang.clang_createIndex(0, 0) orelse return .{ .failed = "libclang couldn't be started" };
     defer clang.clang_disposeIndex(index);
-    var unsaved = [_]clang.UnsavedFile{.{ .filename = source_name, .contents = code.items.ptr, .length = code.items.len }};
+    var unsaved = [_]clang.UnsavedFile{.{
+        .filename = source_name,
+        .contents = code.items.ptr,
+        .length = code.items.len,
+    }};
     const tu = clang.clang_parseTranslationUnit(
         index,
         source_name,
@@ -41,7 +50,9 @@ pub fn translate(arena: Allocator, c_headers_dir: []const u8, headers: []const [
     for (0..clang.clang_getNumDiagnostics(tu)) |i| {
         const d = clang.clang_getDiagnostic(tu, @intCast(i));
         defer clang.clang_disposeDiagnostic(d);
-        if (clang.clang_getDiagnosticSeverity(d) >= clang.severity_error) return .{ .failed = try owned(arena, clang.clang_getDiagnosticSpelling(d)) };
+        if (clang.clang_getDiagnosticSeverity(d) >= clang.severity_error) return .{
+            .failed = try owned(arena, clang.clang_getDiagnosticSpelling(d)),
+        };
     }
     var t: Translation = .{ .arena = arena };
     _ = clang.clang_visitChildren(clang.clang_getTranslationUnitCursor(tu), visit, &t);
@@ -53,6 +64,10 @@ const Translation = struct {
     arena: Allocator,
     out: std.ArrayList(u8) = .empty,
     seen: std.StringHashMapUnmanaged(void) = .empty,
+    // A struct, by the name clang gives it everywhere ("c:@S@Color"): its Quill name, or null when it can't be one
+    records: std.StringHashMapUnmanaged(?[]const u8) = .empty,
+    record_problems: std.StringHashMapUnmanaged([]const u8) = .empty, // why it can't be one
+    aliases: std.StringHashMapUnmanaged(void) = .empty,
     untranslated: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
     out_of_memory: bool = false,
 
@@ -81,8 +96,8 @@ const Translation = struct {
         for (0..count) |i| {
             const pt = clang.clang_getArgType(ty, @intCast(i));
             const written = try t.param_type(pt) orelse return t.skip(name, try t.print(
-                "its parameter {d} is a `{s}`, which has no Quill type yet",
-                .{ i + 1, try owned(t.arena, clang.clang_getTypeSpelling(pt)) },
+                "its parameter {d} is a `{s}`, {s}",
+                .{ i + 1, try owned(t.arena, clang.clang_getTypeSpelling(pt)), try t.unusable(pt) },
             ));
             var param = try owned(t.arena, clang.clang_getCursorSpelling(clang.clang_Cursor_getArgument(cursor, @intCast(i))));
             if (param.len == 0 or keywords.has(param)) param = try t.print("arg{d}", .{i + 1});
@@ -91,10 +106,19 @@ const Translation = struct {
         }
         const result = clang.clang_getResultType(ty);
         const returns = if (result.kind == .void) "void" else try t.type_name(result) orelse return t.skip(name, try t.print(
-            "it returns a `{s}`, which has no Quill type yet",
-            .{try owned(t.arena, clang.clang_getTypeSpelling(result))},
+            "it returns a `{s}`, {s}",
+            .{ try owned(t.arena, clang.clang_getTypeSpelling(result)), try t.unusable(result) },
         ));
         try t.out.appendSlice(t.arena, try t.print("pub extern fn {s}({s}) -> {s}: [io];\n", .{ name, params.items, returns }));
+    }
+
+    // Why a type has no Quill type: a struct says why it can't be one
+    fn unusable(t: *Translation, ty: clang.Type) Allocator.Error![]const u8 {
+        const under = clang.clang_getCanonicalType(ty);
+        if (under.kind == .record) if (t.record_problems.get(try record_key(t.arena, under))) |why| {
+            return t.print("which can't be brought in: {s}", .{why});
+        };
+        return "which has no Quill type yet";
     }
 
     // An array parameter is a pointer to its first item, as C has it
@@ -114,9 +138,23 @@ const Translation = struct {
         switch (ty.kind) {
             .elaborated => return t.type_name(clang.clang_Type_getNamedType(ty)),
             .typedef => {
-                if (sized.get(try owned(t.arena, clang.clang_getTypedefName(ty)))) |quill| return quill;
-                return t.type_name(clang.clang_getCanonicalType(ty));
+                const name = try owned(t.arena, clang.clang_getTypedefName(ty));
+                if (sized.get(name)) |quill| return quill;
+                const under = clang.clang_getCanonicalType(ty);
+                if (under.kind != .record) return t.type_name(under);
+                // `typedef Camera3D Camera;` is an alias of the struct
+                const quill = try t.record(under, name) orelse {
+                    if (t.record_problems.get(try record_key(t.arena, under))) |why| try t.skip(name, why);
+                    return null;
+                };
+                if (!std.mem.eql(u8, quill, name) and !keywords.has(name) and !t.aliases.contains(name)) {
+                    try t.aliases.put(t.arena, name, {});
+                    try t.out.appendSlice(t.arena, try t.print("pub {s} = {s};\n", .{ name, quill }));
+                }
+                return quill;
             },
+            .record => return t.record(ty, null),
+            .bool => return "bool",
             .@"enum" => return t.type_name(clang.clang_getEnumDeclIntegerType(clang.clang_getTypeDeclaration(ty))),
             .pointer => return t.pointer_to(clang.clang_getPointeeType(ty)),
             .char_s, .char_u, .uchar => return "u8",
@@ -129,11 +167,76 @@ const Translation = struct {
             .ulong => return "c_ulong",
             .longlong => return "c_longlong",
             .ulonglong => return "c_ulonglong",
+            .float => return "f32",
             .double => return "f64",
             else => return null,
         }
     }
+
+    // A C struct is a Quill one with the same fields in the same order, so it's laid out as C has it.
+    // It's named by its own name, or by its typedef's when it has none.
+    fn record(t: *Translation, ty: clang.Type, typedef_name: ?[]const u8) Allocator.Error!?[]const u8 {
+        const key = try record_key(t.arena, ty);
+        if (t.records.get(key)) |known| return known;
+        const own_name = try owned(t.arena, clang.clang_getCursorSpelling(clang.clang_getTypeDeclaration(ty)));
+        const unnamed = own_name.len == 0 or std.mem.indexOfAny(u8, own_name, " ()") != null;
+        const name = if (!unnamed) own_name else typedef_name orelse own_name;
+        // Named already, for a field that points back at it
+        try t.records.put(t.arena, key, name);
+        var fields: std.ArrayList(u8) = .empty;
+        const why = try t.struct_fields(ty, name, &fields);
+        if (why) |w| {
+            try t.records.put(t.arena, key, null);
+            try t.record_problems.put(t.arena, key, w);
+            try t.skip(name, w);
+            return null;
+        }
+        try t.out.appendSlice(t.arena, try t.print("pub {s} = struct {{\n{s}}};\n", .{ name, fields.items }));
+        return name;
+    }
+
+    // Why a struct can't be brought in, or null when its fields are written to `out`
+    fn struct_fields(t: *Translation, ty: clang.Type, name: []const u8, out: *std.ArrayList(u8)) Allocator.Error!?[]const u8 {
+        if (name.len == 0 or std.mem.indexOfAny(u8, name, " ()") != null) return "it has no name";
+        if (keywords.has(name)) return "its name is a Quill keyword";
+        if (clang.clang_getCursorKind(clang.clang_getTypeDeclaration(ty)) != clang.struct_decl) return "it's a union, and Quill has none yet";
+        if (clang.clang_Type_getSizeOf(ty) < 0) return "the header doesn't say what's in it";
+        var found: Fields = .{ .arena = t.arena };
+        _ = clang.clang_Type_visitFields(ty, field_visit, &found);
+        if (found.out_of_memory) return error.OutOfMemory;
+        for (found.cursors.items) |field| {
+            const field_name = try owned(t.arena, clang.clang_getCursorSpelling(field));
+            if (clang.clang_Cursor_isBitField(field) != 0) return try t.print("its field `{s}` is a bit field", .{field_name});
+            if (keywords.has(field_name)) return try t.print("its field `{s}` is named with a Quill keyword", .{field_name});
+            const field_ty = clang.clang_getCursorType(field);
+            const written = try t.field_type(field_ty) orelse return try t.print(
+                "its field `{s}` is a `{s}`, which has no Quill type yet",
+                .{ field_name, try owned(t.arena, clang.clang_getTypeSpelling(field_ty)) },
+            );
+            try out.appendSlice(t.arena, try t.print("    {s}: {s},\n", .{ field_name, written }));
+        }
+        return null;
+    }
+
+    // An array in a struct is its items, in place
+    fn field_type(t: *Translation, ty: clang.Type) Allocator.Error!?[]const u8 {
+        const under = clang.clang_getCanonicalType(ty);
+        if (under.kind != .constant_array) return t.type_name(ty);
+        const item = try t.field_type(clang.clang_getArrayElementType(under)) orelse return null;
+        return try t.print("[{d}]{s}", .{ clang.clang_getArraySize(under), item });
+    }
 };
+
+const Fields = struct { arena: Allocator, cursors: std.ArrayList(clang.Cursor) = .empty, out_of_memory: bool = false };
+
+fn field_visit(cursor: clang.Cursor, data: ?*anyopaque) callconv(.c) c_int {
+    const found: *Fields = @ptrCast(@alignCast(data.?));
+    found.cursors.append(found.arena, cursor) catch {
+        found.out_of_memory = true;
+        return 0;
+    };
+    return 1;
+}
 
 fn visit(cursor: clang.Cursor, _: clang.Cursor, data: ?*anyopaque) callconv(.c) clang.ChildVisit {
     const t: *Translation = @ptrCast(@alignCast(data.?));
@@ -143,6 +246,11 @@ fn visit(cursor: clang.Cursor, _: clang.Cursor, data: ?*anyopaque) callconv(.c) 
         return .@"break";
     };
     return .@"continue";
+}
+
+// How clang names a struct however it's spelled where it's used, which differs between versions
+fn record_key(arena: Allocator, ty: clang.Type) Allocator.Error![]const u8 {
+    return owned(arena, clang.clang_getCursorUSR(clang.clang_getTypeDeclaration(clang.clang_getCanonicalType(ty))));
 }
 
 fn owned(arena: Allocator, s: clang.String) Allocator.Error![]const u8 {
