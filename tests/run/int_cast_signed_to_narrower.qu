@@ -1,0 +1,12 @@
+// panic: integer cast truncated bits
+// `-9` is below what an `i4` holds
+fn narrowed(x: i16) -> i4 {
+    return @intCast(x);
+}
+
+fn main() -> i64 {
+    fine: i4 = narrowed(-8);
+    also: i4 = narrowed(7);
+    bad: i4 = narrowed(-9);
+    return 0;
+}

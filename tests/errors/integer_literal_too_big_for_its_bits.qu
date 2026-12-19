@@ -1,0 +1,5 @@
+// error: `8` doesn't fit in `u3`, which holds 0 to 7
+fn main() -> i64 {
+    x: u3 = 8;
+    return 0;
+}

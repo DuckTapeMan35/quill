@@ -1,0 +1,8 @@
+// panic: shift amount is greater than the type size
+fn shifted(x: i64, by: i8) -> i64 {
+    return x >> by;
+}
+
+fn main() -> i64 {
+    return shifted(64, -1);
+}

@@ -1,0 +1,11 @@
+// panic: integer cast truncated bits
+// Narrowing is checked however wide the integer is
+fn narrowed(x: u200) -> i64 {
+    return @intCast(x);
+}
+
+fn main() -> i64 {
+    x: u200 = 1;
+    x = x << 100;
+    return narrowed(x);
+}

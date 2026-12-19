@@ -263,6 +263,10 @@ fn c_pointee(name: []const u8) []const u8 {
     return if (std.mem.startsWith(u8, rest, "const ")) rest["const ".len..] else rest;
 }
 
+fn is_shift(op: []const u8) bool {
+    return std.mem.eql(u8, op, "<<") or std.mem.eql(u8, op, ">>");
+}
+
 fn known_float(e: Expr) ?f64 {
     return switch (e) {
         .literal => |l| switch (l) {
@@ -280,13 +284,10 @@ fn fits_float(x: f64, to: syntax.Int) bool {
     return (x > b.low or (b.inclusive and x == b.low)) and x < b.high;
 }
 
-fn holds(i: syntax.Int) []const u8 {
-    return switch (i.bits) {
-        8 => if (i.signed) "-128 to 127" else "0 to 255",
-        16 => if (i.signed) "-32768 to 32767" else "0 to 65535",
-        32 => if (i.signed) "-2147483648 to 2147483647" else "0 to 4294967295",
-        else => if (i.signed) "-9223372036854775808 to 9223372036854775807" else "0 to 18446744073709551615",
-    };
+fn holds(arena: Allocator, i: syntax.Int) Allocator.Error![]const u8 {
+    if (i.magnitude_bits() < 127) return std.fmt.allocPrint(arena, "{d} to {d}", .{ i.min(), i.max() });
+    if (i.signed) return std.fmt.allocPrint(arena, "-2^{d} to 2^{d} - 1", .{ i.bits - 1, i.bits - 1 });
+    return std.fmt.allocPrint(arena, "0 to 2^{d} - 1", .{i.bits});
 }
 
 fn length_of(t: Type) ?i64 {
@@ -734,6 +735,11 @@ const System = struct {
             .call => |c| return s.type_of_call(c),
             .binary => |b| return s.type_of_binary(b.*, want),
             .unary => |u| {
+                if (std.mem.eql(u8, u.op, "~")) {
+                    const t = try s.type_of(u.value, want) orelse return null;
+                    if (t.int() == null) try s.report(try s.print("`~` flips the bits of an integer, but this is `{f}`", .{t}), null);
+                    return t;
+                }
                 const negated = !std.mem.eql(u8, u.op, "!");
                 const literal = u.value == .literal and u.value.literal == .integer;
                 const t = if (negated and literal)
@@ -921,7 +927,7 @@ const System = struct {
             if (!is_integer(from)) try s.report(try s.print("`@intCast` converts an integer, but this is `{f}`", .{from}), null);
             const n = to.int().?;
             if (try s.known(c.value)) |x| if (x < n.min() or x > n.max()) {
-                try s.report(try s.print("`{d}` doesn't fit in `{f}`, which holds {s}", .{ x, to, holds(n) }), null);
+                try s.report(try s.print("`{d}` doesn't fit in `{f}`, which holds {s}", .{ x, to, try holds(s.arena, n) }), null);
             };
         }
         return to;
@@ -964,7 +970,7 @@ const System = struct {
     fn known_within(s: *System, e: Expr, depth: usize) Allocator.Error!?i64 {
         switch (e) {
             .literal => |l| return switch (l) {
-                .integer => |digits| std.fmt.parseInt(i64, digits, 0) catch null,
+                .integer => |digits| syntax.integer_value(i64, digits),
                 else => null,
             },
             .name => |n| {
@@ -1074,12 +1080,16 @@ const System = struct {
     fn type_of_integer(s: *System, digits: []const u8, negated: bool, want: ?Type) Allocator.Error!Type {
         const w = (want orelse return index_type).unwrapped();
         const n = w.int() orelse return index_type;
-        const plain = try std.mem.replaceOwned(u8, s.arena, digits, "_", "");
-        const magnitude: i128 = std.fmt.parseInt(u64, plain, 10) catch std.math.maxInt(i128);
+        const magnitude: i128 = syntax.integer_value(u64, digits) orelse std.math.maxInt(i128);
         const x = if (negated) -magnitude else magnitude;
         if (x < n.min() or x > n.max()) {
             try s.report(
-                try s.print("`{s}{s}` doesn't fit in `{f}`, which holds {s}", .{ if (negated) "-" else "", digits, w, holds(n) }),
+                try s.print("`{s}{s}` doesn't fit in `{f}`, which holds {s}", .{
+                    if (negated) "-" else "",
+                    digits,
+                    w,
+                    try holds(s.arena, n),
+                }),
                 null,
             );
         }
@@ -1144,6 +1154,7 @@ const System = struct {
         const is_order = eql_any(b.op, &.{ "<", ">", "<=", ">=" });
         const is_equality = eql_any(b.op, &.{ "==", "!=" });
         const given: ?Type = if (is_logic or is_order or is_equality) null else if (want) |w| w.unwrapped() else null;
+        if (is_shift(b.op)) return s.type_of_shift(b, given);
         // A literal on either side takes the other side's type: `c == 97` with `c: u8`
         const left_literal = b.left == .literal and (b.left.literal == .integer or b.left.literal == .float);
         var left: ?Type = null;
@@ -1172,12 +1183,37 @@ const System = struct {
             }
             return result;
         }
+        if (eql_any(b.op, &.{ "&", "|", "^" })) {
+            if (l.int() == null or !l.eql(r)) {
+                try s.report(try s.print("`{s}` needs two integers of the same type, but got `{f}` and `{f}`", .{ b.op, l, r }), null);
+            }
+            return l;
+        }
         // Arithmetic and ordering: two numbers of the same type, with no conversions
         if (!l.is_number() or !l.eql(r)) {
             try s.report(try s.print("`{s}` needs two numbers of the same type, but got `{f}` and `{f}`", .{ b.op, l, r }), null);
             return result;
         }
         return result orelse l;
+    }
+
+    // `x << n` is an `x`, with the bits shifted out lost. `n` is any integer under `x`'s bits, and a
+    // literal is the type of `x`.
+    fn type_of_shift(s: *System, b: Expr.Binary, given: ?Type) Allocator.Error!?Type {
+        const l = try s.type_of(b.left, given) orelse return null;
+        const r = try s.type_of(b.right, l) orelse return l;
+        const n = l.int() orelse {
+            try s.report(try s.print("`{s}` shifts the bits of an integer, but this is `{f}`", .{ b.op, l }), null);
+            return l;
+        };
+        if (r.int() == null) {
+            try s.report(try s.print("`{s}` shifts by an integer, but this is `{f}`", .{ b.op, r }), null);
+            return l;
+        }
+        if (try s.known(b.right)) |by| if (by < 0 or by >= n.bits) {
+            try s.report(try s.print("`{s}` shifts by {d}, but `{f}` has {d} bits", .{ b.op, by, l, n.bits }), "shift by less than that");
+        };
+        return l;
     }
 
     fn type_of_array_literal(s: *System, items: []const Expr, want: ?Type) Allocator.Error!?Type {

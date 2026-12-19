@@ -647,7 +647,7 @@ fn parse_int(written: []const u8) ?i128 {
         digits[n] = c;
         n += 1;
     }
-    return std.fmt.parseInt(i128, digits[0..n], 10) catch null;
+    return syntax.integer_value(i128, digits[0..n]);
 }
 
 // `100`, `-5`, `true`

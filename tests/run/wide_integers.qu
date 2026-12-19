@@ -1,0 +1,20 @@
+// exit: 210
+// Integers wider than 128 bits multiply, divide and shift as any other
+fn main() -> i64 {
+    a: u256 = 1;
+    a = a << 200;
+    b: u256 = 3;
+    c: u256 = a * b;
+    d: u256 = c / a;
+    e: i300 = -7;
+    f: i300 = e * e * e;
+    g: i300 = f / 7;
+    h: i300 = f % 10;
+    r: i64 = @intCast(d);
+    r += @intCast(g);
+    r += @intCast(h);
+    small: u2 = 3;
+    small += 0;
+    r += @intCast(small);
+    return r;
+}

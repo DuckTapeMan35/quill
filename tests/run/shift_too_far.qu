@@ -1,0 +1,11 @@
+// panic: shift amount is greater than the type size
+// A shift by an amount only known when the program runs is checked then
+fn shifted(x: u8, by: u8) -> u8 {
+    return x << by;
+}
+
+fn main() -> i64 {
+    fine: u8 = shifted(1, 7);
+    bad: u8 = shifted(1, 8);
+    return 0;
+}

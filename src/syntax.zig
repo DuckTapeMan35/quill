@@ -375,27 +375,56 @@ pub const Int = struct {
     bits: u16,
     signed: bool,
 
+    // The bits that hold its magnitude
+    pub fn magnitude_bits(i: Int) u16 {
+        return if (i.signed) i.bits - 1 else i.bits;
+    }
+
+    // Past what an `i128` holds these are an `i128`'s own bounds, as no literal is bigger
     pub fn min(i: Int) i128 {
-        return if (i.signed) -(@as(i128, 1) << @intCast(i.bits - 1)) else 0;
+        if (!i.signed) return 0;
+        if (i.bits > 127) return std.math.minInt(i128);
+        return -(@as(i128, 1) << @intCast(i.bits - 1));
     }
 
     pub fn max(i: Int) i128 {
-        return (@as(i128, 1) << @intCast(if (i.signed) i.bits - 1 else i.bits)) - 1;
+        if (i.magnitude_bits() >= 127) return std.math.maxInt(i128);
+        return (@as(i128, 1) << @intCast(i.magnitude_bits())) - 1;
     }
 
-    // Rounded toward zero, a float fits when it's past `low` and below `high`. One below an `i64`'s
-    // lowest isn't a `f64`, so there the lowest itself is the bound, and fits.
+    // Rounded toward zero, a float fits when it's past `low` and below `high`. One below the lowest is
+    // an `f64` only while it's under 2^53, so past that the lowest itself is the bound, and fits.
     pub fn float_bounds(i: Int) struct { low: f64, inclusive: bool, high: f64 } {
-        const exact = i.bits < 64 or !i.signed;
-        return .{
-            .low = @floatFromInt(if (exact) i.min() - 1 else i.min()),
-            .inclusive = !exact,
-            .high = @floatFromInt(i.max() + 1),
-        };
+        const top = std.math.ldexp(@as(f64, 1.0), i.magnitude_bits());
+        if (!i.signed) return .{ .low = -1, .inclusive = false, .high = top };
+        const exact = i.bits <= 53;
+        return .{ .low = if (exact) -top - 1 else -top, .inclusive = !exact, .high = top };
     }
 };
 
-pub const int_types = std.StaticStringMap(Int).initComptime(.{
+// `1_000`, `0xff`, `0o17`, `0b1010`: what an integer literal is, as Zig reads it
+pub fn integer_value(comptime T: type, written: []const u8) ?T {
+    return std.fmt.parseInt(T, written, 0) catch null;
+}
+
+// `u3` and `i17` as well as these: as in Zig, an integer can have any number of bits up to 65535
+pub const int_types = struct {
+    pub fn get(name: []const u8) ?Int {
+        if (named.get(name)) |n| return n;
+        if (name.len < 2 or (name[0] != 'u' and name[0] != 'i')) return null;
+        const digits = name[1..];
+        if (digits[0] == '0') return null;
+        for (digits) |d| if (!std.ascii.isDigit(d)) return null;
+        const bits = std.fmt.parseInt(u16, digits, 10) catch return null;
+        return .{ .bits = bits, .signed = name[0] == 'i' };
+    }
+
+    pub fn has(name: []const u8) bool {
+        return get(name) != null;
+    }
+};
+
+const named = std.StaticStringMap(Int).initComptime(.{
     .{ "i64", Int{ .bits = 64, .signed = true } },
     .{ "u8", Int{ .bits = 8, .signed = false } },
     .{ "isize", Int{ .bits = 64, .signed = true } },

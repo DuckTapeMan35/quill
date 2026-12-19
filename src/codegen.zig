@@ -94,6 +94,7 @@ const runtime_decls =
     \\declare void @quill_unequal_lengths(i64, i64) noreturn
     \\declare void @quill_int_cast_truncated() noreturn
     \\declare void @quill_float_out_of_bounds() noreturn
+    \\declare void @quill_shift_too_far() noreturn
     \\
     \\
 ;
@@ -543,7 +544,13 @@ const Gen = struct {
     // As C lays it out: each field after the last, at a multiple of its alignment
     fn layout(g: *Gen, t: Ty) Allocator.Error!Layout {
         return switch (t) {
-            .int => |n| .{ .size = n.bits / 8, .alignment = n.bits / 8 },
+            // As LLVM has it: up to 128 bits, a power of two of bytes; past that, 16-byte aligned
+            .int => |n| blk: {
+                const bytes: u64 = (@as(u64, n.bits) + 7) / 8;
+                if (bytes > 16) break :blk .{ .size = round_up(bytes, 16), .alignment = 16 };
+                const size = std.math.ceilPowerOfTwo(u64, bytes) catch unreachable;
+                break :blk .{ .size = size, .alignment = size };
+            },
             .float => |bits| .{ .size = bits / 8, .alignment = bits / 8 },
             .boolean => .{ .size = 1, .alignment = 1 },
             .void => .{ .size = 0, .alignment = 1 },
@@ -1256,9 +1263,7 @@ const Gen = struct {
             const old = try g.fresh("t");
             try g.emit("{s} = load {s}, ptr {s}", .{ old, t, p.ptr });
             const rhs = try g.expr(value_node, p.ty) orelse return;
-            const r = try g.fresh("t");
-            try g.emit("{s} = {s} {s} {s}, {s}", .{ r, arithmetic(op[0..1], p.ty).?, t, old, rhs.text });
-            break :blk Value{ .text = r, .ty = p.ty };
+            break :blk try g.operate(op[0 .. op.len - 1], .{ .text = old, .ty = p.ty }, rhs);
         };
         if (p.shared and !g.in_snapshot()) try g.save(p);
         try g.emit("store {s} {s}, ptr {s}", .{ t, v.text, p.ptr });
@@ -1561,11 +1566,11 @@ const Gen = struct {
 
     fn value_of(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
         switch (kind(node)) {
-            // An `i64`, or the integer type wanted
+            // LLVM takes a decimal
             .integer => {
-                const digits = try std.mem.replaceOwned(u8, g.arena, g.text(node), "_", "");
+                const x = syntax.integer_value(u128, g.text(node)) orelse return null;
                 const w = if (want) |t| (if (t == .optional) t.optional.* else t) else i64_ty;
-                return .{ .text = digits, .ty = if (w == .int) w else i64_ty };
+                return .{ .text = try g.print("{d}", .{x}), .ty = if (w == .int) w else i64_ty };
             },
             .char => {
                 const bytes = try syntax.unescape(g.arena, g.text(node)) orelse return null;
@@ -1610,10 +1615,12 @@ const Gen = struct {
             .parenthesized_expression => return g.expr(node.namedChild(0).?, want),
             .unary_expression => {
                 const op = g.text(node.childByFieldName("operator").?);
-                const v = try g.expr(node.childByFieldName("value").?, if (eql(op, "-")) want else null) orelse return null;
+                const v = try g.expr(node.childByFieldName("value").?, if (eql(op, "!")) null else want) orelse return null;
                 const r = try g.fresh("t");
                 if (eql(op, "!")) {
                     try g.emit("{s} = xor i1 {s}, true", .{ r, v.text });
+                } else if (eql(op, "~")) {
+                    try g.emit("{s} = xor {s} {s}, -1", .{ r, try g.llvm(v.ty), v.text });
                 } else if (v.ty == .float) {
                     try g.emit("{s} = fneg {s} {s}", .{ r, try g.llvm(v.ty), v.text });
                 } else try g.emit("{s} = sub {s} 0, {s}", .{ r, try g.llvm(v.ty), v.text });
@@ -1747,16 +1754,26 @@ const Gen = struct {
             return .{ .text = r, .ty = to };
         }
         if (same(v.ty, to)) return v;
-        // Only the bounds the value can pass are checked, compared as the value's own type
+        // Only the bounds the value can pass are checked, by what shifting it leaves, so that no
+        // constant is wider than these small ones however many bits the types have
         const from = v.ty.int;
+        const t = try g.llvm(v.ty);
         var bounds: [2][]const u8 = .{ "true", "true" };
-        if (n.min() > from.min()) {
+        // Below the lowest: `to` holds no negatives, or fewer than the value can be
+        if (from.signed and (!n.signed or n.bits < from.bits)) {
             bounds[0] = try g.fresh("t");
-            try g.emit("{s} = icmp {s} {s} {s}, {d}", .{ bounds[0], if (from.signed) "sge" else "uge", try g.llvm(v.ty), v.text, n.min() });
+            if (n.signed) {
+                const high = try g.fresh("t");
+                try g.emit("{s} = ashr {s} {s}, {d}", .{ high, t, v.text, n.bits - 1 });
+                try g.emit("{s} = icmp sge {s} {s}, -1", .{ bounds[0], t, high });
+            } else try g.emit("{s} = icmp sge {s} {s}, 0", .{ bounds[0], t, v.text });
         }
-        if (n.max() < from.max()) {
+        // Above the highest: what's left past `to`'s magnitude bits isn't positive
+        if (n.magnitude_bits() < from.magnitude_bits()) {
+            const high = try g.fresh("t");
+            try g.emit("{s} = {s} {s} {s}, {d}", .{ high, if (from.signed) "ashr" else "lshr", t, v.text, n.magnitude_bits() });
             bounds[1] = try g.fresh("t");
-            try g.emit("{s} = icmp {s} {s} {s}, {d}", .{ bounds[1], if (from.signed) "sle" else "ule", try g.llvm(v.ty), v.text, n.max() });
+            try g.emit("{s} = icmp {s} {s} {s}, 0", .{ bounds[1], if (from.signed) "sle" else "ule", t, high });
         }
         try g.check(bounds[0], bounds[1], "@quill_int_cast_truncated");
         if (n.bits == from.bits) return .{ .text = v.text, .ty = to };
@@ -1781,7 +1798,7 @@ const Gen = struct {
     fn binary(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
         const op = g.text(node.childByFieldName("operator").?);
         // Arithmetic gives its literals the type wanted of it, as the types system does
-        const given: ?Ty = if (arithmetic(op, i64_ty) == null) null else if (want) |w| (if (w == .optional) w.optional.* else w) else null;
+        const given: ?Ty = if (!keeps_type(op)) null else if (want) |w| (if (w == .optional) w.optional.* else w) else null;
         if (eql(op, "&&") or eql(op, "||")) return g.short_circuit(node, eql(op, "&&"));
         // `maybe == null`
         const left = node.childByFieldName("left").?;
@@ -1794,30 +1811,66 @@ const Gen = struct {
             try g.emit("{s} = xor i1 {s}, true", .{ out, there });
             return .{ .text = out, .ty = .boolean };
         }
-        // A literal on either side takes the other side's type: `c == 97` with `c: u8`
+        // A literal on either side takes the other side's type: `c == 97` with `c: u8`. What's shifted
+        // is the type wanted, and a literal it's shifted by is its type.
         var l: Value = undefined;
         var r: Value = undefined;
-        if (kind(left) == .integer or kind(left) == .float) {
+        if (is_shift(op)) {
+            l = try g.expr(left, given) orelse return null;
+            r = try g.expr(right, l.ty) orelse return null;
+        } else if (kind(left) == .integer or kind(left) == .float) {
             r = try g.expr(right, given) orelse return null;
             l = try g.expr(left, r.ty) orelse return null;
         } else {
             l = try g.expr(left, given) orelse return null;
             r = try g.expr(right, l.ty) orelse return null;
         }
+        if (keeps_type(op)) return try g.operate(op, l, r);
         const out = try g.fresh("t");
-        if (arithmetic(op, l.ty)) |instr| {
-            try g.emit("{s} = {s} {s} {s}, {s}", .{ out, instr, try g.llvm(l.ty), l.text, r.text });
-            return .{ .text = out, .ty = l.ty };
-        }
-        try g.emit("{s} = {s} {s} {s} {s}, {s}", .{
-            out,
-            if (l.ty == .float) "fcmp" else "icmp",
-            comparison(op, l.ty),
-            try g.llvm(l.ty),
-            l.text,
-            r.text,
-        });
+        try g.emit(
+            "{s} = {s} {s} {s} {s}, {s}",
+            .{ out, if (l.ty == .float) "fcmp" else "icmp", comparison(op, l.ty), try g.llvm(l.ty), l.text, r.text },
+        );
         return .{ .text = out, .ty = .boolean };
+    }
+
+    // `l op r`, for an operator whose result is the type of `l`
+    fn operate(g: *Gen, op: []const u8, l: Value, r: Value) Allocator.Error!Value {
+        const out = try g.fresh("t");
+        const t = try g.llvm(l.ty);
+        if (arithmetic(op, l.ty)) |instr| {
+            try g.emit("{s} = {s} {s} {s}, {s}", .{ out, instr, t, l.text, r.text });
+        } else if (bitwise(op)) |instr| {
+            try g.emit("{s} = {s} {s} {s}, {s}", .{ out, instr, t, l.text, r.text });
+        } else {
+            const by = try g.shift_amount(r, l.ty.int);
+            const instr = if (eql(op, "<<")) "shl" else if (l.ty.int.signed) "ashr" else "lshr";
+            try g.emit("{s} = {s} {s} {s}, {s}", .{ out, instr, t, l.text, by });
+        }
+        return .{ .text = out, .ty = l.ty };
+    }
+
+    // How far to shift an integer of type `to`, as `to`, as LLVM takes it. It must be under `to`'s
+    // bits, which is only checked when it could reach them.
+    fn shift_amount(g: *Gen, by: Value, to: syntax.Int) Allocator.Error![]const u8 {
+        const n = by.ty.int;
+        const t = try g.llvm(by.ty);
+        var positive: []const u8 = "true";
+        var under: []const u8 = "true";
+        if (n.signed) {
+            positive = try g.fresh("t");
+            try g.emit("{s} = icmp sge {s} {s}, 0", .{ positive, t, by.text });
+        }
+        const can_reach = n.magnitude_bits() >= 16 or (@as(u32, 1) << @intCast(n.magnitude_bits())) > to.bits;
+        if (can_reach) {
+            under = try g.fresh("t");
+            try g.emit("{s} = icmp {s} {s} {s}, {d}", .{ under, if (n.signed) "slt" else "ult", t, by.text, to.bits });
+        }
+        try g.check(positive, under, "@quill_shift_too_far");
+        if (n.bits == to.bits) return by.text;
+        const r = try g.fresh("t");
+        try g.emit("{s} = {s} {s} {s} to i{d}", .{ r, if (n.bits < to.bits) "zext" else "trunc", t, by.text, to.bits });
+        return r;
     }
 
     // A constant for the program's whole run, lent as a slice of all of it. A null byte follows the
@@ -2515,6 +2568,22 @@ fn round_up(n: u64, alignment: u64) u64 {
 
 fn unsigned(t: Ty) bool {
     return t == .int and !t.int.signed;
+}
+
+fn bitwise(op: []const u8) ?[]const u8 {
+    if (eql(op, "&")) return "and";
+    if (eql(op, "|")) return "or";
+    if (eql(op, "^")) return "xor";
+    return null;
+}
+
+fn is_shift(op: []const u8) bool {
+    return eql(op, "<<") or eql(op, ">>");
+}
+
+// An operator whose result is the type of what it's given
+fn keeps_type(op: []const u8) bool {
+    return arithmetic(op, i64_ty) != null or bitwise(op) != null or is_shift(op);
 }
 
 fn arithmetic(op: []const u8, t: Ty) ?[]const u8 {

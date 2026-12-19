@@ -1,0 +1,6 @@
+// error: `u0` is neither a type nor a known effect
+// An integer has at least one bit
+fn main() -> i64 {
+    x: u0 = 0;
+    return 0;
+}

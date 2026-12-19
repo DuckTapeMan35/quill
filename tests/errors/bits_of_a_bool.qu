@@ -1,0 +1,6 @@
+// error: `~` flips the bits of an integer, but this is `bool`
+fn main() -> i64 {
+    b: bool = true;
+    c: bool = ~b;
+    return 0;
+}

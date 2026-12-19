@@ -1019,7 +1019,7 @@ const Lowerer = struct {
         const operator = l.text(node.childByFieldName("operator").?);
         if (eql(operator, "=")) return value;
         const binary = try l.arena.create(Expr.Binary);
-        binary.* = .{ .op = operator[0..1], .left = try l.expr(node.childByFieldName("target").?), .right = value };
+        binary.* = .{ .op = operator[0 .. operator.len - 1], .left = try l.expr(node.childByFieldName("target").?), .right = value };
         return .{ .binary = binary };
     }
 
@@ -3030,7 +3030,7 @@ fn leaves(node: ts.Node) bool {
 // What a `switch` pattern matches, as a number: `true` is 1, and `'a'` its byte
 fn pattern_value(arena: Allocator, text: []const u8, k: Kind) ?i128 {
     return switch (k) {
-        .integer => std.fmt.parseInt(i128, text, 10) catch null,
+        .integer => syntax.integer_value(i128, text),
         .negative => if (pattern_value(arena, std.mem.trimStart(u8, text[1..], " "), .integer)) |v| -v else null,
         .boolean => if (eql(text, "true")) 1 else 0,
         .char => if (syntax.unescape(arena, text) catch null) |bytes| (if (bytes.len == 1) bytes[0] else null) else null,

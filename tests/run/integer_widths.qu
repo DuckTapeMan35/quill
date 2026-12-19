@@ -1,0 +1,45 @@
+// exit: 220
+// As in Zig, an integer can have any number of bits up to 65535, and its bits can be worked on:
+// `&`, `|`, `^` and `~`, and `<<` and `>>`, which bind tighter than comparisons. `>>` keeps the sign
+// of a signed integer. A literal can be written in hex, octal or binary.
+Flags = struct {
+    mode: u3,
+    level: i5,
+};
+
+fn pack(f: Flags) -> u8 {
+    m: u8 = @intCast(f.mode);
+    l: u8 = @intCast(f.level & 15);
+    return m << 5 | l;
+}
+
+fn main() -> i64 {
+    a: u3 = 5;
+    b: u3 = 6;
+    c: u3 = a ^ b;
+    d: u3 = ~a;
+    e: u12 = 0xF_FF;
+    octal: u9 = 0o777;
+    big: u200 = 1;
+    big = big << 199;
+    back: u200 = big >> 199;
+    neg: i9 = -256;
+    shifted: i9 = neg >> 4;
+    x: u8 = 0b1010_1010;
+    x &= 0x0F;
+    x |= 0x30;
+    x <<= 1;
+    x ^= 1;
+    y: i64 = 7;
+    y %= 4;
+    total: i64 = @intCast(c);
+    total += @intCast(d);
+    total += @intCast(back);
+    total += @intCast(shifted);
+    total += @intCast(x);
+    total += y;
+    total += @intCast(e - 0xFFF);
+    total += @intCast(octal - 511);
+    total += @intCast(pack(.{ .mode = 3, .level = -2 }));
+    return total;
+}

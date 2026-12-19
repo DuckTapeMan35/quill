@@ -10,10 +10,12 @@ const PREC = {
   or: 1,
   and: 2,
   compare: 3,
-  add: 4,
-  multiply: 5,
-  unary: 6,
-  call: 7,
+  bitwise: 4,
+  shift: 5,
+  add: 6,
+  multiply: 7,
+  unary: 8,
+  call: 9,
 };
 
 /** @param {RuleOrLiteral} rule */
@@ -252,7 +254,7 @@ module.exports = grammar({
 
     assignment: ($) => seq(
       field('target', $._expression),
-      field('operator', choice('=', '+=', '-=', '*=', '/=')),
+      field('operator', choice('=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=')),
       field('value', $._expression),
       ';',
     ),
@@ -365,7 +367,7 @@ module.exports = grammar({
     borrow_expression: ($) => prec(PREC.unary, seq('&', optional($.mutable), field('value', $._expression))),
 
     unary_expression: ($) => prec(PREC.unary, seq(
-      field('operator', choice('-', '!')),
+      field('operator', choice('-', '!', '~')),
       field('value', $._expression),
     )),
 
@@ -375,6 +377,9 @@ module.exports = grammar({
         [PREC.or, '||'],
         [PREC.and, '&&'],
         [PREC.compare, choice('==', '!=', '<', '>', '<=', '>=')],
+        // As in Zig, these bind tighter than comparisons: `x & mask == 0` is `(x & mask) == 0`
+        [PREC.bitwise, choice('&', '|', '^')],
+        [PREC.shift, choice('<<', '>>')],
         [PREC.add, choice('+', '-')],
         [PREC.multiply, choice('*', '/', '%')],
       ];
@@ -418,7 +423,7 @@ module.exports = grammar({
     // An assignment with no `;`: a `switch` arm, `'a', 'e' => vowels += 1,`, or a loop's step
     bare_assignment: ($) => seq(
       field('target', $._expression),
-      field('operator', choice('=', '+=', '-=', '*=', '/=')),
+      field('operator', choice('=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=')),
       field('value', $._expression),
     ),
 
@@ -467,7 +472,8 @@ module.exports = grammar({
     self: (_) => 'self',
     boolean: (_) => choice('true', 'false'),
     null: (_) => 'null',
-    integer: (_) => /\d[\d_]*/,
+    // 255    0xff    0o377    0b1111_1111
+    integer: (_) => /0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*/,
     float: (_) => /\d[\d_]*\.\d[\d_]*/,
     // "banana"    "two\nlines"    "\x41"
     string: (_) => token(seq('"', repeat(choice(/[^"\\\n]/, /\\x[0-9a-fA-F]{2}/, /\\./)), '"')),

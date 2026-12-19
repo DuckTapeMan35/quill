@@ -1,0 +1,5 @@
+// error: `<<` shifts by 8, but `u8` has 8 bits
+fn main() -> u8 {
+    x: u8 = 1;
+    return x << 8;
+}
