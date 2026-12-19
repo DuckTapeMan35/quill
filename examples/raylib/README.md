@@ -11,8 +11,6 @@
 
 ## Building
 
-With raylib from Nix, add `pkgs.raylib` and `pkgs.pkg-config` to the dev shell, then:
-
 ```sh
 quill build bounce.qu \
   -I "$(pkg-config --variable=includedir raylib)" \
@@ -23,13 +21,3 @@ quill build bounce.qu \
 
 `-I` is where `@cInclude` finds `raylib.h`, `-L` is where the linker and then the program find
 `libraylib`, and `-l raylib` links it.
-
-## Things to try
-
-Each of these is a compile error:
-
-- Delete `frame.end();`: `frame.begin` needs it `idle`, but it may be `open`.
-- Draw after `frame.end();`: `frame.circle` needs it `open`, but it may be `idle`.
-- Take `draws` off `drawn`: it calls `frame.circle`, which can draw.
-- Delete `window.close();`: the window leaks.
-- Write `frame.open = false;` in `main`: the field is private to `gfx.qu`.
