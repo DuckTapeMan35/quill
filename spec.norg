@@ -21,9 +21,10 @@
   - *An effect nobody claims is an error.* This catches typos and is where user-defined systems will plug in.
   - *Failure atomicity.* A function that fails has no effect on its caller's state. Effects in signatures
     describe the success path only.
-  - The known types are `i64`, `f64`, `u8`, `bool`, `void`, `Allocator`, Zig's C types, declared
-    structs, and arrays and slices of them. Every value (parameter, return value, field, declaration)
-    has exactly one type, possibly wrapped: `own<Bar>`, `&Bar`, `&mut Bar`.
+  - The known types are `bool`, `void`, `f32`, `f64`, integers of any width (`u8`, `i64`, `u3`), Zig's
+    C types, `Allocator`, declared structs, enums and unions, and arrays and slices of them. Every
+    value (parameter, return value, field, declaration) has exactly one type, possibly wrapped:
+    `own<Bar>`, `&Bar`, `&mut Bar`.
   - A name that is neither a type nor an effect some system claims is an error.
 
   How the systems depend on each other (user systems can read built-in facts but never change them):
@@ -84,9 +85,9 @@
   - As in Zig, each file is a namespace. `shapes = @import("shapes.qu");` names another file, by
     its path from the importing file's directory.
   - What a file declares `pub` can be used from other files: `shapes.area(...)`, `shapes.Point`,
-    `shapes.Point.new(...)`, in expressions and in types (`own<*shapes.Point>`). Functions, structs,
-    methods and externs need `pub` to be used outside their file; methods and externs need `pub`
-    to be used outside their file. Fields don't, unless they're marked `private`: `waiting: [bool, private] = false`
+    `shapes.Point.new(...)`, in expressions and in types (`own<*shapes.Point>`). Everything declared
+    at the top of a file needs `pub` to be used outside it. Fields don't, unless they're marked
+    `private`: `waiting: [bool, private] = false`
     can only be used by the file that declares its struct, to read it, write it or give it
     in a struct literal.
   - `pub show = @import("show.qu");` passes an import on: `shapes.show.putchar(...)`.
@@ -111,11 +112,8 @@
     `c_ulong`, `c_longlong` and `c_ulonglong` (64), and `isize` and `usize` (64).
   - `f32` is C's `float`, and `f64` its `double`. A float literal is an `f32` where one is wanted, and
     `@floatCast` converts between the two. `bool` is C's `bool`.
-  - Each integer type is distinct, and none converts to another by itself. `@intCast` converts
-    between any two, and `@intFromFloat` and `@floatFromInt` work with all of them. A value that
-    doesn't fit is a compile error when it's known, and a panic otherwise.
   - An integer literal takes the integer type wanted where it's used, if that type holds it:
-    `c: c_char = -128;`. `-` needs a signed integer or an `f64`. Arithmetic passes the type wanted of it to its sides,
+    `c: c_char = -128;`. `-` needs a signed integer or a float. Arithmetic passes the type wanted of it to its sides,
     so `dt: f32 = 1.0 / 60.0` divides `f32`\s and `n: i64 = @intFromFloat(x) + 1` converts to `i64`.
     A comparison passes on nothing.
   - `[*c]T` and `[*c]const T` are C pointers. Nothing owns or borrows them, so the checker doesn't
@@ -153,8 +151,8 @@
   - Each struct a C function takes or returns becomes a `pub` struct in the same namespace, with the same
     fields in the same order, so it's laid out as C has it: `c.Color`, built with `.{ .r = 255, ... }`.
     It keeps its own name, or its typedef's when it has none, and any other typedef of it is an
-    alias: `c.Camera` is `c.Camera3D`. A nested struct or an array in it comes too. Unions,
-    bit fields and structs the header doesn't fill in can't come in yet.
+    alias: `c.Camera` is `c.Camera3D`. A nested struct or an array in it comes too. Bit fields
+    and structs the header doesn't fill in can't come in yet.
   - A struct passed to or returned from C crosses as C passes it on x86-64 Linux: one register per
     eightbyte, a float one when all it holds are floats, or in memory when it's bigger than 16 bytes or the
     registers have run out. A `bool` or an integer smaller than 32 bits is widened as C widens it.
@@ -165,7 +163,7 @@
   - `char` is `u8`, so a C string is `[*c]const u8`. `size_t` is `usize`, and `ssize_t` and
     `ptrdiff_t` are `isize`. An enum is its integer type, and an array parameter is a C pointer.
   - What can't be translated yet is left out, and using it says why: variadic functions, `void *`,
-    unions, bit fields, structs the header doesn't fill in, and functions the header defines.
+    bit fields, structs the header doesn't fill in, and functions the header defines.
 
 * The standard library
   `@import("std")` brings in the standard library. It's Quill files like any other, installed in
@@ -174,7 +172,7 @@
   std = @import("std");
 
   fn main() -> void: [std.io.stdout, io] {
-    std.io.print("hello, world\n");
+      std.io.print("hello, world\n");
   }
   @end
   - Files are grouped into packages, each named from one directory: the program's from the file being
@@ -185,6 +183,9 @@
       `std.io.eprint` writes to standard error and does `std.io.stderr`.
     - Every `create`, `alloc`, `dupe` and `realloc`, on any allocator, does `std.heap.allocates`.
       Giving memory back doesn't.
+    - `std.fs` reads and changes files, and does `std.fs.files` (see Files).
+    - `std.fmt.int` and `std.fmt.float` write a number as text at the start of a buffer, and fail with
+      `error.NoSpaceLeft` when it doesn't fit.
     These are spreading effects defined in Quill, so a program that imports `std` says them, like
     `-> void: [std.io.stdout, io]`.
   - `std.io.Writer` buffers standard output. It's declared `out: [std.io.Writer, std.io.Flush]`, its
@@ -226,9 +227,9 @@
   - Struct effects go after `struct`: `File = struct: own { fd: i64 };`.
   - Construction and cleanup are ordinary methods: `Bar.init()` and `bar.deinit()`.
   - `if` and `while` take a parenthesised condition. `try f(x);` and `f(x) catch { ... };` are expressions.
-  - `switch` is on an integer, a byte or a `bool`, as a statement or anywhere a value goes. Each value
-    is named by one arm, and `else` takes the rest; it's needed unless the arms name every value, as
-    `true` and `false` do. An arm gives a value, assigns (`'a', 'e' => vowels += 1,`), returns, or is a
+  - `switch` is on an integer, a byte, a `bool`, an enum or a tagged union, as a statement or anywhere
+    a value goes. Each value is named by one arm, and `else` takes the rest; it's needed unless the
+    arms name every value, as `true` and `false` do. An arm gives a value, assigns (`'a', 'e' => vowels += 1,`), returns, or is a
     block, which must leave with `return`, `break` or `continue` where the `switch` gives a value.
   - A `switch` on errors is only in a `catch`: `f() catch |e| switch (e) { ... }`.
   - *One grammar.* The tree-sitter grammar in `tree_sitter_quill/` is the only definition of the syntax.
@@ -280,7 +281,7 @@
   - A parameter that frees some of what it holds and gives back the rest `moves`: something of it went
     back to the caller.
   - `moves` and `frees` look the same to the caller today: the value is gone. They stay separate because
-    a Freed value can never be used again, while a moved one may come back, which matters once async exists.
+    a Freed value can never be used again, while a moved one may come back.
   - An owned value can't be passed twice in one call.
   - Every owned local must be freed or returned on every success path, or it leaks.
   - `c: own<Bar> = b;` doesn't move `b`: `b` and `c` *share* one value, with one obligation between them.
@@ -373,24 +374,30 @@
     compared underneath its wrapper; owned or borrowed is the ownership checker's to report),
     conditions must be `bool`, fields must exist, and `*T` must be owned or borrowed.
   - Operators: `+ - * / %` and `< > <= >=` take two numbers of the same type, `== !=` two values of the
-    same type, `&& || !` take `bool`, unary `-` a number.
+    same type, `&& || !` take `bool`, unary `-` a signed integer or a float. `& | ^` take two integers
+    of the same type and `~` one. `<<` and `>>` shift an integer by fewer places than it has bits,
+    checked when the program runs where it isn't known, and `>>` keeps a signed integer's sign. Shifts
+    bind tighter than comparisons. Each arithmetic and bitwise operator has an assignment form:
+    `x += 1;`, `x <<= 1;`.
   - A struct literal takes its struct from where it's used (a declaration, argument, assignment or
     return). Each field must exist and have the right type, and every field without a default must be
     given. A literal is a plain value in place, never `own`, and gives each field its value:
     `.{ .data = p }` shares `p` with the new value's `data`.
   - A field read through a reference is the field's value, not a reference to it: returning it from a
     function that returns `&Item` takes `return &list.head;`.
-  - An integer literal is an `i64`, or a `u8` where one is wanted, if it fits: `b: u8 = 200;`, `c == 97`.
-    That's how a literal is typed, not a conversion, so `b: u8 = n;` with `n: i64` is still an error.
-  - `==` and `!=` compare numbers, bytes and `bool`s.
-  - There are no implicit number conversions: `n: i64 = 1.5;` and `x: f64 = 1;` are errors. Numbers
-    convert only explicitly, with Zig's builtins: `@floatFromInt(n)` from `i64` or `u8` to `f64`,
-    `@intFromFloat(x)` from `f64` to `i64` or `u8`, rounding toward zero, and `@intCast(n)` between
-    `i64` and `u8`.
+  - Integers have any number of bits up to 65535, as in Zig: `u3`, `i5` and `u200` as well as `u8`
+    and `i64`. A literal can be written in hex, octal or binary, with `_` between digits: `0xF_FF`,
+    `0o777`, `0b1010_1010`. One that doesn't fit the type it's given is an error: `x: u3 = 8;`.
+  - `==` and `!=` compare numbers, `bool`s, enums and C pointers, and a value that may be null with
+    `null`. `s == .circle` asks which variant a tagged union is.
+  - There are no implicit number conversions: `n: i64 = 1.5;`, `x: f64 = 1;` and `b: u8 = n;` with
+    `n: i64` are errors. Numbers convert only with Zig's builtins, which work between any integer and
+    float types: `@intCast`, `@floatCast`, `@floatFromInt`, and `@intFromFloat`, which rounds toward
+    zero.
   - The type converted to is the one wanted where the conversion is used: a declaration, a parameter,
     a return, an assignment, an index. Where nothing says, it's an error.
-  - A value that doesn't fit is a compile error when it's known (a known `i64`, or a float literal), and
-    a panic otherwise, with Zig's messages. NaN fits nothing.
+  - A value that doesn't fit is a compile error when it's known (a known integer, or a float
+    literal), and a panic otherwise, with Zig's messages. NaN fits nothing.
 
   @code quill
   Buffer = struct {
@@ -424,7 +431,7 @@
     outside an array, a part that starts after its end or runs past the array, or a `for` whose
     lengths disagree. Otherwise it panics when the program runs, as in Zig. It isn't an effect.
   - What the compiler knows about an `i64`: literals, the `.len` of an array, a local given such a value
-    and never assigned or lent with `&mut`, and `-`, `+`, `-` and `*` of those. Parameters are never
+    and never assigned or lent with `&mut`, and negation, `+`, `-` and `*` of those. Parameters are never
     known, so bounds that come from arguments are checked when the program runs.
   - A borrowed array passes as a slice of all of it: `&[3]Point` fits where `&[]Point` is wanted.
   - `&items[1..3]` borrows part of an array or a slice: the items from 1 up to, but not including, 3.
@@ -450,7 +457,6 @@
     Its items are tracked as one, like an array's: a filling loop makes them Live, a by-value `for`
     consumes them, and `free` needs them consumed first. `dupe` would copy them and `realloc` would
     leave some undefined or drop some, so both are errors; `std.list.List` grows them instead.
-  - Where every `File` needs cleanup (`struct: own`), `alloc(File, n)` and `List(File)` mean `~File`s.
   - Items can be references: `pair: [2]&Bar = .{ &a, &b };`, passed as `&[]&Bar`, or as
     `&mut []&mut Bar` to write through them.
   - As with any array, every item is the one path `pair[]`. It may point at everything any item was
@@ -580,8 +586,8 @@
      can change what `c.list` points to, and passing `r = &mut c` can change `c` and then `list`.
    - So a `&` taken during a `&mut` loan is fine if it's done before the `&mut` is next used to change
      anything, and an error if it's used after.
-   - Concurrency is the async design's to handle, not this rule's: interactions between tasks are
-     known at compile time, and transactions bring the locks they need.
+   - Calls that run at the same time are kept apart by these same rules (see Async): two run together
+     only where neither changes what the other uses.
    - Lifetimes are expressed as these relations, not as a separate kind of annotation.
    - A reference returned by name must have the declared kind and borrow from the parameter its
      `from<...>` names, directly or through local references.
@@ -624,8 +630,9 @@
   - `io`: the function may change the outside world. Calling an `io` function makes the caller `io` too,
     and it must declare it.
   - `irrevocable` (shorthand `$`): the function's outside changes may remain even if it fails. It implies
-    `io`, and is required exactly when a failure can follow `io` on some path: a `try` or a
-    `return error.X` after an `io` call, or a failure after calling an irrevocable function.
+    `io`, and is required exactly when a failure can follow `io` that isn't undone or staged on some
+    path: a `try` or a `return error.X` after an `io` call, or a failure after calling an irrevocable
+    function.
   - A function that only does `io` after its last possible failure is still atomic, and needs only `io`.
   - Inside a loop, every pass but the first runs after the `io` of the pass before.
   - Reads that consume input (stdin, sockets) count as `io` (not built: no such functions exist yet).
@@ -647,6 +654,102 @@
     and what it staged beside them: rollback is for calls that fail, not for processes that die.
   - Another program that changes a file while a call has it staged is overwritten by the commit: the
     last rename wins.
+
+* Async (designed, not built)
+** Suspending
+  - `suspends` says a function may wait: for another call, for time, for the outside world. While it
+    waits, its thread runs other work. A function that calls a suspending function suspends too, and
+    says so, as with `io`.
+  - A suspending function takes the `Io` it runs on as a parameter, as an allocating one takes an
+    `Allocator`. `main` may take one too, and is given `std.io.threads` with a thread
+    for each core.
+  - A suspending function compiles to a state machine: its frame holds what's live across each place
+    it can wait, and the `Io` resumes it, on any of its threads.
+
+** Calls that run at the same time
+  - A program is written as plain calls, and means what it would mean if they ran one after another.
+    Where two calls to suspending functions can't affect each other, the `Io` may run them at the
+    same time, which changes how long the program takes and nothing else:
+  @code quill
+    a: ~[]u8 = try fetch(io, "a", gpa);
+    b: ~[]u8 = try fetch(io, "b", gpa);
+  @end
+    fetches both at once on `std.io.threads`, and one then the other on `std.io.blocking`.
+  - Two calls can't affect each other when neither uses what the other gives, neither changes what
+    the other uses (through `&mut`, a `keeps` parameter, or a struct holding a `&mut`), and they share
+    no effect that keeps its order. Borrows are what make this safe: two calls that may run on two
+    threads can't touch the same memory.
+  - An allocator made from a value changes that value each time it's used, as a `&mut` would, so two
+    calls given one arena run in order. `std.heap.page()` and `main`'s allocator can be shared, and
+    `std.heap.allocates` commutes.
+  - An effect keeps its order unless it's declared not to: two calls that print stay in order, as do
+    two that change files, so output never changes because calls ran together. An effect a program
+    defines can say its uses commute, `effect<spreads<network>, commutes>`, and then calls that only
+    share it may run together. `io` that all comes from waiting or from effects that commute keeps no
+    order of its own; any other `io` does.
+  - A call starts as soon as what it needs is ready, and is waited for before anything it could affect
+    or be affected by: a use of what it gives or changes, a change to what it uses, a call that shares
+    an ordered effect with it, or the end of the code it's in.
+  - The passes of a `for` loop over items run the same way when they can't affect each other, as
+    `for (items) |&mut x| try work(io, x);` does, each pass borrowing its own item. A `while` loop's
+    passes always run in order, since each one's condition comes from the one before.
+  - Only calls to suspending functions start early. A call that doesn't suspend runs where it's
+    written, however long it takes; running one elsewhere is asked for with `io.async`.
+
+** Failure
+  - When a call fails and the failure is passed on, the calls written after it are cancelled, since
+    one after another they'd never have run: each fails with `error.Canceled` the next time it waits,
+    as does every wait after that, and rolls back. Those written before it are waited for, and if one
+    of them fails, its error is returned instead. So a failure is the same however the calls ran, which
+    only rollback makes possible.
+  - A call that can't fail isn't cancelled: it runs to its end, and is undone with the call around it.
+  - A caught failure cancels nothing: its `catch` runs, and the calls beside it go on.
+  - A call whose `io` isn't undone or staged doesn't start before anything written before it that can
+    fail, a `return error.X` included, since that `io` couldn't be taken back if it shouldn't have
+    happened.
+  - Each running call has its own log. One that succeeds joins its caller's transaction when it's
+    waited for, so a caller that fails later undoes it too.
+
+** Asking for it
+  - `io.async`, `io.concurrent`, `fut.await` and `fut.cancel` are kept for what plain calls can't
+    say, as in Zig: work that has to run at the same time for the program to be right, like a
+    producer and its consumer (`concurrent`, which fails with `error.ConcurrencyUnavailable` when it
+    can't), giving up on a call before it ends (`cancel`, which gives what the call returned, as
+    `await` does), waiting for whichever of several ends first, or running a long call that doesn't
+    suspend on another thread. A future is owned, so each one is awaited or cancelled.
+  - Starting a call with `io.async` and awaiting it with nothing between that plain calls wouldn't
+    run alongside it gets a warning: the plain call says the same.
+
+** Frames
+  - A plain call's frame is part of its caller's, since the caller waits for it before its code ends.
+    A future can outlive the code that started it, so its frame is memory from the `Io`. When there's
+    none, `io.async` runs the call where it's written, and `io.concurrent` fails.
+  - A call on a cycle of suspending calls gets its frame from the `Io` each time, since how deep the
+    cycle goes isn't known. Such a call can fail with `error.OutOfMemory`, so a suspending function on
+    a cycle is one that can fail.
+
+** Channels and locks
+  - A channel carries values from one call to another, moving the owned ones. By default what's sent
+    is delivered once nothing can undo the call that sent it, as staged files change, so nothing a
+    rollback undoes is ever received. So a call can't send a request and wait for its reply within
+    one transaction, and a producer started in a call that can still fail delivers when that call is
+    done. A receive that waits for what can only be delivered after its own call is done fails with
+    `error.Deadlock`. A channel made as immediate delivers at once, and a send on it is `io` that
+    nothing undoes, which is how a producer streams to its consumer.
+  - Locks are for state that's shared on purpose, like a counter or a cache: borrows already keep
+    everything else apart. A lock taken in a call is held until the call commits or rolls back, as in
+    a database, so no call sees a change that may still be undone. A deadlock fails one of the calls
+    with `error.Deadlock`, which rolls back. (Not before something needs them.)
+
+** Generators
+  - `yields<T>` is a second kind of state machine, resumed by its caller instead of an `Io`:
+    `for (numbers(10)) |n| { ... }`. Kinds a program defines come with meta-programming.
+
+** The `Io`
+  - `Io` is an interface, as `Allocator` is. The standard library has `std.io.blocking`, which runs
+    every call where it's written, and `std.io.threads(gpa, n)`, a pool of `n` threads. `main`'s is a
+    pool with a thread for each core, and a program that wants another makes it and passes that on.
+    An event loop on io_uring comes later.
 
 * Formatting
   - `quill fmt` lays files out as the standard library is: four spaces for each bracket a line is
@@ -807,7 +910,7 @@
 * Code generation
 ** Built
    - Target: *LLVM*. The compiler emits textual LLVM IR, which the LLVM C API turns into an object.
-   - The runtime (allocation and the memory log) is written in Zig and goes into every program's module
+   - The runtime (allocation, the memory log and staged files) is written in Zig and goes into every program's module
      as bitcode, so LLVM can inline it.
    - Programs are linked by LLD inside the compiler's own process, against the C library found when
      quill was built, with Zig's compiler-rt built into quill. C imports use the C library's headers and
@@ -844,7 +947,7 @@
    - `main` takes an `Allocator` or nothing, and returns `void` or `i64`, which is the exit code. A
      `main` that fails exits with 1.
    - Debug builds are unoptimized, and the runtime is built in Zig's debug mode, so it gets Zig's safety
-      checks and checks itself: an undo never writes below its own frame, and when `main` returns
+     checks and checks itself: an undo never writes below its own frame, and when `main` returns
      nothing is still open or logged. It also checks that every allocation from Zig's own allocators is
      freed exactly once (an arena never frees one by one), and fills freed memory with 0xaa so reading
      it shows.
@@ -899,8 +1002,8 @@
    - A `symbol<&mut Writer>` can have methods called on it, and `symbol<own<[]u8>>` stands for an owned
      slice.
    - A write to part of the symbol, like `m.held = true;`, is an operation too. A definition's `x` and a
-    body's `&mut x` pass the same value, as do a definition's `&mut x` and a body's `x`: which one is
-    written depends on whether the function holds a reference.
+     body's `&mut x` pass the same value, as do a definition's `&mut x` and a body's `x`: which one is
+     written depends on whether the function holds a reference.
 
 * States
   A program declares states like a struct, and a value goes through them by transitions, which show
@@ -937,7 +1040,7 @@
     with `+` or `-` and an integer. If the new value doesn't fit the state's type, the transition can't
     happen: from `retrying<0>`, there's no `retrying<-1>`.
   - *Parameters.* `m: [&mut Mutex, Lock<unlocked -> locked>]` is `unlocked` when the function is called,
-    and must be `locked` wherever it succeeds.`Lock<_ -> unlocked>` may be in any state when it's called;
+    and must be `locked` wherever it succeeds. `Lock<_ -> unlocked>` may be in any state when it's called;
     its body is followed from each one, so none of the states can carry values. `_` only goes before the arrow.
     Only a `&mut` can change state, since that's how the caller sees the change. `Lock<locked>` is `locked`
     when the function is called and wherever it succeeds. Where the function fails, nothing is checked,
@@ -994,8 +1097,6 @@
     given, and an arena's do too, so one definition of each covers every allocation.
   - The standard library can't say an effect a program defines, so what its functions do of one is
     worked out from their bodies, and their callers are held to it.
-  - A method that only reads lends its receiver again: `self.get(i)` works on a `&mut self`. A
-    computed argument, like `self.len + 1`, is worked out before the call, so it's no second use.
 
 * Promised effects
   An effect with no `symbol<...>` is one a call promises to do. Its definition takes the values the
@@ -1048,7 +1149,6 @@
     `<...>`, since it stands for a list, not one effect.
   - Lowering swaps its name for its effects. An effect it holds that's already in the list is left out.
   - Bundles can contain bundles, but not themselves, directly or through others.
-  - A bundle takes no values yet.
   - Bundles are declared at the top of a file and exported with `pub`, like structs: `store.storage`.
 
 * Traits and generics
@@ -1093,7 +1193,7 @@
 * Error messages
   Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering
   and codegen errors give a line and column; the checker's name the function, and will give a line and
-  column too.
+  column too. A warning is written the same way, with `warning:`, and doesn't stop the build.
 
 * Examples
   `examples/raylib` draws bouncing balls with raylib. A window there is owned, a frame has states so it
@@ -1107,3 +1207,4 @@
         field's variant is kept by checking each function against its signature after the inlining.
         Functions will also take `symbol<>`, effects, structs, types and functions as parameters, as
         structs with metadata, beside Zig-style `comptime`.
+
