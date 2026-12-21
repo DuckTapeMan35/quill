@@ -1,0 +1,15 @@
+// error: `kept` says `s` ends as `circle`, but it can return while it's `empty`
+// `Shape<circle>` on a `&mut` parameter is `circle` when it comes back too
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn kept(s: [&mut Shape, Shape<circle>]) -> void {
+    s.* = .empty;
+}
+
+fn main() -> i64 {
+    return 0;
+}

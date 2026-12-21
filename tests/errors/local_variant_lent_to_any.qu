@@ -1,0 +1,14 @@
+// error: `s` is declared `circle`, but `changed` may leave it `square` or `empty`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn changed(s: &mut Shape) -> void {}
+
+fn main() -> i64 {
+    s: Shape<circle> = .{ .circle = 1.0 };
+    changed(&mut s);
+    return 0;
+}

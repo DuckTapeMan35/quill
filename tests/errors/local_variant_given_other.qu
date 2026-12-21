@@ -1,0 +1,12 @@
+// error: `s` is declared `circle`, but here it may be given `empty`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn main() -> i64 {
+    s: Shape<circle> = .{ .circle = 1.0 };
+    s = .empty;
+    return 0;
+}

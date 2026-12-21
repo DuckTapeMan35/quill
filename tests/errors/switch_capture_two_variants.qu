@@ -1,0 +1,17 @@
+// error: an arm that captures what's held matches one variant
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn size(s: Shape) -> f32 {
+    return switch (s) {
+        .circle, .square => |x| x,
+        .empty => 0.0,
+    };
+}
+
+fn main() -> i64 {
+    return 0;
+}

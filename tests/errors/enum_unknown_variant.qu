@@ -1,0 +1,7 @@
+// error: `Color` has no variant `purple`
+Color = enum { red, green, blue };
+
+fn main() -> i64 {
+    c: Color = .purple;
+    return 0;
+}

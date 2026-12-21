@@ -1,0 +1,13 @@
+// error: only a tagged union's arm captures what's held
+Color = enum { red, green, blue };
+
+fn score(c: Color) -> i64 {
+    return switch (c) {
+        .red => |r| 1,
+        else => 3,
+    };
+}
+
+fn main() -> i64 {
+    return 0;
+}

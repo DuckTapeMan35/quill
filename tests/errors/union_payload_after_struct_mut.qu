@@ -1,0 +1,20 @@
+// error: `w.shape.circle` can only be read while `w.shape` is `circle`, but it may be `square` or `empty`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+World = struct {
+    shape: Shape,
+};
+
+fn touch(w: &mut World) -> void {}
+
+fn main() -> i64 {
+    w: World = .{ .shape = .{ .circle = 1.0 } };
+    a: f32 = w.shape.circle;
+    touch(&mut w);
+    b: f32 = w.shape.circle;
+    return 0;
+}

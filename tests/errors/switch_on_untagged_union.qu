@@ -1,0 +1,10 @@
+// error: is an untagged union, so which variant it holds can't be told
+Raw = union { whole: i64, bits: f64 };
+
+fn main() -> i64 {
+    r: Raw = .{ .whole = 1 };
+    return switch (r) {
+        .whole => 1,
+        .bits => 2,
+    };
+}

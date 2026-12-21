@@ -1,0 +1,65 @@
+// exit: 63
+// A tagged union is its own states, one for each variant: what a variant holds is read where the value
+// is known to be that variant, after a `switch` or an `==`, and a parameter says which it takes
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+
+    pub fn area(self: Shape) -> f32 {
+        return switch (self) {
+            .circle => |r| r * r * 3.0,
+            .square => |side| side * side,
+            .empty => 0.0,
+        };
+    }
+
+    pub fn grow(self: [&mut Shape, Shape<circle>]) -> void {
+        self.circle += 1.0;
+    }
+};
+
+World = struct {
+    shape: Shape,
+};
+
+fn squared(s: [&mut Shape, Shape<_ -> square>], side: f32) -> void {
+    s.* = .{ .square = side };
+}
+
+fn emptied(s: [&mut Shape, Shape<circle -> empty>]) -> f32 {
+    r: f32 = s.circle;
+    s.* = .empty;
+    return r;
+}
+
+fn doubled(s: &mut Shape) -> void {
+    switch (s.*) {
+        .circle => |&mut r| r.* *= 2.0,
+        .square => |&mut side| side.* *= 2.0,
+        else => {},
+    }
+}
+
+fn main() -> i64 {
+    total: f32 = 0.0;
+    s: Shape = .{ .circle = 1.0 };
+    s.grow();
+    total += s.circle;
+    total += s.area();
+    squared(&mut s, 2.0);
+    total += s.square;
+    doubled(&mut s);
+    if (s == .square) {
+        total += s.square;
+    }
+    w: World = .{ .shape = .{ .circle = 3.0 } };
+    w.shape.grow();
+    total += emptied(&mut w.shape);
+    if (w.shape != .empty) {
+        return 1;
+    }
+    e: Shape = .empty;
+    total += e.area();
+    return @intFromFloat(total) + 39;
+}

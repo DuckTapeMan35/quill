@@ -675,6 +675,7 @@ fn matches(links: *const Links, op: Expr, e: Expr, any: []const []const u8, boun
                 .char => |x| eql(u8, x, e.literal.char),
                 .boolean => |x| x == e.literal.boolean,
                 .null => true,
+                .tag => |x| eql(u8, x.name, e.literal.tag.name),
             };
         },
         .field => |f| return e == .field and eql(u8, f.name, e.field.name) and matches(

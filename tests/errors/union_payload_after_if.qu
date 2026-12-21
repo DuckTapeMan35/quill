@@ -1,0 +1,18 @@
+// error: `s.circle` can only be read while `s` is `circle`, but it may be `square` or `empty`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn radius(s: Shape) -> f32 {
+    r: f32 = 0.0;
+    if (s == .circle) {
+        r = s.circle;
+    }
+    return r + s.circle;
+}
+
+fn main() -> i64 {
+    return 0;
+}

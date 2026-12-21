@@ -1,0 +1,6 @@
+// error: `a` and `b` are both 0
+Letter = enum { a, b = 0 };
+
+fn main() -> i64 {
+    return 0;
+}

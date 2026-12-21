@@ -216,6 +216,13 @@
     `for (fs) |&x|` can follow each other.
   - Structs follow Zig, without `const`, since nothing at the top of a file can change:
     `Bar = struct { x: i64 = 0, y: f64, pub fn deinit(...) -> void { ... } };`
+  - Enums and unions follow Zig too: `Color = enum { red, green, blue };`, `Op = enum(u8) { add = 1, sub };`,
+    `Shape = union(enum) { circle: f32, empty };` and the untagged `Raw = union { whole: i64, bits: f64 };`,
+    with methods inside them. `.red` is a variant of whichever enum is wanted, as is `Color.red`.
+    `@intFromEnum` and `@enumFromInt` convert, the second checked when the program runs.
+  - A `switch` on an enum or a tagged union names every variant or has `else`. An arm can capture what
+    its variant holds: `.circle => |r| ...` copies it, `|&mut r|` borrows it.
+  - C unions come in through `@cImport` as untagged unions, passed to C as C passes them.
   - Struct effects go after `struct`: `File = struct: own { fd: i64 };`.
   - Construction and cleanup are ordinary methods: `Bar.init()` and `bar.deinit()`.
   - `if` and `while` take a parenthesised condition. `try f(x);` and `f(x) catch { ... };` are expressions.
@@ -286,6 +293,9 @@
     - A value leaks only if no holder consumes it, and it's reported once however many hold it.
     - Which holders share is tracked per path, so a holder replaced in one branch still shares on the
       other.
+  - What a reference reaches stays its owner's: it can't be taken out (`d: own<*Bytes> = h.data;` with
+    `h: &Handle`) or replaced (`h.data = d;` through `&mut`), since nothing could free the old value.
+    A value given to what a `&mut` reaches is moved there, and becomes its owner's.
   @code quill
   c: own<Bar> = try alloc();
   d: own<Bar> = c;
@@ -452,6 +462,29 @@
   - `for (pair) |r|` copies each item's reference, loans included. `|&r|` and `|&mut r|` are errors.
   - Not built yet: struct fields holding arrays of references, passing one by value, returning one,
     and owned slices of references.
+
+* Variants
+  - A tagged union is also its own states, one for each variant. The checker tracks the set of variants
+    each value may be, by where it's held (`s`, `w.shape`), as it tracks an owned value's states.
+  - Giving a value sets its variant. `s == .circle`, `!=`, `&&`, `||` and each `switch` arm narrow it,
+    and `else` narrows to the rest. Where paths merge, the sets are unioned.
+  - `s.circle` is read or written only where `s` is exactly `{circle}`, so reading what a variant holds
+    never needs a check when the program runs. A value with no name, like `shapes[i]`, is given one
+    first.
+  - A parameter says which variants it takes: `Shape<circle>`, or with `&mut`, `Shape<circle -> empty>`
+    and `Shape<_ -> square>`. A call needs the first and leaves the second; the function's own body is
+    checked to end there, `&mut` with `Shape<circle>` included. A `&mut` that says nothing may come
+    back as any variant, as may a value borrowed with `&mut` into a local.
+  - A local, a parameter passed by value and a return value say one variant, which they are wherever
+    they're given a value: `s: Shape<circle>`, `-> Shape<circle>`. Every `return` is checked, through
+    `switch` and `if` arms too, and callers know the variant without checking.
+  - A tagged union can own what a variant holds; an untagged one can't hold an owned value or a
+    reference, since it never knows which field it holds. Each owned variant is tracked as its own path
+    (`n.name`), and is Null wherever the union is known to be another variant, as a null optional is:
+    in a `switch` arm, on either side of `n == .name`, after `n = .none;`, and where a parameter or a
+    return value says its variant. An arm takes what's owned out with its capture,
+    `.name => |s| alloc.free(s)`, and an arm that drops it leaks.
+  - Through a reference, a union is given a new value only where it holds nothing owned.
 
 * Errors and rollback
   - A function returns an error like Zig: `return error.TooBig;`. `error` is a keyword, so an error return is
@@ -1042,3 +1075,7 @@
   `examples/raylib` draws bouncing balls with raylib. A window there is owned, a frame has states so it
   can only be drawn on while it's open and must be ended, drawing is a spreading effect, and the frame's
   field is private.
+
+* Open questions
+  - ( ) A field saying which variant it holds, `shape: Shape<circle>`, kept by every function that
+        writes it.

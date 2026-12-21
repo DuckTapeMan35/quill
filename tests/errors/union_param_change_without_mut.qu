@@ -1,0 +1,12 @@
+// error: `s` goes from `circle` to `square`, which only a value borrowed with `&mut` can do
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn squared(s: Shape<circle -> square>) -> void {}
+
+fn main() -> i64 {
+    return 0;
+}

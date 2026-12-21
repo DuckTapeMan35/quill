@@ -1,0 +1,16 @@
+// error: `s.circle` can only be read while `s` is `circle`, but it may be `square` or `empty`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+// A `&mut` parameter that says nothing may come back as any variant
+fn changed(s: &mut Shape) -> void {}
+
+fn main() -> i64 {
+    s: Shape = .{ .circle = 1.0 };
+    changed(&mut s);
+    r: f32 = s.circle;
+    return 0;
+}

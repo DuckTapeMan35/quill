@@ -1,0 +1,28 @@
+// error: `c.name` may still be Live at exit, so it leaks
+// An arm for a variant that owns something frees what it holds, or gives it away
+Named = union(enum) {
+    name: ~[]u8,
+    none,
+};
+
+fn bytes(alloc: Allocator) -> !~[]u8 {
+    s: ~[]u8 = try alloc.alloc(u8, 2);
+    for (s) |&mut b| {
+        b.* = 0;
+    }
+    return s;
+}
+
+fn named(alloc: Allocator) -> !Named<name> {
+    s: ~[]u8 = try bytes(alloc);
+    return .{ .name = s };
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    c: Named = try named(alloc);
+    switch (c) {
+        .name => {},
+        .none => {},
+    }
+    return 0;
+}

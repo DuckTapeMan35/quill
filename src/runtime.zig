@@ -412,6 +412,10 @@ export fn quill_shift_too_far() noreturn {
     @panic("shift amount is greater than the type size");
 }
 
+export fn quill_invalid_enum() noreturn {
+    @panic("invalid enum value");
+}
+
 export fn quill_float_out_of_bounds() noreturn {
     @panic("integer part of floating point value out of bounds");
 }

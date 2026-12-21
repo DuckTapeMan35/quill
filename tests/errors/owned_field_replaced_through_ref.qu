@@ -1,0 +1,17 @@
+// error: `h.data` is reached through `h`, which only borrows it, so replacing it would leak what it owns
+Bytes = struct {
+    n: i64 = 0,
+};
+
+Handle = struct {
+    data: own<*Bytes>,
+};
+
+fn swap(h: &mut Handle, alloc: Allocator) -> !void {
+    d: own<*Bytes> = try alloc.create(Bytes);
+    h.data = d;
+}
+
+fn main() -> i64 {
+    return 0;
+}

@@ -1,0 +1,35 @@
+// exit: 1
+// A reference a variant holds is followed when a call fails, so what was written through it is undone,
+// also by a `snapshot` call, which copies what the held variant reaches before it runs
+Target = union(enum) {
+    at: &mut i64,
+    nowhere,
+};
+
+fn set(t: Target, v: i64) -> !void {
+    switch (t) {
+        .at => |p| p.* = v,
+        .nowhere => {},
+    }
+    if (v > 5) {
+        return error.TooBig;
+    }
+}
+
+fn copied(t: Target, v: i64) -> !void: [snapshot] {
+    switch (t) {
+        .at => |p| p.* = v,
+        .nowhere => {},
+    }
+    return error.Undone;
+}
+
+fn main() -> i64 {
+    n: i64 = 1;
+    t: Target = .{ .at = &mut n };
+    set(t, 7) catch {};
+    copied(t, 9) catch {};
+    nowhere: Target = .nowhere;
+    copied(nowhere, 9) catch {};
+    return n;
+}

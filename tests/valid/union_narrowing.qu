@@ -1,0 +1,71 @@
+// What a variant holds is read wherever the value is known to be that variant
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+World = struct {
+    shape: Shape,
+};
+
+fn big(s: Shape) -> bool {
+    return s == .circle && s.circle > 1.0;
+}
+
+fn small(s: Shape) -> bool {
+    return s != .circle || s.circle < 1.0;
+}
+
+fn side(s: Shape) -> f32 {
+    if (s != .square) {
+        return 0.0;
+    }
+    return s.square;
+}
+
+fn either(s: Shape) -> f32 {
+    if (s == .empty) {
+        return 0.0;
+    }
+    if (s == .circle) {
+        return s.circle;
+    } else {
+        return s.square;
+    }
+}
+
+fn last(s: Shape) -> f32 {
+    return switch (s) {
+        .circle => s.circle,
+        .square => |x| x,
+        else => 0.0,
+    };
+}
+
+fn round(s: Shape<circle>) -> f32 {
+    return s.circle;
+}
+
+fn reset(s: [&mut Shape, Shape<_ -> circle>]) -> void {
+    if (s.* == .circle) {
+        return;
+    }
+    s.* = .{ .circle = 1.0 };
+}
+
+fn main() -> i64 {
+    s: Shape = .empty;
+    i: i64 = 0;
+    while (i < 3) {
+        reset(&mut s);
+        s.circle += 1.0;
+        i += 1;
+    }
+    // The loop may not have run, as far as anything here can tell
+    reset(&mut s);
+    w: World = .{ .shape = s };
+    w.shape.circle += round(w.shape);
+    t: Shape = w.shape;
+    return @intFromFloat(t.circle + either(s) + last(s) + side(s));
+}

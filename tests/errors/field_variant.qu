@@ -1,0 +1,14 @@
+// error: `shape` says which variant of `Shape` it holds, which a field can't yet
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+World = struct {
+    shape: Shape<circle>,
+};
+
+fn main() -> i64 {
+    return 0;
+}

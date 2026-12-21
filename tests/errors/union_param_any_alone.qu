@@ -1,0 +1,12 @@
+// error: `_` stands for any variant, so `s` must say which one it ends as
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn any(s: [&mut Shape, Shape<_>]) -> void {}
+
+fn main() -> i64 {
+    return 0;
+}

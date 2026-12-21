@@ -1,0 +1,70 @@
+// Every way an owned variant is consumed, or known not to be there
+Named = union(enum) {
+    name: ~[]u8,
+    none,
+};
+
+fn bytes(alloc: Allocator) -> !~[]u8 {
+    s: ~[]u8 = try alloc.alloc(u8, 2);
+    for (s) |&mut b| {
+        b.* = 0;
+    }
+    return s;
+}
+
+fn named(alloc: Allocator) -> !Named<name> {
+    s: ~[]u8 = try bytes(alloc);
+    return .{ .name = s };
+}
+
+fn nothing() -> Named<none> {
+    return .none;
+}
+
+// Known to hold nothing owned, so there's nothing to free
+fn ignore(n: Named<none>) -> i64 {
+    return 0;
+}
+
+fn drop(n: [Named, frees], alloc: Allocator) -> void {
+    if (n != .name) {
+        return;
+    }
+    alloc.free(n.name);
+}
+
+fn filled(n: [&mut Named, Named<none -> name>], alloc: Allocator) -> !void {
+    s: ~[]u8 = try bytes(alloc);
+    n.* = .{ .name = s };
+}
+
+fn length(n: &Named) -> i64 {
+    return switch (n.*) {
+        .name => |&s| @intCast(s.len),
+        .none => 0,
+    };
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    a: Named = try named(alloc);
+    drop(a, alloc);
+    b: Named = .none;
+    try filled(&mut b, alloc);
+    total: i64 = length(&b);
+    alloc.free(b.name);
+    c: Named = try named(alloc);
+    if (c == .name) {
+        alloc.free(c.name);
+    }
+    c = .none;
+    d: Named = c;
+    e: Named<none> = nothing();
+    total += ignore(e);
+    f: Named = try named(alloc);
+    g: Named = f;
+    switch (g) {
+        .name => |x| alloc.free(x),
+        .none => {},
+    }
+    return total;
+}

@@ -1,0 +1,11 @@
+// error: `circle` of `Shape` holds a `f32`, so it's given with it
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn main() -> i64 {
+    s: Shape = .circle;
+    return 0;
+}

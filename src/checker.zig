@@ -7,6 +7,7 @@ const types = @import("types.zig");
 const defined_effects = @import("effects.zig");
 const defined_states = @import("machines.zig");
 const assigned = @import("assigned.zig");
+const variants = @import("variants.zig");
 const defined_calls = @import("calls.zig");
 
 const Allocator = std.mem.Allocator;
@@ -238,6 +239,7 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, machines: []
     try defined_states.check(arena, structs, machines, fns, &diagnostics);
     try defined_calls.check(arena, structs, fns, &diagnostics);
     try assigned.check(arena, fns, &diagnostics);
+    try variants.check(arena, structs, fns, &diagnostics);
     return diagnostics.items;
 }
 
@@ -383,7 +385,9 @@ const Checker = struct {
     fn check_fn(c: *Checker) Allocator.Error!void {
         var env: Env = .empty;
         for (c.self.params) |p| {
-            for (try c.leaves(p.effects, p.name)) |k| try env.put(c.arena, k, .just(.live));
+            const owned = try c.leaves(p.effects, p.name);
+            for (owned) |k| try env.put(c.arena, k, .just(.live));
+            if (owned.len > 0) try c.not_held(&env, p.effects, p.name);
         }
         const at_end = try c.check_block(try c.one(env), c.self.body.?);
         if (at_end.len == 0) return;
@@ -461,6 +465,18 @@ const Checker = struct {
                     try env.put(c.arena, k, .just(.null));
                 };
             },
+            // What the other variants would own isn't there; what the given one owns comes with it
+            .variant => |v| if (try c.effects_of(v.path)) |effects| if (c.tagged_union(effects)) |st| for (st.fields) |f| {
+                if (std.mem.eql(u8, f.name, v.name)) continue;
+                for (try c.leaves(f.effects, try c.print(
+                    "{s}.{s}",
+                    .{ v.path, f.name },
+                ))) |k| try env.put(
+                    c.arena,
+                    k,
+                    .just(.null),
+                );
+            },
             // `f: ~File = .{ ... };` makes a new owned value; a struct that isn't `own` gets its owned
             // values from its fields
             .build => |x| if (try c.effects_of(x)) |effects| if (has_effect(effects, "own")) {
@@ -488,6 +504,14 @@ const Checker = struct {
                     return c.one(env);
                 };
                 const plain = (try c.keys(env, x, false)).len == 0;
+                // What a reference reaches is its owner's to free, so replacing it there would leak it. A
+                // tagged union may hold nothing owned, which the variants system knows.
+                if (c.ref_name(x)) |r| if (!std.mem.eql(u8, r, x)) if (try c.effects_of(x)) |effects| {
+                    if (c.tagged_union(effects) == null and (try c.leaves(effects, x)).len > 0) try c.report(
+                        try c.print("`{s}` is reached through `{s}`, which only borrows it, so replacing it would leak what it owns", .{ x, r }),
+                        "what it owns is freed by its owner, who can give it a new value",
+                    );
+                };
                 if (c.ref_kind(x) != null or (plain and owned_around(env, x) != null)) return c.check_write_then(env, x);
                 try c.check_loans(x, true, try c.print("replace `{s}`", .{root(x)}));
                 for (try c.keys(env, x, false)) |k| {
@@ -581,8 +605,25 @@ const Checker = struct {
             try c.bind(env.*, to, c.ref_kind(k).?, k);
         }
         defer env.rebinding = null;
-        if (c.ref_kind(sh.source) != null) return;
+        if (c.ref_kind(sh.source) != null) {
+            // What a reference reaches stays its owner's: `d: own<*Bytes> = h.data;` can't take it
+            if (c.ref_name(sh.source)) |r| if (!std.mem.eql(u8, r, sh.source)) if (try c.effects_of(sh.name)) |effects| {
+                if ((try c.leaves(effects, sh.name)).len > 0) try c.report(
+                    try c.print(
+                        "`{s}` is reached through `{s}`, which only borrows it, so what it owns can't be taken out",
+                        .{ std.mem.trimEnd(u8, sh.source, ".*"), r },
+                    ),
+                    "borrow it instead, as `&` or with a `|&x|` capture",
+                );
+            };
+            return;
+        }
         try c.require_live(env.*, sh.source, action);
+        // Given to what a reference reaches, it's that place's owner's now: `n.* = .{ .name = s };`
+        if (c.ref_name(sh.name)) |r| if (!std.mem.eql(u8, r, sh.name)) {
+            if ((try c.keys(env.*, sh.source, false)).len > 0 and !try c.one_item(sh.source)) try c.consume(env, sh.source, .moved);
+            return;
+        };
         for (try c.keys(env.*, sh.source, false)) |k| {
             // Undefined items are tracked to be written, not owned, so there's nothing to share
             if (env.get(k).?.set.contains(.undefined)) continue;
@@ -778,11 +819,10 @@ const Checker = struct {
         if (declares) |x| {
             // What's given to a place reached through a reference becomes that place's, like an item in `f.* = try open();`
             const through_ref = if (c.ref_name(x)) |r| !std.mem.eql(u8, r, x) else false;
-            if (callee) |f| if (!through_ref) for (try c.leaves(f.returns, x)) |k| try env.put(
-                c.arena,
-                k,
-                .just(.live),
-            );
+            if (callee) |f| if (!through_ref) {
+                for (try c.leaves(f.returns, x)) |k| try env.put(c.arena, k, .just(.live));
+                try c.not_held(&env, f.returns, x);
+            };
             if (callee) |f| if (f.builtin) |b| if (b == .alloc and !std.mem.eql(u8, call.args[1].name(), "0")) {
                 try env.put(c.arena, try c.print("{s}[]", .{x}), .just(.undefined));
             };
@@ -916,7 +956,10 @@ const Checker = struct {
                 // Untracked values, like an i64, have nothing to check
                 .ref, .ref_mut => if (held == null) {
                     try c.require_live(env.*, x, try c.print("borrowing it for `{s}`", .{callee.name}));
-                    if (a == .ref_mut) try c.change(env, x);
+                    if (a == .ref_mut) {
+                        try c.change(env, x);
+                        try c.lent_variant(env, p.effects, x);
+                    }
                 },
             }
             const exclusive = try c.exclusive_use(env.*, a);
@@ -1198,6 +1241,59 @@ const Checker = struct {
                     deeper,
                 );
             }
+        }
+    }
+
+    // A tagged union lent with `&mut` comes back as the variant the parameter says, owning what that
+    // variant holds, or as any variant, which may each own what they hold
+    fn lent_variant(c: *Checker, env: *Env, effects: []const Effect, x: []const u8) Allocator.Error!void {
+        const st = c.tagged_union(try c.effects_of(x) orelse return) orelse return;
+        const to: ?[]const u8 = for (effects) |e| {
+            if (e.args.len == 1 and std.mem.eql(u8, e.name, st.name)) {
+                const arrow = std.mem.indexOf(u8, e.args[0], " -> ");
+                break if (arrow) |a| e.args[0][a + " -> ".len ..] else e.args[0];
+            }
+        } else null;
+        for (st.fields) |f| {
+            var state: StateSet = .just(.live);
+            if (to) |v| {
+                if (!std.mem.eql(u8, f.name, v)) state = .just(.null);
+            } else state.set.insert(.null);
+            for (try c.leaves(f.effects, try c.print("{s}.{s}", .{ x, f.name }))) |k| try env.put(c.arena, k, state);
+        }
+    }
+
+    fn tagged_union(c: *Checker, effects: []const Effect) ?StructDecl {
+        for (effects) |e| for (c.structs) |st| {
+            if (std.mem.eql(u8, st.name, e.name) and st.kind == .tagged_union) return st;
+        };
+        return null;
+    }
+
+    // `x: Named<none>`: what the other variants would own isn't there, as in a null optional. Which
+    // variant it is, the variants system makes sure of.
+    fn not_held(c: *Checker, env: *Env, effects: []const Effect, x: []const u8) Allocator.Error!void {
+        for (effects) |e| {
+            if (e.args.len != 1) continue;
+            const st = for (c.structs) |st| {
+                if (std.mem.eql(u8, st.name, e.name)) break st;
+            } else continue;
+            if (st.kind != .tagged_union) continue;
+            const arrow = std.mem.indexOf(u8, e.args[0], " -> ");
+            const held = if (arrow) |a| e.args[0][0..a] else e.args[0];
+            if (std.mem.eql(u8, held, "_")) return;
+            for (st.fields) |f| {
+                if (std.mem.eql(u8, f.name, held)) continue;
+                for (try c.leaves(f.effects, try c.print(
+                    "{s}.{s}",
+                    .{ x, f.name },
+                ))) |k| try env.put(
+                    c.arena,
+                    k,
+                    .just(.null),
+                );
+            }
+            return;
         }
     }
 
@@ -1568,6 +1664,7 @@ fn mentions(s: Stmt, x: []const u8) bool {
         .capture, .unwrap => |cp| overlaps(x, cp.source),
         .share => |sh| overlaps(x, sh.name) or overlaps(x, sh.source),
         .borrow => |b| overlaps(x, b.target),
+        .variant => |v| overlaps(x, v.path),
         .call => |call| call_mentions(call, x),
         .let_call => |let| call_mentions(let.call, x),
         .if_else => |b| block_mentions(b.then_body, x) or block_mentions(b.else_body, x),

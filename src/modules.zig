@@ -432,7 +432,7 @@ fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList([]const 
                 .public = public,
                 .at = name_node.startPoint(),
             });
-        } else if (kind_is(item, "struct_declaration")) {
+        } else if (kind_is(item, "struct_declaration") or kind_is(item, "enum_declaration") or kind_is(item, "union_declaration")) {
             try m.decls.put(arena, name, .{ .kind = .structure, .public = public });
             var j: u32 = 0;
             while (item.namedChild(j)) |member| : (j += 1) {

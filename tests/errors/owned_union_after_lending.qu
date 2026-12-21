@@ -1,0 +1,14 @@
+// error: `c.name` may still be Live at exit, so it leaks
+// A union lent with `&mut` to a parameter that doesn't say its variant may come back owning anything
+Named = union(enum) {
+    name: ~[]u8,
+    none,
+};
+
+fn touch(n: &mut Named) -> void {}
+
+fn main() -> i64 {
+    c: Named = .none;
+    touch(&mut c);
+    return 0;
+}

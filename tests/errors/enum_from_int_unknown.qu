@@ -1,0 +1,7 @@
+// error: `Op` has no variant whose value is 3
+Op = enum(u8) { add = 1, sub, mul = 10 };
+
+fn main() -> i64 {
+    o: Op = @enumFromInt(3);
+    return 0;
+}

@@ -180,6 +180,21 @@ fn lower_file(
                     .module = l.modules.of(item).id,
                 });
             },
+            .enum_declaration, .union_declaration => {
+                const owner = try l.global(item);
+                var j: u32 = 0;
+                while (item.namedChild(j)) |member| : (j += 1) {
+                    if (kind(member) != .function_declaration) continue;
+                    if (l.is_generic(member)) {
+                        try l.report(member.childByFieldName("name").?, try std.fmt.allocPrint(
+                            arena,
+                            "`{s}` is a method, which can't take a type yet",
+                            .{try l.qualified(owner, l.text(member.childByFieldName("name").?))},
+                        ));
+                    } else try fns.append(arena, try l.function(member, owner));
+                }
+                if (l.kinds.get(owner)) |decl| try structs.append(arena, decl);
+            },
             .states_declaration => {
                 var states: std.ArrayList(syntax.Machine.State) = .empty;
                 var j: u32 = 0;
@@ -203,6 +218,11 @@ const Kind = enum {
     import_declaration,
     function_declaration,
     struct_declaration,
+    enum_declaration,
+    union_declaration,
+    union_field,
+    variant,
+    enum_literal,
     states_declaration,
     bundle_declaration,
     trait_declaration,
@@ -293,6 +313,7 @@ const Lowerer = struct {
     defaulted: std.array_hash_map.String(void) = .empty,
     always_owned: std.array_hash_map.String(void) = .empty, // `File = struct: own { ... }`
     fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
+    kinds: std.array_hash_map.String(syntax.StructDecl) = .empty, // enums and unions, as they're declared
     in_scope: std.array_hash_map.String([]const u8) = .empty, // as written -> as the compiler names it
     declared: std.array_hash_map.String(u32) = .empty, // how many declarations of each name the function has
     renamed: std.AutoArrayHashMapUnmanaged(u32, []const u8) = .empty, // where a name is declared -> its name
@@ -587,10 +608,141 @@ const Lowerer = struct {
         }
     }
 
+    // As in Zig, a variant not given a value is one past the one before, and the tag type is the
+    // smallest integer that holds every value, unless it's given
+    fn enum_decl(l: *Lowerer, item: ts.Node, name: []const u8) Allocator.Error!syntax.StructDecl {
+        var variants: std.ArrayList(syntax.StructDecl.Variant) = .empty;
+        var next: i128 = 0;
+        var j: u32 = 0;
+        while (item.namedChild(j)) |member| : (j += 1) {
+            if (kind(member) != .variant) continue;
+            const variant = l.text(member.childByFieldName("name").?);
+            const value = if (member.childByFieldName("value")) |v| pattern_value(l.arena, l.text(v), kind(v)) orelse {
+                try l.report(v, try std.fmt.allocPrint(l.arena, "`{s}` is too big for an enum's value", .{l.text(v)}));
+                continue;
+            } else next;
+            for (variants.items) |earlier| {
+                if (eql(earlier.name, variant)) try l.report(member, try std.fmt.allocPrint(
+                    l.arena,
+                    "`{s}` is a variant of `{s}` twice",
+                    .{ variant, name },
+                ));
+                if (earlier.value == value) try l.report(member, try std.fmt.allocPrint(
+                    l.arena,
+                    "`{s}` and `{s}` are both {d}",
+                    .{ earlier.name, variant, value },
+                ));
+            }
+            try variants.append(l.arena, .{ .name = variant, .value = value });
+            next = value +| 1;
+        }
+        if (variants.items.len == 0) try l.report(item.childByFieldName("name").?, try std.fmt.allocPrint(
+            l.arena,
+            "`{s}` has no variants",
+            .{name},
+        ));
+        var low: i128 = 0;
+        var high: i128 = 0;
+        for (variants.items) |v| {
+            low = @min(low, v.value);
+            high = @max(high, v.value);
+        }
+        const tag: syntax.Int = if (item.childByFieldName("tag")) |t| syntax.int_types.get(l.text(t)) orelse blk: {
+            try l.report(t, try std.fmt.allocPrint(l.arena, "an enum's tag is an integer, but `{s}` isn't one", .{l.text(t)}));
+            break :blk smallest(low, high);
+        } else smallest(low, high);
+        for (variants.items) |v| if (v.value < tag.min() or v.value > tag.max()) {
+            try l.report(item, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` is {d}, which doesn't fit in `{s}`'s tag",
+                .{ v.name, v.value, name },
+            ));
+        };
+        return .{
+            .name = name,
+            .kind = .enumeration,
+            .tag = tag,
+            .variants = variants.items,
+            .module = l.modules.of(item).id,
+        };
+    }
+
+    // A tagged union's tag numbers its variants in order
+    fn union_decl(l: *Lowerer, item: ts.Node, name: []const u8) Allocator.Error!syntax.StructDecl {
+        var fields: std.ArrayList(syntax.StructField) = .empty;
+        var j: u32 = 0;
+        while (item.namedChild(j)) |member| : (j += 1) {
+            if (kind(member) != .union_field) continue;
+            const field = try l.struct_field(member);
+            for (fields.items) |earlier| if (eql(earlier.name, field.name)) {
+                try l.report(member, try std.fmt.allocPrint(l.arena, "`{s}` is a variant of `{s}` twice", .{ field.name, name }));
+            };
+            try fields.append(l.arena, field);
+        }
+        const tagged = item.childByFieldName("tagged") != null;
+        // Which variant is held decides what's freed, and only a tagged union knows
+        if (!tagged) for (fields.items) |field| for (field.effects) |e| {
+            const owned = eql(e.name, "own") or l.always_owned.contains(e.name) or std.mem.startsWith(u8, e.name, "~");
+            const lent = eql(e.name, "ref") or eql(e.name, "refmut") or std.mem.startsWith(u8, e.name, "&");
+            if (!owned and !lent) continue;
+            try l.report(item, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` of `{s}` holds {s}, but an untagged union never knows which field it holds",
+                .{ field.name, name, if (owned) "an owned value" else "a reference" },
+            ));
+            break;
+        };
+        if (fields.items.len == 0) try l.report(item.childByFieldName("name").?, try std.fmt.allocPrint(
+            l.arena,
+            "`{s}` has no variants",
+            .{name},
+        ));
+        if (tagged and fields.items.len > 64) try l.report(item.childByFieldName("name").?, try std.fmt.allocPrint(
+            l.arena,
+            "`{s}` has more than 64 variants, which a tagged union can't yet",
+            .{name},
+        ));
+        if (!tagged) for (fields.items) |f| if (f.effects.len == 0) {
+            try l.report(item, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` of `{s}` holds nothing, which only a tagged union's variant can",
+                .{ f.name, name },
+            ));
+        };
+        return .{
+            .name = name,
+            .kind = if (tagged) .tagged_union else .untagged_union,
+            .tag = if (tagged) smallest(0, @intCast(@max(fields.items.len, 1) - 1)) else null,
+            .fields = fields.items,
+            .module = l.modules.of(item).id,
+        };
+    }
+
+    // `Color.red` and `Shape.empty` name a variant, as `.red` does
+    fn variant_named(l: *Lowerer, node: ts.Node) Allocator.Error!?syntax.Expr.Tag {
+        const owner = node.childByFieldName("value").?;
+        if (!is_path(owner) or l.var_of(owner) != null) return null;
+        if (kind(owner) == .identifier and l.in_scope.contains(l.text(owner))) return null;
+        const found = try l.modules.resolve(l.arena, l.modules.of(node), l.text(owner)) orelse return null;
+        if (found != .structure) return null;
+        const decl = l.kinds.get(found.structure) orelse return null;
+        if (!decl.is_enum_like()) return null;
+        const name = l.text(node.childByFieldName("field").?);
+        return if (decl.variant_index(name) != null) .{ .name = name, .of = found.structure } else null;
+    }
+
     // Before any body, so a method can be called above where its struct is declared
     fn collect_structs(l: *Lowerer, root: ts.Node) Allocator.Error!void {
         var i: u32 = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
+            if (kind(item) == .enum_declaration or kind(item) == .union_declaration) {
+                const name = try l.global(item);
+                try l.types.put(l.arena, name, {});
+                const decl = if (kind(item) == .enum_declaration) try l.enum_decl(item, name) else try l.union_decl(item, name);
+                try l.kinds.put(l.arena, name, decl);
+                try l.fields.put(l.arena, name, decl.fields);
+                continue;
+            }
             if (kind(item) != .struct_declaration) continue;
             const name = try l.global(item);
             try l.types.put(l.arena, name, {});
@@ -611,7 +763,7 @@ const Lowerer = struct {
         }
         i = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
-            if (kind(item) != .struct_declaration) continue;
+            if (kind(item) != .struct_declaration and kind(item) != .enum_declaration and kind(item) != .union_declaration) continue;
             const owner = try l.global(item);
             var j: u32 = 0;
             while (item.namedChild(j)) |member| : (j += 1) {
@@ -934,12 +1086,16 @@ const Lowerer = struct {
                 try l.uses.append(l.arena, .{ .condition = condition });
                 try out.append(l.arena, .{ .evaluate = .{ .value = condition } });
                 try l.reads(out, node.childByFieldName("condition").?);
+                var then_body: std.ArrayList(Stmt) = .empty;
                 var else_body: std.ArrayList(Stmt) = .empty;
+                try l.narrowing(&then_body, node.childByFieldName("condition").?, true);
+                try l.narrowing(&else_body, node.childByFieldName("condition").?, false);
+                try then_body.appendSlice(l.arena, try l.block(node.childByFieldName("consequence").?));
                 if (node.childByFieldName("alternative")) |alternative| try l.statement(&else_body, alternative);
                 try out.append(l.arena, .{ .if_else = .{
-                    .condition = condition,
-                    .then_body = try l.block(node.childByFieldName("consequence").?),
+                    .then_body = then_body.items,
                     .else_body = else_body.items,
+                    .condition = condition,
                 } });
             },
             .while_statement => {
@@ -1047,8 +1203,18 @@ const Lowerer = struct {
         var tried: std.ArrayList(ts.Node) = .empty;
         var bodies: std.ArrayList([]const Stmt) = .empty;
         var otherwise: ?[]const Stmt = null;
+        var named: std.ArrayList([]const u8) = .empty;
+        for (arms) |arm| try named.appendSlice(l.arena, try l.arm_variants(arm));
         for (arms) |arm| {
-            const body = try l.choice_arm(arm.childByFieldName("body").?, target);
+            const outer = l.in_scope.count();
+            var captured: std.ArrayList(Stmt) = .empty;
+            if (arm.childByFieldName("default") != null) {
+                try l.not_held(&captured, subject, named.items, false);
+            } else try l.not_held(&captured, subject, try l.arm_variants(arm), true);
+            try l.arm_capture(&captured, subject, arm);
+            try captured.appendSlice(l.arena, try l.choice_arm(arm.childByFieldName("body").?, target));
+            l.in_scope.shrinkRetainingCapacity(outer);
+            const body = captured.items;
             if (arm.childByFieldName("default") != null) {
                 otherwise = body;
             } else {
@@ -1084,10 +1250,16 @@ const Lowerer = struct {
             try l.uses.append(l.arena, .{ .condition = c });
             try l.reads(out, condition);
             if (replace) |r| try out.append(l.arena, r);
+            var then_body: std.ArrayList(Stmt) = .empty;
+            var else_body: std.ArrayList(Stmt) = .empty;
+            try l.narrowing(&then_body, condition, true);
+            try l.narrowing(&else_body, condition, false);
+            try then_body.appendSlice(l.arena, try l.choice_arm(consequence, target));
+            try else_body.appendSlice(l.arena, try l.choice_arm(alternative, target));
             return out.append(l.arena, .{ .if_else = .{
                 .condition = c,
-                .then_body = try l.choice_arm(consequence, target),
-                .else_body = try l.choice_arm(alternative, target),
+                .then_body = then_body.items,
+                .else_body = else_body.items,
             } });
         };
         try l.uses.append(l.arena, .{ .unwrap = c });
@@ -1124,6 +1296,7 @@ const Lowerer = struct {
     fn switch_arms(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const ts.Node {
         var arms: std.ArrayList(ts.Node) = .empty;
         var seen: std.AutoHashMapUnmanaged(i128, void) = .empty;
+        var tags: std.ArrayList(ts.Node) = .empty;
         var defaults: usize = 0;
         var booleans: u2 = 0;
         var i: u32 = 0;
@@ -1144,22 +1317,245 @@ const Lowerer = struct {
                     try l.report(pattern, "an error is only matched by a `switch` in a `catch`");
                     return null;
                 }
+                if (kind(pattern) == .enum_literal) {
+                    for (tags.items) |earlier| if (eql(l.text(earlier), l.text(pattern))) {
+                        try l.report(pattern, try std.fmt.allocPrint(
+                            l.arena,
+                            "`{s}` is matched by more than one arm",
+                            .{l.text(pattern)},
+                        ));
+                        return null;
+                    };
+                    try tags.append(l.arena, pattern);
+                    continue;
+                }
                 const v = pattern_value(l.arena, l.text(pattern), kind(pattern)) orelse {
                     try l.report(pattern, try std.fmt.allocPrint(l.arena, "`{s}` is too big to match", .{l.text(pattern)}));
                     return null;
                 };
                 if (kind(pattern) == .boolean) booleans |= @as(u2, 1) << @intCast(v);
                 if ((try seen.fetchPut(l.arena, v, {})) != null) {
-                    try l.report(pattern, try std.fmt.allocPrint(l.arena, "`{s}` is matched by more than one arm", .{l.text(pattern)}));
+                    try l.report(pattern, try std.fmt.allocPrint(
+                        l.arena,
+                        "`{s}` is matched by more than one arm",
+                        .{l.text(pattern)},
+                    ));
                     return null;
                 }
             }
         }
+        if (tags.items.len > 0) return if (try l.variants_covered(
+            node,
+            tags.items,
+            defaults > 0,
+            seen.count() > 0,
+        )) arms.items else null;
         if (!l.defining and defaults == 0 and booleans != 3) {
             try l.report(node, "this `switch` needs an `else` arm, for the values no arm names");
             return null;
         }
         return arms.items;
+    }
+
+    // A `switch` on an enum or a tagged union names its variants, and every one unless it has `else`
+    fn variants_covered(l: *Lowerer, node: ts.Node, tags: []const ts.Node, otherwise: bool, numbers: bool) Allocator.Error!bool {
+        if (numbers) {
+            try l.report(node, "this `switch` matches both variants and numbers");
+            return false;
+        }
+        const subject = node.childByFieldName("value").?;
+        const owner = try l.value_var(subject) orelse {
+            try l.report(subject, "this `switch` matches variants, but which enum or union this is can't be told here");
+            return false;
+        };
+        const decl = l.kinds.get(owner.type) orelse {
+            try l.report(subject, try std.fmt.allocPrint(
+                l.arena,
+                "this `switch` matches variants, but a `{s}` has none",
+                .{owner.type},
+            ));
+            return false;
+        };
+        if (!decl.is_enum_like()) {
+            try l.report(subject, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` is an untagged union, so which variant it holds can't be told",
+                .{decl.name},
+            ));
+            return false;
+        }
+        for (tags) |t| if (decl.variant_index(l.text(t.childByFieldName("name").?)) == null) {
+            try l.report(t, try std.fmt.allocPrint(l.arena, "`{s}` has no variant `{s}`", .{
+                decl.name,
+                l.text(t.childByFieldName("name").?),
+            }));
+            return false;
+        };
+        if (otherwise or l.defining) return true;
+        var missing: std.ArrayList([]const u8) = .empty;
+        for (try decl.variant_names(l.arena)) |v| {
+            for (tags) |t| {
+                if (eql(l.text(t.childByFieldName("name").?), v)) break;
+            } else try missing.append(l.arena, try std.fmt.allocPrint(l.arena, "`.{s}`", .{v}));
+        }
+        if (missing.items.len == 0) return true;
+        try l.report(node, try std.fmt.allocPrint(l.arena, "this `switch` leaves out {s}, so it needs an arm for {s} or an `else`", .{
+            try std.mem.join(l.arena, ", ", missing.items),
+            if (missing.items.len == 1) "it" else "them",
+        }));
+        return false;
+    }
+
+    // The variants an arm matches: `.circle, .square =>`
+    fn arm_variants(l: *Lowerer, arm: ts.Node) Allocator.Error![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
+        var i: u32 = 0;
+        while (arm.namedChild(i)) |p| : (i += 1) {
+            if (!eql(arm.fieldNameForNamedChild(i) orelse "", "pattern") or kind(p) != .enum_literal) continue;
+            try out.append(l.arena, l.text(p.childByFieldName("name").?));
+        }
+        return out.items;
+    }
+
+    // Where a tagged union is known to be only some variants, what the others would own isn't there,
+    // as it isn't in a null optional, so the ownership checker has nothing in them to free. `held`: the
+    // variants it may be; otherwise the ones it isn't.
+    fn not_held(l: *Lowerer, out: *std.ArrayList(Stmt), subject: ts.Node, variants: []const []const u8, held: bool) Allocator.Error!void {
+        const at = try l.path_of(subject) orelse return;
+        const owner = try l.value_var(subject) orelse return;
+        if (owner.is_ref) return;
+        const decl = l.kinds.get(owner.type) orelse return;
+        if (decl.kind != .tagged_union) return;
+        for (decl.fields) |f| {
+            if (f.effects.len == 0) continue;
+            const listed = for (variants) |v| {
+                if (eql(v, f.name)) break true;
+            } else false;
+            if (listed == held) continue;
+            try out.append(l.arena, .{ .none = try std.fmt.allocPrint(l.arena, "{s}.{s}", .{ at, f.name }) });
+        }
+    }
+
+    // `s == .circle` holds only where `s` is `circle`, and `s != .circle` where it isn't
+    fn narrowing(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, holds: bool) Allocator.Error!void {
+        switch (kind(node)) {
+            .parenthesized_expression => return l.narrowing(out, node.namedChild(0).?, holds),
+            .unary_expression => if (eql(l.text(node.childByFieldName("operator").?), "!")) {
+                return l.narrowing(out, node.childByFieldName("value").?, !holds);
+            },
+            .binary_expression => {
+                const op = l.text(node.childByFieldName("operator").?);
+                const left = node.childByFieldName("left").?;
+                const right = node.childByFieldName("right").?;
+                if (eql(op, "&&") and holds or eql(op, "||") and !holds) {
+                    try l.narrowing(out, left, holds);
+                    return l.narrowing(out, right, holds);
+                }
+                if (!eql(op, "==") and !eql(op, "!=")) return;
+                const tag, const subject = if (try l.tag_named(right)) |t| .{
+                    t,
+                    left,
+                } else if (try l.tag_named(left)) |t| .{
+                    t,
+                    right,
+                } else return;
+                return l.not_held(out, subject, &.{tag}, eql(op, "==") == holds);
+            },
+            else => {},
+        }
+    }
+
+    fn tag_named(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
+        if (kind(node) == .enum_literal) return l.text(node.childByFieldName("name").?);
+        if (kind(node) == .field_expression) if (try l.variant_named(node)) |v| return v.name;
+        return null;
+    }
+
+    // `.circle => |r| ...`: `r` is what the variant holds, as if `r: f32 = s.circle;` began the arm, or
+    // it borrows it with `|&r|` and `|&mut r|`. It's in scope until the caller shrinks `in_scope`.
+    fn arm_capture(l: *Lowerer, out: *std.ArrayList(Stmt), subject: ts.Node, arm: ts.Node) Allocator.Error!void {
+        const capture = arm.childByFieldName("capture") orelse return;
+        var pattern: ?ts.Node = null;
+        var count: usize = 0;
+        var i: u32 = 0;
+        while (arm.namedChild(i)) |p| : (i += 1) {
+            if (!eql(arm.fieldNameForNamedChild(i) orelse "", "pattern")) continue;
+            pattern = p;
+            count += 1;
+        }
+        if (count != 1 or kind(pattern.?) != .enum_literal) return l.report(capture, "an arm that captures what's held matches one variant");
+        const variant = l.text(pattern.?.childByFieldName("name").?);
+        const owner = try l.value_var(subject) orelse return l.report(capture, "what this arm captures can't be told here");
+        const decl = l.kinds.get(owner.type) orelse return l.report(capture, "only a tagged union's arm captures what's held");
+        if (decl.kind != .tagged_union) return l.report(capture, "only a tagged union's arm captures what's held");
+        const field = decl.fields[decl.variant_index(variant) orelse return];
+        if (field.effects.len == 0) return l.report(capture, try std.fmt.allocPrint(
+            l.arena,
+            "`{s}` holds nothing to capture",
+            .{variant},
+        ));
+        const inner = if (kind(subject) == .dereference_expression) subject.childByFieldName("value").? else subject;
+        const named = is_path(inner) or kind(inner) == .self;
+        if (!named) return l.report(subject, "to capture what a variant holds, `switch` on a name: give the value one first");
+        const name_node = capture.childByFieldName("name").?;
+        try l.introduce(name_node);
+        const name = l.text(name_node);
+        const read = try l.arena.create(Expr.Field);
+        read.* = .{ .value = try l.expr(subject), .name = variant };
+        const at = name_node.startByte();
+        if (capture.childByFieldName("borrow") == null) {
+            try l.locals.append(l.arena, .{
+                .name = name,
+                .effects = field.effects,
+                .value = .{ .field = read },
+                .at = at,
+            });
+            try l.declare(name, field.effects);
+            try out.append(l.arena, .{ .evaluate = .{
+                .value = .{ .field = read },
+                .into = name,
+                .declares = true,
+            } });
+            // What's owned is taken out, as `r: ~[]u8 = s.name;` would take it
+            const source = try l.path_of(subject) orelse return l.reads(out, subject);
+            return out.append(l.arena, .{ .share = .{
+                .name = name,
+                .source = try std.fmt.allocPrint(l.arena, "{s}.{s}", .{ source, variant }),
+            } });
+        }
+        // `|&s|` on a `~[]u8` lends the bytes, as `&s.name` would
+        const only = field.effects[0];
+        const lent = if (field.effects.len != 1) null else if (only.args.len == 0) only.name else if (eql(
+            only.name,
+            "own",
+        ) and only.args.len == 1) only.args[0] else null;
+        const held = lent orelse return l.report(capture, "borrowing what this variant holds isn't built yet");
+        const exclusive = for (0..capture.namedChildCount()) |c| {
+            if (kind(capture.namedChild(@intCast(c)).?) == .mutable) break true;
+        } else false;
+        const effects = try l.arena.dupe(Effect, &.{.{
+            .name = if (exclusive) "refmut" else "ref",
+            .args = try l.arena.dupe([]const u8, &.{held}),
+        }});
+        const borrowed = try l.arena.create(Expr.Borrowed);
+        borrowed.* = .{ .value = .{ .field = read }, .exclusive = exclusive };
+        try l.locals.append(l.arena, .{
+            .name = name,
+            .effects = effects,
+            .value = .{ .borrow = borrowed },
+            .at = at,
+        });
+        try l.declare(name, effects);
+        try out.append(l.arena, .{ .evaluate = .{
+            .value = .{ .borrow = borrowed },
+            .into = name,
+            .declares = true,
+        } });
+        try out.append(l.arena, .{ .borrow = .{
+            .ref = name,
+            .target = root_name(l, subject).?,
+            .exclusive = exclusive,
+        } });
     }
 
     fn patterns(l: *Lowerer, arm: ts.Node) Allocator.Error![]const Expr {
@@ -1194,7 +1590,11 @@ const Lowerer = struct {
             if (kind(arm) != .switch_arm) continue;
             const body = arm.childByFieldName("body").?;
             const giving = gives and kind(body) != .block and kind(body) != .arm_return;
+            // A capture is named as it is in the arm
+            const outer = l.in_scope.count();
+            if (arm.childByFieldName("capture")) |c| try l.introduce(c.childByFieldName("name").?);
             try arms.append(l.arena, .{ .patterns = try l.patterns(arm), .gives = if (giving) try l.expr(body) else null });
+            l.in_scope.shrinkRetainingCapacity(outer);
         }
         const c = try l.arena.create(Expr.Choice);
         c.* = .{ .value = try l.expr(node.childByFieldName("value").?), .arms = arms.items };
@@ -1450,6 +1850,13 @@ const Lowerer = struct {
             return true;
         }
 
+        // `.none` and `Named.none` are one variant of a union
+        if (l.union_at(x) != null) if (try l.tag_named(value)) |tag| {
+            if (replace) |r| try out.append(l.arena, r);
+            try out.append(l.arena, .{ .variant = .{ .path = x, .name = tag } });
+            return true;
+        };
+
         switch (kind(value)) {
             .borrow_expression => {
                 const target = root_name(l, value.childByFieldName("value").?) orelse return false;
@@ -1489,6 +1896,13 @@ const Lowerer = struct {
                 if (replace) |r| try out.append(l.arena, r);
                 try out.append(l.arena, .{ .build = x });
                 try l.literal_fields(out, x, value);
+                // `.{ .name = s }` is one variant of a union
+                if (l.union_at(x) != null) if (value.namedChild(0)) |only| if (kind(only) == .field_initializer) {
+                    try out.append(l.arena, .{ .variant = .{
+                        .path = x,
+                        .name = l.text(only.childByFieldName("name").?),
+                    } });
+                };
                 return true;
             },
             // Every item of `.{ a, b }` is given to `x[]`, which stands for all of them
@@ -1557,7 +1971,7 @@ const Lowerer = struct {
         const value = node.namedChild(0) orelse return out.append(l.arena, .ret);
         if (kind(value) != .error_value) {
             try l.uses.append(l.arena, .{ .ret = try l.expr(value) });
-            try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(value) } });
+            try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(value), .returns = true } });
         }
         switch (kind(value)) {
             .error_value => return out.append(l.arena, .{ .ret_error = l.text(value.childByFieldName("name").?) }),
@@ -1571,6 +1985,8 @@ const Lowerer = struct {
                 try l.index_reads(out, value);
                 return out.append(l.arena, .{ .ret_value = x });
             },
+            // `return .none;` gives a variant that holds nothing
+            .enum_literal => return out.append(l.arena, .{ .ret_value = l.text(value) }),
             // `return .{ .data = p };` builds the value under its own text, then gives it away
             .struct_literal => {
                 try l.literal_fields(out, l.text(value), value);
@@ -1635,7 +2051,7 @@ const Lowerer = struct {
                         // Its temporaries are made only where the call failed, as an arm's would be
                         if (temporaries.items.len > 0) c.on_error = .{ .cases = try l.replaced_by(handler, target) };
                     },
-                    .integer, .float, .string, .char, .boolean, .null => c.on_error = .{ .replace = null },
+                    .integer, .float, .string, .char, .boolean, .null, .enum_literal => c.on_error = .{ .replace = null },
                     .switch_expression => {
                         try l.report(handler, "a `switch` on the error needs it caught: `catch |e| switch (e) { ... }`");
                         return null;
@@ -2259,6 +2675,21 @@ const Lowerer = struct {
         return if (l.always_owned.contains(name)) try std.fmt.allocPrint(l.arena, "~{s}", .{name}) else name;
     }
 
+    // The tagged union held at a path like `w.shape`, or `n.*` through a reference
+    fn union_at(l: *Lowerer, path: []const u8) ?syntax.StructDecl {
+        var parts = std.mem.splitScalar(u8, path, '.');
+        var at = l.vars.get(parts.first()) orelse return null;
+        while (parts.next()) |part| {
+            if (eql(part, "*")) continue;
+            const field = for (l.fields.get(at.type) orelse return null) |f| {
+                if (eql(f.name, part)) break f;
+            } else return null;
+            at = l.type_of(field.effects) orelse return null;
+        }
+        const decl = l.kinds.get(at.type) orelse return null;
+        return if (decl.kind == .tagged_union) decl else null;
+    }
+
     // With `data: own<*Bytes>`, `buf.data` is a `Bytes`
     fn var_of(l: *Lowerer, node: ts.Node) ?Var {
         switch (kind(node)) {
@@ -2326,6 +2757,10 @@ const Lowerer = struct {
             .call_expression => return l.returned(node),
             .try_expression, .catch_expression => return l.value_var(node.childByFieldName("value").?),
             .parenthesized_expression => return l.value_var(node.namedChild(0).?),
+            .dereference_expression => {
+                const of = try l.value_var(node.childByFieldName("value").?) orelse return null;
+                return .{ .type = of.type, .is_ref = false };
+            },
             else => return l.var_of(node),
         }
     }
@@ -2402,8 +2837,8 @@ const Lowerer = struct {
     fn reads(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         switch (kind(node)) {
             .identifier, .self => try out.append(l.arena, .{ .read = l.text(node) }),
-            .integer, .float, .string, .char, .boolean, .null, .error_value, .comment => {},
-            .field_expression, .index_expression, .dereference_expression => if (try l.path_of(node)) |x| {
+            .integer, .float, .string, .char, .boolean, .null, .error_value, .comment, .enum_literal => {},
+            .field_expression, .index_expression, .dereference_expression => if (kind(node) == .field_expression and try l.variant_named(node) != null) {} else if (try l.path_of(node)) |x| {
                 try l.index_reads(out, node);
                 try out.append(l.arena, .{ .read = x });
             } else {
@@ -2476,8 +2911,10 @@ const Lowerer = struct {
                 return .{ .unary = negated };
             },
             .null => return .{ .literal = .null },
+            .enum_literal => return .{ .literal = .{ .tag = .{ .name = l.text(node.childByFieldName("name").?) } } },
             .parenthesized_expression => return l.expr(node.namedChild(0).?),
             .field_expression => {
+                if (try l.variant_named(node)) |variant| return .{ .literal = .{ .tag = variant } };
                 const field = try l.arena.create(Expr.Field);
                 field.* = .{
                     .value = try l.expr(node.childByFieldName("value").?),
@@ -2976,6 +3413,8 @@ const conversions = std.StaticStringMap(Expr.Conversion.To).initComptime(.{
     .{ "@intFromPtr", .int_from_ptr },
     .{ "@intCast", .int_cast },
     .{ "@floatCast", .float_cast },
+    .{ "@intFromEnum", .int_from_enum },
+    .{ "@enumFromInt", .enum_from_int },
 });
 
 fn is_path(node: ts.Node) bool {
@@ -3127,4 +3566,16 @@ fn first_argument(call_node: ts.Node) ?ts.Node {
         if (kind(a) != .comment) return a;
     }
     return null;
+}
+
+// The fewest bits that hold `low` to `high`, one at least, and unsigned when nothing is below zero
+fn smallest(low: i128, high: i128) syntax.Int {
+    var bits: u16 = 1;
+    if (low >= 0) {
+        while (bits < 127 and (@as(i128, 1) << @intCast(bits)) - 1 < high) bits += 1;
+        return .{ .bits = bits, .signed = false };
+    }
+    bits = 2;
+    while (bits < 127 and (-(@as(i128, 1) << @intCast(bits - 1)) > low or (@as(i128, 1) << @intCast(bits - 1)) - 1 < high)) bits += 1;
+    return .{ .bits = bits, .signed = true };
 }

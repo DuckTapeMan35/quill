@@ -1,0 +1,18 @@
+// error: `s.square` can only be read while `s` is `square`, but it may be `circle`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn side(s: Shape) -> f32 {
+    return switch (s) {
+        .circle => s.square,
+        .square => |x| x,
+        .empty => 0.0,
+    };
+}
+
+fn main() -> i64 {
+    return 0;
+}

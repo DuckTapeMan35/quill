@@ -1,0 +1,16 @@
+// Through a reference, a union is given a value where it holds nothing owned
+Named = union(enum) {
+    name: ~[]u8,
+    none,
+};
+
+fn fill(n: &mut Named, s: [~[]u8, moves]) -> !void {
+    if (n.* != .none) {
+        return error.Full;
+    }
+    n.* = .{ .name = s };
+}
+
+fn main() -> i64 {
+    return 0;
+}

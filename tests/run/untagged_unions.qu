@@ -1,0 +1,8 @@
+// exit: 23
+// An untagged union keeps no tag: every field is the same bytes, read as that field's type
+Raw = union { whole: i64, bits: f64 };
+
+fn main() -> i64 {
+    r: Raw = .{ .bits = 1.0 };
+    return (r.whole >> 52) - 1000;
+}

@@ -1,0 +1,22 @@
+// error: `grown` needs `s` to be `circle`, but it may be `square`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn grown(s: [&mut Shape, Shape<circle>]) -> void {
+    s.circle *= 2.0;
+}
+
+fn squared(s: [&mut Shape, Shape<_ -> square>]) -> void {
+    s.* = .{ .square = 1.0 };
+}
+
+fn main() -> i64 {
+    s: Shape = .{ .circle = 1.0 };
+    grown(&mut s);
+    squared(&mut s);
+    grown(&mut s);
+    return 0;
+}

@@ -826,6 +826,7 @@ pub fn same(op: Expr, e: Expr, symbol: []const u8, target: []const u8) bool {
                 .char => |x| eql(u8, x, e.literal.char),
                 .boolean => |x| x == e.literal.boolean,
                 .null => true,
+                .tag => |x| eql(u8, x.name, e.literal.tag.name),
             };
         },
         .field => |f| return e == .field and eql(
@@ -964,6 +965,7 @@ fn write_expr(x: Shown, w: *std.Io.Writer) std.Io.Writer.Error!void {
             .integer, .float, .string, .char => |text| try w.writeAll(text),
             .boolean => |b| try w.writeAll(if (b) "true" else "false"),
             .null => try w.writeAll("null"),
+            .tag => |t| if (t.of) |of| try w.print("{s}.{s}", .{ of, t.name }) else try w.print(".{s}", .{t.name}),
         },
         .field => |f| try w.print("{f}.{s}", .{ fmt_shown(sub(f.value, x)), f.name }),
         .borrow => |b| try w.print("&{s}{f}", .{ if (b.exclusive) "mut " else "", fmt_shown(sub(b.value, x)) }),

@@ -1,0 +1,17 @@
+// error: `empty` holds nothing to capture
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn size(s: Shape) -> f32 {
+    return switch (s) {
+        .circle, .square => 1.0,
+        .empty => |e| 0.0,
+    };
+}
+
+fn main() -> i64 {
+    return 0;
+}

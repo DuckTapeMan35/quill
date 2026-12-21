@@ -1,0 +1,13 @@
+// error: `n` may be `name`, which owns what it holds, and it's only borrowed here, so replacing it would leak that
+Named = union(enum) {
+    name: ~[]u8,
+    none,
+};
+
+fn clear(n: &mut Named) -> void {
+    n.* = .none;
+}
+
+fn main() -> i64 {
+    return 0;
+}

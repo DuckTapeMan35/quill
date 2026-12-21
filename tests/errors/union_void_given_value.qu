@@ -1,0 +1,11 @@
+// error: `empty` of `Shape` holds nothing, so it's given as `.empty`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn main() -> i64 {
+    s: Shape = .{ .empty = 1.0 };
+    return 0;
+}

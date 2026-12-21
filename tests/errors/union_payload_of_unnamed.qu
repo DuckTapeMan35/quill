@@ -1,0 +1,12 @@
+// error: what `circle` holds is only read from a name, where which variant it is is known
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn main() -> i64 {
+    shapes: [2]Shape = .{ .{ .circle = 1.0 }, .empty };
+    r: f32 = shapes[0].circle;
+    return 0;
+}

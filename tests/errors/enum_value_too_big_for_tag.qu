@@ -1,0 +1,6 @@
+// error: `big` is 300, which doesn't fit in `Small`'s tag
+Small = enum(u8) { little, big = 300 };
+
+fn main() -> i64 {
+    return 0;
+}

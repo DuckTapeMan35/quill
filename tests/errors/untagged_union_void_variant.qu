@@ -1,0 +1,6 @@
+// error: `nothing` of `Raw` holds nothing, which only a tagged union's variant can
+Raw = union { whole: i64, nothing };
+
+fn main() -> i64 {
+    return 0;
+}

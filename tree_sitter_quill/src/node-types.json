@@ -84,6 +84,10 @@
           "named": true
         },
         {
+          "type": "enum_literal",
+          "named": true
+        },
+        {
           "type": "error_value",
           "named": true
         },
@@ -199,6 +203,10 @@
           "named": true
         },
         {
+          "type": "enum_literal",
+          "named": true
+        },
+        {
           "type": "error_value",
           "named": true
         },
@@ -311,6 +319,10 @@
         },
         {
           "type": "dereference_expression",
+          "named": true
+        },
+        {
+          "type": "enum_literal",
           "named": true
         },
         {
@@ -479,6 +491,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -586,6 +602,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -755,6 +775,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -862,6 +886,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -978,6 +1006,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -1169,6 +1201,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -1342,6 +1378,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -1573,6 +1613,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -1739,6 +1783,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -1846,6 +1894,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -2008,6 +2060,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -2125,6 +2181,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -2368,6 +2428,72 @@
     }
   },
   {
+    "type": "enum_declaration",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "tag": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "visibility": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "pub",
+            "named": false
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "function_declaration",
+          "named": true
+        },
+        {
+          "type": "variant",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "enum_literal",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "error_value",
     "named": true,
     "fields": {
@@ -2425,6 +2551,10 @@
         },
         {
           "type": "dereference_expression",
+          "named": true
+        },
+        {
+          "type": "enum_literal",
           "named": true
         },
         {
@@ -2594,6 +2724,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -2758,6 +2892,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -2881,6 +3019,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -3017,6 +3159,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -3196,6 +3342,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -3316,6 +3466,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -3423,6 +3577,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -3563,6 +3721,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -3728,6 +3890,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -3839,6 +4005,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -4013,6 +4183,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -4120,6 +4294,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -4302,6 +4480,10 @@
           "named": true
         },
         {
+          "type": "enum_literal",
+          "named": true
+        },
+        {
           "type": "error_value",
           "named": true
         },
@@ -4417,6 +4599,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -4524,6 +4710,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -4705,6 +4895,10 @@
           "named": true
         },
         {
+          "type": "enum_literal",
+          "named": true
+        },
+        {
           "type": "error_value",
           "named": true
         },
@@ -4808,6 +5002,10 @@
           "named": true
         },
         {
+          "type": "enum_declaration",
+          "named": true
+        },
+        {
           "type": "extern_function",
           "named": true
         },
@@ -4829,6 +5027,10 @@
         },
         {
           "type": "trait_declaration",
+          "named": true
+        },
+        {
+          "type": "union_declaration",
           "named": true
         }
       ]
@@ -5060,6 +5262,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -5129,6 +5335,16 @@
           }
         ]
       },
+      "capture": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "capture",
+            "named": true
+          }
+        ]
+      },
       "default": {
         "multiple": false,
         "required": false,
@@ -5149,6 +5365,10 @@
           },
           {
             "type": "char",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -5209,6 +5429,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -5451,6 +5675,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -5600,6 +5828,10 @@
             "named": true
           },
           {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
             "type": "error_value",
             "named": true
           },
@@ -5672,6 +5904,130 @@
     }
   },
   {
+    "type": "union_declaration",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "tagged": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "enum",
+            "named": false
+          }
+        ]
+      },
+      "visibility": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "pub",
+            "named": false
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "function_declaration",
+          "named": true
+        },
+        {
+          "type": "union_field",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "union_field",
+    "named": true,
+    "fields": {
+      "effects": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "effect",
+            "named": true
+          },
+          {
+            "type": "effect_list",
+            "named": true
+          },
+          {
+            "type": "nullable_marker",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "nullable": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "nullable_marker",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "variant",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "integer",
+            "named": true
+          },
+          {
+            "type": "negative",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "while_statement",
     "named": true,
     "fields": {
@@ -5723,6 +6079,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -5837,6 +6197,10 @@
           },
           {
             "type": "dereference_expression",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
             "named": true
           },
           {
@@ -6101,6 +6465,10 @@
     "named": false
   },
   {
+    "type": "enum",
+    "named": false
+  },
+  {
     "type": "error",
     "named": false
   },
@@ -6199,6 +6567,10 @@
   {
     "type": "undefined",
     "named": true
+  },
+  {
+    "type": "union",
+    "named": false
   },
   {
     "type": "while",

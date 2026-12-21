@@ -1,0 +1,17 @@
+// error: `emptied` says `s` ends as `empty`, but it can return while it's `circle`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn emptied(s: [&mut Shape, Shape<circle -> empty>], keep: bool) -> void {
+    if (keep) {
+        return;
+    }
+    s.* = .empty;
+}
+
+fn main() -> i64 {
+    return 0;
+}

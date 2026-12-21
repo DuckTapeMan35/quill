@@ -38,4 +38,15 @@ Big abi_from_longs(long a, long b, long c, long d, Pair p) {
 }
 Point abi_mirrored(Point p) { return (Point){p.y, p.x}; }
 int abi_either(Either e) { return e.whole; }
+float abi_number(Number n) { return n.g * 2.0f; }
+Wide abi_widened(Wide w) {
+  w.f[2] += 1.0f;
+  w.f[0] += 2.0f;
+  return w;
+}
+Number abi_number_of(float f) {
+  Number n;
+  n.f = f + 1.0f;
+  return n;
+}
 int abi_flags(Flags f) { return f.ready + f.done; }

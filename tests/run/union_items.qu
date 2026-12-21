@@ -1,0 +1,27 @@
+// exit: 5
+// An item of a list is narrowed once it has a name, as a loop's capture or a local
+Shape = union(enum) {
+    circle: f32,
+    empty,
+};
+
+fn main() -> i64 {
+    shapes: [2]Shape = .{ .{ .circle = 2.0 }, .empty };
+    total: f32 = 0.0;
+    for (shapes) |s| {
+        if (s == .circle) {
+            total += s.circle;
+        }
+    }
+    for (shapes) |&mut s| {
+        switch (s.*) {
+            .circle => |&mut r| r.* += 1.0,
+            .empty => {},
+        }
+    }
+    first: Shape = shapes[0];
+    if (first == .circle) {
+        total += first.circle;
+    }
+    return @intFromFloat(total);
+}

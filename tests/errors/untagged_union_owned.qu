@@ -1,0 +1,6 @@
+// error: `bytes` of `Raw` holds an owned value, but an untagged union never knows which field it holds
+Raw = union { bytes: ~[]u8, n: i64 };
+
+fn main() -> i64 {
+    return 0;
+}

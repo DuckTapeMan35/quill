@@ -1,0 +1,12 @@
+// panic: invalid enum value
+// A value only known when the program runs is checked then
+Op = enum(u8) { add = 1, sub, mul = 10 };
+
+fn op(n: u8) -> Op {
+    return @enumFromInt(n);
+}
+
+fn main() -> i64 {
+    o: Op = op(4);
+    return @intCast(@intFromEnum(o));
+}

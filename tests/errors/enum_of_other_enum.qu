@@ -1,0 +1,8 @@
+// error: `c` is declared as `Color`, but it's given `Op`
+Color = enum { red, green, blue };
+Op = enum { add, sub };
+
+fn main() -> i64 {
+    c: Color = Op.add;
+    return 0;
+}

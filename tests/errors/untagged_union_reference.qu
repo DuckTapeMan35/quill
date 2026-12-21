@@ -1,0 +1,6 @@
+// error: `at` of `Raw` holds a reference, but an untagged union never knows which field it holds
+Raw = union { at: &mut i64, n: i64 };
+
+fn main() -> i64 {
+    return 0;
+}

@@ -1,0 +1,6 @@
+// error: `red` is a variant of `Color` twice
+Color = enum { red, green, red };
+
+fn main() -> i64 {
+    return 0;
+}

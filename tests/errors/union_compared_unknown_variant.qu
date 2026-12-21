@@ -1,0 +1,14 @@
+// error: `Shape` has no variant `triangle`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn main() -> i64 {
+    a: Shape = .empty;
+    if (a == .triangle) {
+        return 1;
+    }
+    return 0;
+}

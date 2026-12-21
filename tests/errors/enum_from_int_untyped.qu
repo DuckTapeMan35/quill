@@ -1,0 +1,6 @@
+// error: `@enumFromInt` takes its enum from where it's used, and nothing here says which
+Op = enum(u8) { add = 1, sub };
+
+fn main() -> i64 {
+    return @intCast(@intFromEnum(@enumFromInt(1)));
+}

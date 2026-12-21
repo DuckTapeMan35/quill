@@ -79,15 +79,23 @@ pub const Stmt = union(enum) {
     evaluate: Evaluated, // every expression the body works out, where it does, for the effects system
     choose: Choose, // switch (n) { 0 => ..., else => ... }   n effect definitions; elsewhere it's an if per arm
     undefined: []const u8, // n: i64;   n: i64 = undefined;   declared with no value yet
+    variant: Variant, // n = .none;   n = .{ .name = s };   a tagged union given one variant, so the others own nothing
 
     pub const Borrow = struct { ref: []const u8, target: []const u8, exclusive: bool = false };
+    pub const Variant = struct { path: []const u8, name: []const u8 };
     pub const Caught = struct { func: []const u8, errors: []const []const u8 = &.{}, rest: bool = false };
     pub const LetCall = struct { name: []const u8, call: Call };
     pub const Share = struct { name: []const u8, source: []const u8 };
     pub const Capture = struct { name: []const u8, source: []const u8, kind: Arg.Kind };
     pub const IfElse = struct { then_body: []const Stmt, else_body: []const Stmt = &.{}, condition: ?Expr = null };
     pub const Loop = struct { condition: []const Stmt = &.{}, body: []const Stmt, takes: []const []const u8 = &.{} };
-    pub const Evaluated = struct { value: Expr, into: ?[]const u8 = null, declares: bool = false, writes: ?Expr = null };
+    pub const Evaluated = struct {
+        value: Expr,
+        into: ?[]const u8 = null,
+        declares: bool = false,
+        writes: ?Expr = null,
+        returns: bool = false,
+    };
     pub const Choose = struct { value: Expr, arms: []const Arm };
     pub const Arm = struct { patterns: []const Expr, body: []const Stmt };
 };
@@ -110,7 +118,9 @@ pub const Expr = union(enum) {
     choice: *const Choice, // switch (n) { 0 => a, else => b }
     other: []const Expr,
 
-    pub const Literal = union(enum) { integer: []const u8, float: []const u8, string: []const u8, char: []const u8, boolean: bool, null }; // as written
+    // As written. `tag`: `.red`, a variant of whichever enum or union is wanted, or `Color.red`, of `Color`.
+    pub const Literal = union(enum) { integer: []const u8, float: []const u8, string: []const u8, char: []const u8, boolean: bool, null, tag: Tag };
+    pub const Tag = struct { name: []const u8, of: ?[]const u8 = null };
     pub const Field = struct { value: Expr, name: []const u8 };
     pub const Borrowed = struct { value: Expr, exclusive: bool };
     pub const Binary = struct { op: []const u8, left: Expr, right: Expr };
@@ -138,7 +148,7 @@ pub const Expr = union(enum) {
         to: To,
         value: Expr,
 
-        pub const To = enum { float_from_int, int_from_float, int_cast, int_from_ptr, float_cast };
+        pub const To = enum { float_from_int, int_from_float, int_cast, int_from_ptr, float_cast, int_from_enum, enum_from_int };
 
         pub fn name(c: Conversion) []const u8 {
             return switch (c.to) {
@@ -147,6 +157,8 @@ pub const Expr = union(enum) {
                 .int_cast => "@intCast",
                 .int_from_ptr => "@intFromPtr",
                 .float_cast => "@floatCast",
+                .int_from_enum => "@intFromEnum",
+                .enum_from_int => "@enumFromInt",
             };
         }
     };
@@ -187,11 +199,42 @@ pub const Machine = struct {
     pub const State = struct { name: []const u8, effects: []const Effect }; // `[start, end]`, `u8`
 };
 
+// A struct, an enum or a union. A union's fields are its variants, and a tagged union's are numbered in
+// order; one that holds nothing has no effects.
 pub const StructDecl = struct {
     name: []const u8,
     fields: []const StructField = &.{},
     effects: []const Effect = &.{}, // `File = struct: own { ... }`: on every value of it
     module: []const u8 = "", // the file that declares it, as `std.io`
+    kind: Kind = .structure,
+    tag: ?Int = null, // what an enum, or a tagged union, holds which variant in
+    variants: []const Variant = &.{}, // an enum's
+
+    pub const Kind = enum { structure, enumeration, tagged_union, untagged_union };
+    pub const Variant = struct { name: []const u8, value: i128 };
+
+    // The variants of an enum or a tagged union, in order
+    pub fn variant_names(st: StructDecl, arena: std.mem.Allocator) std.mem.Allocator.Error![]const []const u8 {
+        const out = try arena.alloc([]const u8, if (st.kind == .enumeration) st.variants.len else st.fields.len);
+        if (st.kind == .enumeration) {
+            for (st.variants, out) |v, *name| name.* = v.name;
+        } else for (st.fields, out) |f, *name| name.* = f.name;
+        return out;
+    }
+
+    // Where `name` is among the variants, and so what a tagged union's tag is for it
+    pub fn variant_index(st: StructDecl, name: []const u8) ?usize {
+        if (st.kind == .enumeration) {
+            for (st.variants, 0..) |v, i| if (std.mem.eql(u8, v.name, name)) return i;
+            return null;
+        }
+        for (st.fields, 0..) |f, i| if (std.mem.eql(u8, f.name, name)) return i;
+        return null;
+    }
+
+    pub fn is_enum_like(st: StructDecl) bool {
+        return st.kind == .enumeration or st.kind == .tagged_union;
+    }
 
     pub fn is_owned(st: StructDecl) bool {
         for (st.effects) |e| {

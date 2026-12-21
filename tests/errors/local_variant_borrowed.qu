@@ -1,0 +1,12 @@
+// error: `s` is declared `circle`, but lending it with `&mut` here may leave it `square` or `empty`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn main() -> i64 {
+    s: Shape<circle> = .{ .circle = 1.0 };
+    r: &mut Shape = &mut s;
+    return 0;
+}

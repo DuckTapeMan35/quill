@@ -42,6 +42,7 @@ pub const FieldVisitor = *const fn (Cursor, ?*anyopaque) callconv(.c) c_int; // 
 
 pub const function_decl: c_int = 8;
 pub const struct_decl: c_int = 2;
+pub const union_decl: c_int = 3;
 pub const storage_static: c_int = 3;
 pub const severity_error: c_int = 3;
 pub const skip_function_bodies: c_uint = 0x40;

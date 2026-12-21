@@ -1,0 +1,12 @@
+// error: `s.circle` can only be written while `s` is `circle`, but it may be `square`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn main() -> i64 {
+    s: Shape = .{ .square = 1.0 };
+    s.circle = 2.0;
+    return 0;
+}

@@ -1,0 +1,14 @@
+// error: a return value is one variant, like `-> Shape<circle>`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn make() -> Shape<_ -> circle> {
+    return .{ .circle = 1.0 };
+}
+
+fn main() -> i64 {
+    return 0;
+}

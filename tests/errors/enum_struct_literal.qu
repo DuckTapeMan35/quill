@@ -1,0 +1,7 @@
+// error: `Color` is an enum, so it's given a variant, like `.red`
+Color = enum { red, green, blue };
+
+fn main() -> i64 {
+    c: Color = .{ .red = 1 };
+    return 0;
+}

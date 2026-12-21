@@ -173,8 +173,8 @@ const Translation = struct {
         }
     }
 
-    // A C struct is a Quill one with the same fields in the same order, so it's laid out as C has it.
-    // It's named by its own name, or by its typedef's when it has none.
+    // A C struct is a Quill one with the same fields in the same order, so it's laid out as C has it, and
+    // a C union is a Quill union with no tag. It's named by its own name, or by its typedef's when it has none.
     fn record(t: *Translation, ty: clang.Type, typedef_name: ?[]const u8) Allocator.Error!?[]const u8 {
         const key = try record_key(t.arena, ty);
         if (t.records.get(key)) |known| return known;
@@ -191,7 +191,8 @@ const Translation = struct {
             try t.skip(name, w);
             return null;
         }
-        try t.out.appendSlice(t.arena, try t.print("pub {s} = struct {{\n{s}}};\n", .{ name, fields.items }));
+        const kind = if (clang.clang_getCursorKind(clang.clang_getTypeDeclaration(ty)) == clang.union_decl) "union" else "struct";
+        try t.out.appendSlice(t.arena, try t.print("pub {s} = {s} {{\n{s}}};\n", .{ name, kind, fields.items }));
         return name;
     }
 
@@ -199,7 +200,6 @@ const Translation = struct {
     fn struct_fields(t: *Translation, ty: clang.Type, name: []const u8, out: *std.ArrayList(u8)) Allocator.Error!?[]const u8 {
         if (name.len == 0 or std.mem.indexOfAny(u8, name, " ()") != null) return "it has no name";
         if (keywords.has(name)) return "its name is a Quill keyword";
-        if (clang.clang_getCursorKind(clang.clang_getTypeDeclaration(ty)) != clang.struct_decl) return "it's a union, and Quill has none yet";
         if (clang.clang_Type_getSizeOf(ty) < 0) return "the header doesn't say what's in it";
         var found: Fields = .{ .arena = t.arena };
         _ = clang.clang_Type_visitFields(ty, field_visit, &found);
@@ -269,8 +269,8 @@ const sized = std.StaticStringMap([]const u8).initComptime(.{
 });
 
 const keywords = std.StaticStringMap(void).initComptime(.{
-    .{"break"},  .{"catch"},  .{"const"}, .{"continue"}, .{"else"}, .{"error"},
-    .{"extern"}, .{"false"},  .{"fn"},    .{"for"},      .{"if"},   .{"mut"},
-    .{"null"},   .{"orelse"}, .{"pub"},   .{"return"},   .{"self"}, .{"struct"},
-    .{"switch"}, .{"true"},   .{"try"},   .{"while"},
+    .{"break"},  .{"catch"},  .{"const"},  .{"continue"}, .{"else"},   .{"enum"},
+    .{"error"},  .{"extern"}, .{"false"},  .{"fn"},       .{"for"},    .{"if"},
+    .{"mut"},    .{"null"},   .{"orelse"}, .{"pub"},      .{"return"}, .{"self"},
+    .{"struct"}, .{"switch"}, .{"true"},   .{"try"},      .{"union"},  .{"while"},
 });

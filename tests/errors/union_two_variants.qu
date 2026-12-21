@@ -1,0 +1,11 @@
+// error: `.{ ... }` gives a `Shape` one variant, but this gives 2
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn main() -> i64 {
+    s: Shape = .{ .circle = 1.0, .square = 2.0 };
+    return 0;
+}

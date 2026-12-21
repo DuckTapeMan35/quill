@@ -1,0 +1,12 @@
+// error: `Shape` has no variant `triangle`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn pointy(s: Shape<triangle>) -> void {}
+
+fn main() -> i64 {
+    return 0;
+}

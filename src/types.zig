@@ -263,6 +263,14 @@ fn c_pointee(name: []const u8) []const u8 {
     return if (std.mem.startsWith(u8, rest, "const ")) rest["const ".len..] else rest;
 }
 
+fn int_name(arena: Allocator, n: syntax.Int) Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(arena, "{c}{d}", .{ @as(u8, if (n.signed) 'i' else 'u'), n.bits });
+}
+
+fn is_tag(e: Expr) bool {
+    return e == .literal and e.literal == .tag;
+}
+
 fn is_shift(op: []const u8) bool {
     return std.mem.eql(u8, op, "<<") or std.mem.eql(u8, op, ">>");
 }
@@ -402,14 +410,34 @@ const System = struct {
         };
         // A bare pointer would be owned by nobody
         if (std.mem.startsWith(u8, e.name, "*")) return null;
+        if (s.says_variant(e)) return null;
         return if (s.is_type(e.name)) .{ .name = e.name } else null;
+    }
+
+    // `Shape<circle>`: which variant a tagged union is, which the variants system reads. It's the type too
+    // when nothing else is, as in `s: Shape<circle>`.
+    fn says_variant(s: *System, e: Effect) bool {
+        if (e.args.len == 0) return false;
+        const st = s.find_struct(e.name) orelse return false;
+        return st.kind == .tagged_union;
+    }
+
+    fn variant_type(s: *System, effects: []const Effect) ?Type {
+        for (effects) |e| if (s.says_variant(e)) return .{ .name = e.name };
+        return null;
+    }
+
+    fn is_enum(s: *System, t: Type) bool {
+        if (t.wrapper != .none) return false;
+        const st = s.find_struct(t.name) orelse return false;
+        return st.kind == .enumeration;
     }
 
     fn declared_type(s: *System, effects: []const Effect) ?Type {
         for (effects) |e| {
             if (s.type_from(e)) |t| return with_null(t, effects);
         }
-        return null;
+        return s.variant_type(effects);
     }
 
     fn value(s: *System, what: []const u8, effects: []const Effect) Allocator.Error!?Type {
@@ -426,6 +454,7 @@ const System = struct {
             }
             found = t;
         }
+        if (found == null) found = s.variant_type(effects);
         // A struct declared `own` needs cleanup wherever it is, so it's never a plain value
         if (found) |t| if (t.wrapper == .none) if (s.find_struct(t.name)) |st| if (st.is_owned()) {
             try s.report(
@@ -635,6 +664,7 @@ const System = struct {
                 try s.print("write `own<{s}>`", .{e.name}),
             );
         }
+        if (e.args.len > 0) if (s.find_struct(e.name)) |st| if (st.kind == .tagged_union) return;
         if (!contains(&value_effects, e.name) and !s.defined.contains(e.name)) {
             try s.report(try s.print("`{s}` is neither a type nor a known effect", .{e.name}), null);
         }
@@ -705,6 +735,7 @@ const System = struct {
                 .boolean => .{ .name = "bool" },
                 .null => .{ .name = "null" },
                 .string => type_of_string(want),
+                .tag => |t| try s.type_of_tag(t, want),
             },
             .field => |f| {
                 const t = try s.present(try s.type_of(f.value, null) orelse return null, "it has no fields") orelse return null;
@@ -716,6 +747,10 @@ const System = struct {
                 };
                 if (find_field(st, f.name)) |field| {
                     try s.check_private(st, field);
+                    if (st.kind != .structure and field.effects.len == 0) {
+                        try s.report(try s.print("`{s}` of `{s}` holds nothing, so there's nothing to read", .{ f.name, st.name }), null);
+                        return null;
+                    }
                     return s.declared_type(field.effects);
                 }
                 try s.report(try s.print("`{s}` has no field `{s}`", .{ st.name, f.name }), null);
@@ -816,15 +851,18 @@ const System = struct {
     // A `switch` is on an integer or a `bool`, matched by values of its type, and gives what its arms give
     fn type_of_choice(s: *System, c: Expr.Choice, want: ?Type) Allocator.Error!?Type {
         const on = if (c.from_if) null else try s.type_of(c.value, null);
-        if (on) |t| if (!(is_integer(t) or t.is("bool"))) {
-            try s.report(
-                try s.print("a `switch` is on an integer, a byte or a `bool`, but this one is `{f}`", .{t}),
-                if (t.nullable) unwrap_help else null,
-            );
+        // On an enum or a tagged union, which lowering has matched each arm's variants against
+        const variants = if (on) |t| (if (s.find_struct(t.base())) |st| st.is_enum_like() else false) else false;
+        if (on) |t| if (!(is_integer(t) or t.is("bool") or variants)) {
+            try s.report(try s.print(
+                "a `switch` is on an integer, a byte, a `bool`, an enum or a tagged union, but this one is `{f}`",
+                .{t},
+            ), if (t.nullable) unwrap_help else null);
         };
         var given: ?Type = null;
         for (c.arms) |arm| {
             for (arm.patterns) |p| {
+                if (variants) continue;
                 const matched = try s.type_of(p, on) orelse continue;
                 const t = on orelse continue;
                 if (!t.eql(matched)) try s.report(try s.print("a `{f}` can't match a `{f}`", .{ matched, t }), null);
@@ -894,6 +932,40 @@ const System = struct {
                 null,
             );
             return float;
+        }
+        // An enum's value, or a tagged union's tag, as its tag type
+        if (c.to == .int_from_enum) {
+            const st = s.find_struct(from.base()) orelse {
+                try s.report(try s.print("`@intFromEnum` gives an enum's value, but this is `{f}`", .{from}), null);
+                return null;
+            };
+            if (!st.is_enum_like()) {
+                try s.report(try s.print("`@intFromEnum` gives an enum's value, but `{s}` isn't an enum", .{st.name}), null);
+                return null;
+            }
+            return .{ .name = try int_name(s.arena, st.tag.?) };
+        }
+        // Checked when the program runs, unless the value is known
+        if (c.to == .enum_from_int) {
+            const w = (want orelse {
+                try s.report("`@enumFromInt` takes its enum from where it's used, and nothing here says which", null);
+                return null;
+            }).unwrapped();
+            const st = s.find_struct(w.base()) orelse {
+                try s.report(try s.print("`@enumFromInt` gives an enum, but a `{f}` is wanted here", .{w}), null);
+                return null;
+            };
+            if (st.kind != .enumeration) {
+                try s.report(try s.print("`@enumFromInt` gives an enum, but `{s}` isn't one", .{st.name}), null);
+                return null;
+            }
+            if (!is_integer(from)) try s.report(try s.print("`@enumFromInt` converts an integer, but this is `{f}`", .{from}), null);
+            if (try s.known(c.value)) |n| {
+                for (st.variants) |v| {
+                    if (v.value == n) break;
+                } else try s.report(try s.print("`{s}` has no variant whose value is {d}", .{ st.name, n }), null);
+            }
+            return .{ .name = st.name };
         }
         // Where a C pointer points, as in Zig
         if (c.to == .int_from_ptr) {
@@ -1155,6 +1227,7 @@ const System = struct {
         const is_equality = eql_any(b.op, &.{ "==", "!=" });
         const given: ?Type = if (is_logic or is_order or is_equality) null else if (want) |w| w.unwrapped() else null;
         if (is_shift(b.op)) return s.type_of_shift(b, given);
+        if (is_equality and (is_tag(b.left) or is_tag(b.right))) return s.type_of_tag_comparison(b);
         // A literal on either side takes the other side's type: `c == 97` with `c: u8`
         const left_literal = b.left == .literal and (b.left.literal == .integer or b.left.literal == .float);
         var left: ?Type = null;
@@ -1175,10 +1248,11 @@ const System = struct {
             if ((l.is_null() and r.accepts(l)) or (r.is_null() and l.accepts(r))) return result;
             if (!l.eql(r)) {
                 try s.report(try s.print("`{s}` compares values of the same type, but got `{f}` and `{f}`", .{ b.op, l, r }), null);
-            } else if (!l.is_number() and !l.is("bool") and !l.is_c_pointer()) {
+            } else if (!l.is_number() and !l.is("bool") and !l.is_c_pointer() and !s.is_enum(l)) {
+                const tagged = if (s.find_struct(l.base())) |st| st.kind == .tagged_union else false;
                 try s.report(
-                    try s.print("`{s}` compares numbers, bytes and `bool`s, but got `{f}`", .{ b.op, l }),
-                    "compare what's inside one by one",
+                    try s.print("`{s}` compares numbers, bytes, `bool`s and enums, but got `{f}`", .{ b.op, l }),
+                    if (tagged) "compare which variant it is: `x == .circle`" else "compare what's inside one by one",
                 );
             }
             return result;
@@ -1257,6 +1331,16 @@ const System = struct {
             try s.report(try s.print("`{s}` isn't a struct, so it can't be given `.{{ ... }}`", .{w.base()}), null);
             return null;
         };
+        if (st.kind == .enumeration) {
+            try s.report(try s.print("`{s}` is an enum, so it's given a variant, like `.{s}`", .{ st.name, st.variants[0].name }), null);
+            return null;
+        }
+        // A union holds one variant
+        if (st.kind != .structure and fields.len != 1) {
+            try s.report(try s.print("`.{{ ... }}` gives a `{s}` one variant, but this gives {d}", .{ st.name, fields.len }), null);
+            for (fields) |f| _ = try s.type_of(f.value, null);
+            return null;
+        }
         if (std.mem.eql(u8, st.name, syntax.allocator_type)) {
             try s.report(
                 try s.print("an `{s}` can't be built with `.{{ ... }}`", .{st.name}),
@@ -1271,6 +1355,10 @@ const System = struct {
                 continue;
             };
             try s.check_private(st, field);
+            if (st.kind != .structure and field.effects.len == 0) {
+                try s.report(try s.print("`{s}` of `{s}` holds nothing, so it's given as `.{s}`", .{ f.name, st.name, f.name }), null);
+                continue;
+            }
             const field_type = s.declared_type(field.effects);
             const got = try s.type_of(f.value, field_type) orelse continue;
             const ft = field_type orelse continue;
@@ -1278,7 +1366,7 @@ const System = struct {
                 try s.report(try s.print("`.{s}` of `{s}` is `{f}`, but it's given `{f}`", .{ f.name, st.name, ft, got }), null);
             }
         }
-        for (st.fields) |field| {
+        if (st.kind == .structure) for (st.fields) |field| {
             if (field.has_default) continue;
             for (fields) |f| {
                 if (std.mem.eql(u8, f.name, field.name)) break;
@@ -1286,9 +1374,59 @@ const System = struct {
                 try s.print("`.{{ ... }}` leaves out `{s}`, which `{s}` has no default for", .{ field.name, st.name }),
                 null,
             );
-        }
+        };
         // A literal is the value itself, in place, and owned if its struct always needs cleanup
         return .{ .wrapper = if (st.is_owned()) .own else .none, .name = st.name };
+    }
+
+    // `.red` is a variant of the enum wanted, or of a tagged union when it holds nothing
+    fn type_of_tag(s: *System, tag: Expr.Tag, want: ?Type) Allocator.Error!?Type {
+        const name = tag.name;
+        const st = if (tag.of) |of| s.find_struct(of).? else st: {
+            const w = (want orelse {
+                try s.report(
+                    try s.print("`.{s}` is a variant of an enum, but nothing here says which", .{name}),
+                    "give it a type, like `c: Color = .red`",
+                );
+                return null;
+            }).unwrapped();
+            break :st s.find_struct(w.base()) orelse {
+                try s.report(try s.print("`.{s}` is a variant of an enum, but a `{f}` is wanted here", .{ name, w }), null);
+                return null;
+            };
+        };
+        if (!st.is_enum_like()) {
+            try s.report(try s.print("`.{s}` is a variant of an enum, but a `{s}` is wanted here", .{ name, st.name }), null);
+            return null;
+        }
+        const i = st.variant_index(name) orelse {
+            try s.report(try s.print("`{s}` has no variant `{s}`", .{ st.name, name }), null);
+            return null;
+        };
+        if (st.kind == .tagged_union) if (s.declared_type(st.fields[i].effects)) |payload| {
+            try s.report(
+                try s.print("`{s}` of `{s}` holds a `{f}`, so it's given with it", .{ name, st.name, payload }),
+                try s.print("write `.{{ .{s} = ... }}`", .{name}),
+            );
+        };
+        return .{ .name = st.name };
+    }
+
+    // `shape == .circle`: whether a value is that variant, for an enum or a tagged union
+    fn type_of_tag_comparison(s: *System, b: Expr.Binary) Allocator.Error!?Type {
+        const tag = (if (b.right == .literal and b.right.literal == .tag) b.right.literal.tag else b.left.literal.tag).name;
+        const other = if (b.right == .literal and b.right.literal == .tag) b.left else b.right;
+        const t = try s.type_of(other, null) orelse return .{ .name = "bool" };
+        const st = s.find_struct(t.base()) orelse {
+            try s.report(try s.print("`{s}` compares a variant, but this is `{f}`", .{ b.op, t }), null);
+            return .{ .name = "bool" };
+        };
+        if (!st.is_enum_like()) {
+            try s.report(try s.print("`{s}` compares a variant, but `{s}` has none", .{ b.op, st.name }), null);
+        } else if (st.variant_index(tag) == null) {
+            try s.report(try s.print("`{s}` has no variant `{s}`", .{ st.name, tag }), null);
+        }
+        return .{ .name = "bool" };
     }
 
     fn find_fn(s: *System, name: []const u8) ?*const FnDecl {

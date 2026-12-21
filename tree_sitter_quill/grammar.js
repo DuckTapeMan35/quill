@@ -37,6 +37,8 @@ module.exports = grammar({
       $.function_declaration,
       $.extern_function,
       $.struct_declaration,
+      $.enum_declaration,
+      $.union_declaration,
       $.states_declaration,
       $.bundle_declaration,
       $.trait_declaration,
@@ -78,6 +80,41 @@ module.exports = grammar({
       '}',
       ';',
     ),
+
+    // Color = enum { red, green, blue };   Op = enum(u8) { add = 1, sub, mul = 10, fn ... };
+    // As in Zig, the tag type is the smallest that fits unless it's given, and a value not given is
+    // one past the last.
+    enum_declaration: ($) => seq(
+      optional(field('visibility', 'pub')),
+      field('name', $.identifier),
+      '=',
+      'enum',
+      optional(seq('(', field('tag', $.identifier), ')')),
+      '{',
+      commaSep($.variant),
+      repeat($.function_declaration),
+      '}',
+      ';',
+    ),
+
+    variant: ($) => seq(field('name', $.identifier), optional(seq('=', field('value', choice($.integer, $.negative))))),
+
+    // Shape = union(enum) { circle: f32, empty, fn ... };   Raw = union { whole: i64, bits: f64 };
+    // A tagged union holds one variant at a time, and knows which; `empty` holds nothing.
+    union_declaration: ($) => seq(
+      optional(field('visibility', 'pub')),
+      field('name', $.identifier),
+      '=',
+      'union',
+      optional(seq('(', field('tagged', 'enum'), ')')),
+      '{',
+      commaSep($.union_field),
+      repeat($.function_declaration),
+      '}',
+      ';',
+    ),
+
+    union_field: ($) => seq(field('name', $.identifier), optional(seq(':', field('effects', $._effects)))),
 
     // Conn = states { closed: [start, end], retrying: u8, open };
     // A value is in one state at a time. `start` is where a new one begins, a value can only go out of
@@ -316,6 +353,7 @@ module.exports = grammar({
       $.boolean,
       $.null,
       $.error_value,
+      $.enum_literal,
       $.field_expression,
       $.call_expression,
       $.builtin_call,
@@ -412,8 +450,10 @@ module.exports = grammar({
     ),
 
     switch_arm: ($) => seq(
-      choice(field('default', 'else'), commaSep1(field('pattern', choice($.error_value, $.integer, $.negative, $.boolean, $.char)))),
+      choice(field('default', 'else'), commaSep1(field('pattern', choice($.error_value, $.integer, $.negative, $.boolean, $.char, $.enum_literal)))),
       '=>',
+      // `.circle => |r| ...`: what the variant holds
+      optional(seq('|', field('capture', $.capture), '|')),
       field('body', choice($.block, $.arm_return, $.bare_assignment, $._expression)),
     ),
 
@@ -461,6 +501,9 @@ module.exports = grammar({
 
     // .{ .x = 1, .y = 2 }
     struct_literal: ($) => seq('.', '{', commaSep($.field_initializer), '}'),
+
+    // .red: which enum depends on where it's used
+    enum_literal: ($) => seq('.', field('name', $.identifier)),
 
     field_initializer: ($) => seq('.', field('name', $.identifier), '=', field('value', $._expression)),
 

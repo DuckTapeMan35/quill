@@ -1,0 +1,6 @@
+// error: an enum's tag is an integer, but `f32` isn't one
+Small = enum(f32) { little, big };
+
+fn main() -> i64 {
+    return 0;
+}

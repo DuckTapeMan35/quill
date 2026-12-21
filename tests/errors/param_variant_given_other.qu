@@ -1,0 +1,15 @@
+// error: `s` is declared `circle`, but here it may be given `square`
+// A parameter passed by value is declared as a local is
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn copy(s: Shape<circle>) -> void {
+    s = .{ .square = 1.0 };
+}
+
+fn main() -> i64 {
+    return 0;
+}

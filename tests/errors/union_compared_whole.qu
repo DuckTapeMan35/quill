@@ -1,0 +1,15 @@
+// error: compare which variant it is: `x == .circle`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn main() -> i64 {
+    a: Shape = .empty;
+    b: Shape = .empty;
+    if (a == b) {
+        return 1;
+    }
+    return 0;
+}

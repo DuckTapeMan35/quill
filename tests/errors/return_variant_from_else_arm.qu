@@ -1,0 +1,17 @@
+// error: `pick` says it returns `square`, but this may be `empty`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn pick(s: Shape) -> Shape<square> {
+    return switch (s) {
+        .circle => .{ .square = 1.0 },
+        else => s,
+    };
+}
+
+fn main() -> i64 {
+    return 0;
+}

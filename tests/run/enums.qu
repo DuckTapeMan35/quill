@@ -1,0 +1,50 @@
+// exit: 60
+// An enum is its tag: `.green` is whichever enum is wanted, and `@intFromEnum` gives its value
+Color = enum {
+    red,
+    green,
+    blue,
+
+    pub fn next(self: Color) -> Color {
+        return switch (self) {
+            .red => .green,
+            .green => .blue,
+            .blue => .red,
+        };
+    }
+};
+
+Op = enum(u8) { add = 1, sub, mul = 10 };
+
+Level = enum { low = -1, mid, high };
+
+fn score(c: Color) -> i64 {
+    return switch (c) {
+        .red => 1,
+        .green, .blue => 2,
+    };
+}
+
+fn main() -> i64 {
+    total: i64 = 0;
+    c: Color = .red;
+    c = c.next();
+    total += score(c);
+    if (c.next() == Color.blue) {
+        total += 4;
+    }
+    o: Op = .sub;
+    total += @intCast(@intFromEnum(o));
+    back: Op = @enumFromInt(10);
+    if (back == .mul && back != .add) {
+        total += 20;
+    }
+    l: Level = .low;
+    total += @intCast(@intFromEnum(l));
+    total += @intCast(@intFromEnum(Level.high));
+    n: u8 = 10;
+    m: Op = @enumFromInt(n);
+    total += @intCast(@intFromEnum(m));
+    total += 22;
+    return total;
+}

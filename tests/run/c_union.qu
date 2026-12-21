@@ -1,0 +1,19 @@
+// exit: 137
+// A C union is an untagged one: any of its fields can be read, as the same bytes, and it crosses into C
+// as C passes it, classed by every field over each eightbyte
+c = @cImport(@cInclude("abi.h"));
+
+fn main() -> i64: [io] {
+    total: i64 = 0;
+    e: c.Either = .{ .whole = 7 };
+    total += @intCast(c.abi_either(e));
+    n: c.Number = .{ .f = 1.5 };
+    total += @intFromFloat(c.abi_number(n) * 10.0);
+    w: c.Wide = .{ .f = .{ 1.0, 2.0, 3.0 } };
+    r: c.Wide = c.abi_widened(w);
+    total += @intFromFloat(r.f[0] * 10.0);
+    total += @intFromFloat(r.f[2] * 10.0);
+    m: c.Number = c.abi_number_of(2.0);
+    total += @intFromFloat(m.g * 10.0);
+    return total;
+}

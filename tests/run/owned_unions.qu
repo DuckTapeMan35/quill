@@ -1,0 +1,59 @@
+// exit: 8
+// A tagged union can own what a variant holds: freeing it takes knowing which variant it is, so the
+// arm or the `if` that knows takes it out. The debug build checks that every allocation is freed.
+Named = union(enum) {
+    name: ~[]u8,
+    count: i64,
+    none,
+
+    pub fn deinit(self: [Named, frees], alloc: Allocator) -> void {
+        switch (self) {
+            .name => |s| alloc.free(s),
+            else => {},
+        }
+    }
+
+    pub fn len(self: &Named) -> i64 {
+        return switch (self.*) {
+            .name => |&s| @intCast(s.len),
+            .count => |n| n,
+            .none => 0,
+        };
+    }
+};
+
+fn named(alloc: Allocator, n: i64) -> !Named<name> {
+    s: ~[]u8 = try alloc.alloc(u8, n);
+    for (s) |&mut b| {
+        b.* = 'a';
+    }
+    return .{ .name = s };
+}
+
+fn nothing() -> Named<none> {
+    return .none;
+}
+
+fn main(alloc: Allocator) -> !i64 {
+    total: i64 = 0;
+    a: Named = try named(alloc, 3);
+    total += a.len();
+    a.deinit(alloc);
+    b: Named = .{ .count = 4 };
+    total += b.len();
+    c: Named = try named(alloc, 2);
+    if (c == .name) {
+        alloc.free(c.name);
+    }
+    d: Named = nothing();
+    total += d.len();
+    e: Named = try named(alloc, 1);
+    switch (e) {
+        .name => |s| {
+            total += @intCast(s.len);
+            alloc.free(s);
+        },
+        .count, .none => {},
+    }
+    return total;
+}

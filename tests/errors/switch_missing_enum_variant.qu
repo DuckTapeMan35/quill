@@ -1,0 +1,13 @@
+// error: this `switch` leaves out `.blue`, so it needs an arm for it or an `else`
+Color = enum { red, green, blue };
+
+fn score(c: Color) -> i64 {
+    return switch (c) {
+        .red => 1,
+        .green => 2,
+    };
+}
+
+fn main() -> i64 {
+    return 0;
+}

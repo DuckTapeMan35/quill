@@ -1,4 +1,4 @@
-// error: a `switch` is on an integer, a byte or a `bool`, but this one is `f64`
+// error: a `switch` is on an integer, a byte, a `bool`, an enum or a tagged union, but this one is `f64`
 fn size(x: f64) -> i64 {
     n: i64 = 0;
     switch (x) {

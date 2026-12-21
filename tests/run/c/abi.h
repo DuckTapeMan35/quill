@@ -58,11 +58,25 @@ short abi_negated(short s);
 Big abi_from_longs(long a, long b, long c, long d, Pair p);
 Point abi_mirrored(Point p);
 
-// What can't be brought in yet, for the error tests
 typedef union Either {
   int whole;
   float part;
 } Either;
+// Floats only, so it's passed in an SSE register
+typedef union Number {
+  float f;
+  float g;
+} Number;
+// An integer and a float in the first eightbyte, a float alone in the second
+typedef union Wide {
+  long l;
+  float f[3];
+} Wide;
+float abi_number(Number n);
+Wide abi_widened(Wide w);
+Number abi_number_of(float f);
+
+// What can't be brought in yet, for the error tests
 typedef struct Flags {
   unsigned ready : 1;
   unsigned done : 1;

@@ -1,0 +1,14 @@
+// error: `make` says it returns `circle`, but this may be `square` or `empty`
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn make(s: Shape) -> Shape<circle> {
+    return s;
+}
+
+fn main() -> i64 {
+    return 0;
+}

@@ -18,6 +18,11 @@
 (mutable) @keyword.modifier
 
 (struct_declaration name: (identifier) @type)
+(enum_declaration name: (identifier) @type)
+(union_declaration name: (identifier) @type)
+(variant name: (identifier) @constant)
+(union_field name: (identifier) @constant)
+(enum_literal name: (identifier) @constant)
 (states_declaration name: (identifier) @type)
 (bundle_declaration name: (identifier) @type)
 (trait_declaration name: (identifier) @type)
@@ -38,7 +43,7 @@
 (error_value name: (identifier) @constant)
 
 "fn" @keyword.function
-["struct" "states" "trait"] @keyword.type
+["struct" "states" "trait" "enum" "union"] @keyword.type
 ["pub" "extern"] @keyword.modifier
 (constant) @keyword.modifier
 ["if" "else" "switch"] @keyword.conditional

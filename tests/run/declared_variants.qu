@@ -1,0 +1,43 @@
+// exit: 3
+// A local, a parameter passed by value and a return value can say the one variant they are, which
+// callers then know without checking
+Shape = union(enum) {
+    circle: f32,
+    square: f32,
+    empty,
+};
+
+fn make(r: f32) -> Shape<circle> {
+    if (r > 1.0) {
+        return .{ .circle = r };
+    }
+    s: Shape<circle> = .{ .circle = 1.0 };
+    return s;
+}
+
+fn pick(s: Shape) -> Shape<square> {
+    return switch (s) {
+        .square => s,
+        else => .{ .square = 2.0 },
+    };
+}
+
+fn odd(b: bool) -> Shape<empty> {
+    return if (b) .empty else Shape.empty;
+}
+
+fn grown(s: [&mut Shape, Shape<circle>]) -> void {
+    s.circle += 1.0;
+}
+
+fn main() -> i64 {
+    s: Shape<circle> = make(2.0);
+    grown(&mut s);
+    s = make(0.5);
+    t: Shape = pick(s);
+    e: Shape = odd(true);
+    if (e != .empty) {
+        return 1;
+    }
+    return @intFromFloat(s.circle + t.square);
+}

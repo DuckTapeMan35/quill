@@ -33,7 +33,7 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, program: lower.Pro
         while (root.namedChild(i)) |item| : (i += 1) {
             switch (kind(item)) {
                 .function_declaration => try g.function(item, null),
-                .struct_declaration => {
+                .struct_declaration, .enum_declaration, .union_declaration => {
                     const owner = try m.qualify(arena, g.text(item.childByFieldName("name").?));
                     var j: u32 = 0;
                     while (item.namedChild(j)) |member| : (j += 1) {
@@ -95,6 +95,7 @@ const runtime_decls =
     \\declare void @quill_int_cast_truncated() noreturn
     \\declare void @quill_float_out_of_bounds() noreturn
     \\declare void @quill_shift_too_far() noreturn
+    \\declare void @quill_invalid_enum() noreturn
     \\
     \\
 ;
@@ -102,6 +103,9 @@ const runtime_decls =
 const Kind = enum {
     function_declaration,
     struct_declaration,
+    enum_declaration,
+    union_declaration,
+    enum_literal,
     field_declaration,
     declaration,
     expression_statement,
@@ -162,7 +166,8 @@ const Ty = union(enum) {
     float: u16, // its bits: `f32` or `f64`
     boolean,
     void,
-    structure: []const u8,
+    structure: []const u8, // a struct or a union
+    enumeration: []const u8, // held as its tag
     ref: *const Ty, // &T, &mut T and own<*T>
     array: Array,
     slice: *const Ty, // the item type; a slice is a pointer and a length
@@ -301,6 +306,7 @@ const Gen = struct {
             .boolean => "i1",
             .void => "void",
             .structure => |name| g.print("%\"{s}\"", .{name}),
+            .enumeration => |name| g.llvm(.{ .int = g.find_struct(name).tag.? }),
             .ref, .c_pointer => "ptr",
             // What allocates, and its `alloc`, `resize` and `free`
             .allocator => "{ ptr, ptr }",
@@ -329,8 +335,10 @@ const Gen = struct {
                 const t = e.args[0];
                 return if (std.mem.startsWith(u8, t, "*")) g.pointer_to(t[1..]) else g.named_ty(t);
             }
-            if (try g.named_ty(e.name)) |t| return t;
+            if (e.args.len == 0) if (try g.named_ty(e.name)) |t| return t;
         }
+        // `Shape<circle>` says which variant, and is the type only when nothing else is
+        for (effects) |e| if (e.args.len > 0) if (try g.named_ty(e.name)) |t| if (g.is_tagged(t)) return t;
         return null;
     }
 
@@ -369,7 +377,7 @@ const Gen = struct {
         if (eql(name, "void")) return .void;
         if (eql(name, syntax.allocator_type)) return .allocator;
         for (g.program.structs) |st| {
-            if (eql(st.name, name)) return .{ .structure = st.name };
+            if (eql(st.name, name)) return if (st.kind == .enumeration) .{ .enumeration = st.name } else .{ .structure = st.name };
         }
         return null;
     }
@@ -398,16 +406,23 @@ const Gen = struct {
     fn collect_struct_nodes(g: *Gen, root: ts.Node) Allocator.Error!void {
         var i: u32 = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
-            if (kind(item) == .struct_declaration) try g.struct_nodes.put(
-                g.arena,
-                try g.modules.of(item).qualify(g.arena, g.text(item.childByFieldName("name").?)),
-                item,
-            );
+            if (kind(item) == .struct_declaration or kind(item) == .enum_declaration or kind(item) == .union_declaration) {
+                try g.struct_nodes.put(g.arena, try g.modules.of(item).qualify(g.arena, g.text(item.childByFieldName("name").?)), item);
+            }
         }
     }
 
     fn struct_type(g: *Gen, st: StructDecl) Allocator.Error!void {
-        if (eql(st.name, syntax.allocator_type)) return;
+        if (eql(st.name, syntax.allocator_type) or st.kind == .enumeration) return;
+        if (st.kind != .structure) {
+            const payload = try g.payload_llvm(st);
+            const t = if (st.kind == .tagged_union) try g.print(
+                "{{ {s}, {s} }}",
+                .{ payload, try g.llvm(.{ .int = st.tag.? }) },
+            ) else try g.print("{{ {s} }}", .{payload});
+            try g.out.appendSlice(g.arena, try g.print("%\"{s}\" = type {s}\n", .{ st.name, t }));
+            return;
+        }
         var fields: std.ArrayList(u8) = .empty;
         for (st.fields, 0..) |f, i| {
             const t = try g.ty_of_effects(f.effects) orelse {
@@ -418,6 +433,88 @@ const Gen = struct {
             try fields.appendSlice(g.arena, try g.llvm(t));
         }
         try g.out.appendSlice(g.arena, try g.print("%\"{s}\" = type {{ {s} }}\n", .{ st.name, fields.items }));
+    }
+
+    // Room for the biggest variant, in pieces as aligned as the most aligned one, so any can be read in place
+    fn payload_llvm(g: *Gen, st: StructDecl) Allocator.Error![]const u8 {
+        const l = try g.payload_layout(st);
+        if (l.size == 0) return "[0 x i8]";
+        return g.print("[{d} x i{d}]", .{ l.size / l.alignment, l.alignment * 8 });
+    }
+
+    fn payload_layout(g: *Gen, st: StructDecl) Allocator.Error!Layout {
+        var size: u64 = 0;
+        var alignment: u64 = 1;
+        for (st.fields, 0..) |f, i| {
+            if (f.effects.len == 0) continue;
+            const part = try g.layout(try g.field_ty(st, i));
+            size = @max(size, part.size);
+            alignment = @max(alignment, part.alignment);
+        }
+        return .{ .size = round_up(size, alignment), .alignment = alignment };
+    }
+
+    // `.red` or `Color.red`: the variant named
+    fn tag_name(g: *Gen, node: ts.Node) Allocator.Error!?[]const u8 {
+        if (kind(node) == .enum_literal) return g.text(node.childByFieldName("name").?);
+        if (kind(node) == .field_expression) if (try g.variant_named(node)) |v| return v.name;
+        return null;
+    }
+
+    // `Color.red` and `Shape.empty`: the type the variant is of, and its name
+    fn variant_named(g: *Gen, node: ts.Node) Allocator.Error!?struct { ty: Ty, name: []const u8 } {
+        const owner = node.childByFieldName("value").?;
+        if (kind(owner) != .identifier and kind(owner) != .field_expression) return null;
+        if (kind(owner) == .identifier and g.locals.contains(g.text(owner))) return null;
+        const found = try g.modules.resolve(g.arena, g.modules.of(node), g.text(owner)) orelse return null;
+        if (found != .structure) return null;
+        const st = for (g.program.structs) |st| {
+            if (eql(st.name, found.structure)) break st;
+        } else return null;
+        if (!st.is_enum_like()) return null;
+        const name = g.text(node.childByFieldName("field").?);
+        if (st.variant_index(name) == null) return null;
+        return .{ .ty = (try g.named_ty(st.name)).?, .name = name };
+    }
+
+    // `.red` as an enum's value, or a tagged union holding a variant that holds nothing
+    fn tag_value(g: *Gen, name: []const u8, t: Ty) Allocator.Error!?Value {
+        switch (t) {
+            .enumeration => |e| {
+                const st = g.find_struct(e);
+                const v = st.variants[st.variant_index(name).?];
+                return .{ .text = try g.print("{d}", .{v.value}), .ty = t };
+            },
+            .structure => |u| {
+                const st = g.find_struct(u);
+                const tmp = try g.slot("literal", t);
+                try g.store_tag(st, tmp, st.variant_index(name).?);
+                return try g.load(.{ .ptr = tmp, .ty = t, .shared = false });
+            },
+            else => return null,
+        }
+    }
+
+    fn store_tag(g: *Gen, st: StructDecl, ptr: []const u8, index: usize) Allocator.Error!void {
+        try g.emit("store {s} {d}, ptr {s}", .{ try g.llvm(.{ .int = st.tag.? }), index, try g.tag_ptr(st, ptr) });
+    }
+
+    fn tag_ptr(g: *Gen, st: StructDecl, ptr: []const u8) Allocator.Error![]const u8 {
+        const at = try g.fresh("t");
+        try g.emit("{s} = getelementptr inbounds %\"{s}\", ptr {s}, i32 0, i32 1", .{ at, st.name, ptr });
+        return at;
+    }
+
+    // Which variant a tagged union holds
+    fn tag_of(g: *Gen, v: Value) Allocator.Error!Value {
+        const st = g.find_struct(v.ty.structure);
+        const r = try g.fresh("t");
+        try g.emit("{s} = extractvalue {s} {s}, 1", .{ r, try g.llvm(v.ty), v.text });
+        return .{ .text = r, .ty = .{ .int = st.tag.? } };
+    }
+
+    fn is_tagged(g: *Gen, t: Ty) bool {
+        return t == .structure and g.find_struct(t.structure).kind == .tagged_union;
     }
 
     fn field_ty(g: *Gen, st: StructDecl, i: usize) Allocator.Error!Ty {
@@ -564,8 +661,16 @@ const Gen = struct {
                 const item = try g.layout(a.item.*);
                 break :blk .{ .size = item.size * a.len, .alignment = item.alignment };
             },
+            .enumeration => |name| g.layout(.{ .int = g.find_struct(name).tag.? }),
             .structure => |name| blk: {
                 const st = g.find_struct(name);
+                if (st.kind != .structure) {
+                    const payload = try g.payload_layout(st);
+                    if (st.kind == .untagged_union) break :blk payload;
+                    const tag = try g.layout(.{ .int = st.tag.? });
+                    const alignment = @max(payload.alignment, tag.alignment);
+                    break :blk .{ .size = round_up(payload.size + tag.size, alignment), .alignment = alignment };
+                }
                 var size: u64 = 0;
                 var alignment: u64 = 1;
                 for (0..st.fields.len) |i| {
@@ -582,6 +687,15 @@ const Gen = struct {
         switch (t) {
             .structure => |name| {
                 const st = g.find_struct(name);
+                // Every variant is where the payload is, so C classes them together
+                if (st.kind != .structure) {
+                    for (st.fields, 0..) |f, i| if (f.effects.len > 0) try g.scalars(try g.field_ty(st, i), at, out);
+                    if (st.kind == .tagged_union) {
+                        const payload = try g.payload_layout(st);
+                        try g.scalars(.{ .int = st.tag.? }, at + payload.size, out);
+                    }
+                    return;
+                }
                 var offset = at;
                 for (0..st.fields.len) |i| {
                     const ft = try g.field_ty(st, i);
@@ -1389,6 +1503,34 @@ const Gen = struct {
     fn reach_fn(g: *Gen, st: StructDecl) Allocator.Error!void {
         g.begin_function(null);
         const t: Ty = .{ .structure = st.name };
+        // Only what the variant held reaches anything
+        if (st.kind == .tagged_union) {
+            const tag = (try g.load(.{
+                .ptr = try g.tag_ptr(st, "%p"),
+                .ty = .{ .int = st.tag.? },
+                .shared = true,
+            })).text;
+            for (st.fields, 0..) |f, i| {
+                const ft = if (f.effects.len == 0) continue else try g.field_ty(st, i);
+                if (!writable_through(f.effects) and !try g.reaches(ft)) continue;
+                const is = try g.fresh("t");
+                try g.emit("{s} = icmp eq {s} {s}, {d}", .{ is, try g.llvm(.{ .int = st.tag.? }), tag, i });
+                const held = try g.fresh("held");
+                const next = try g.fresh("next");
+                try g.terminate("br i1 {s}, label {s}, label {s}", .{ is, held, next });
+                try g.label(held);
+                const at = try g.payload_of(.{ .ptr = "%p", .ty = t, .shared = true }, st, i);
+                if (writable_through(f.effects)) {
+                    try g.copy_through(try g.load(at));
+                } else try g.reach(at.ptr, ft);
+                try g.terminate("br label {s}", .{next});
+                try g.label(next);
+            }
+            try g.terminate("ret void", .{});
+            return g.out.appendSlice(g.arena, try g.print("define void @\"reach.{s}\"(ptr %p) {{\nentry:\n{s}{s}}}\n\n", .{
+                st.name, g.allocas.items, g.body.items,
+            }));
+        }
         for (st.fields, 0..) |f, i| {
             const ft = try g.field_ty(st, i);
             const at = try g.fresh("t");
@@ -1496,8 +1638,16 @@ const Gen = struct {
         const index = for (st.fields, 0..) |f, i| {
             if (eql(f.name, name)) break i;
         } else unreachable;
+        // A variant is read where the payload is; the variants system makes sure it's the one there
+        if (st.kind != .structure) return try g.payload_of(base, st, index);
         const ptr = try g.fresh("t");
         try g.emit("{s} = getelementptr inbounds {s}, ptr {s}, i32 0, i32 {d}", .{ ptr, try g.llvm(base.ty), base.ptr, index });
+        return .{ .ptr = ptr, .ty = try g.field_ty(st, index), .shared = base.shared };
+    }
+
+    fn payload_of(g: *Gen, base: Place, st: StructDecl, index: usize) Allocator.Error!Place {
+        const ptr = try g.fresh("t");
+        try g.emit("{s} = getelementptr inbounds %\"{s}\", ptr {s}, i32 0, i32 0", .{ ptr, st.name, base.ptr });
         return .{ .ptr = ptr, .ty = try g.field_ty(st, index), .shared = base.shared };
     }
 
@@ -1603,7 +1753,15 @@ const Gen = struct {
             },
             .if_expression => return g.branched(node, want, true),
             .identifier, .self, .index_expression, .dereference_expression => return g.read(try g.place(node) orelse return null, want),
+            .enum_literal => {
+                const w = if (want) |t| (if (t == .optional) t.optional.* else t) else {
+                    try g.unsupported(node, "a variant whose enum isn't known from where it's used");
+                    return null;
+                };
+                return g.tag_value(g.text(node.childByFieldName("name").?), w);
+            },
             .field_expression => {
+                if (try g.variant_named(node)) |v| return g.tag_value(v.name, v.ty);
                 const base = try g.base_of(node) orelse return null;
                 const name = g.text(node.childByFieldName("field").?);
                 if (eql(name, "len")) {
@@ -1714,7 +1872,12 @@ const Gen = struct {
     // The types system made sure the value and the type wanted are numbers that can be converted
     fn conversion(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
         const name = g.text(node.childByFieldName("name").?);
-        const v = try g.expr(first_argument(node).?, null) orelse return null;
+        const v = try g.deref_value(try g.expr(first_argument(node).?, null) orelse return null);
+        if (eql(name, "@intFromEnum")) {
+            if (g.is_tagged(v.ty)) return try g.tag_of(v);
+            return .{ .text = v.text, .ty = .{ .int = g.find_struct(v.ty.enumeration).tag.? } };
+        }
+        if (eql(name, "@enumFromInt")) return g.enum_from_int(v, want);
         const r = try g.fresh("t");
         const float = if (want) |w| (if (w == .optional) w.optional.* else w) else f64_ty;
         const to_float = if (float == .float) float else f64_ty;
@@ -1811,6 +1974,21 @@ const Gen = struct {
             try g.emit("{s} = xor i1 {s}, true", .{ out, there });
             return .{ .text = out, .ty = .boolean };
         }
+        if (eql(op, "==") or eql(op, "!=")) if (try g.tag_name(left) != null or try g.tag_name(right) != null) {
+            const tag_node = if (try g.tag_name(left) != null) left else right;
+            const other = try g.deref_value(try g.expr(if (tag_node.eql(left)) right else left, null) orelse return null);
+            const name = (try g.tag_name(tag_node)).?;
+            const out = try g.fresh("t");
+            if (g.is_tagged(other.ty)) {
+                const tag = try g.tag_of(other);
+                const index = g.find_struct(other.ty.structure).variant_index(name).?;
+                try g.emit("{s} = icmp {s} {s} {s}, {d}", .{ out, comparison(op, tag.ty), try g.llvm(tag.ty), tag.text, index });
+                return .{ .text = out, .ty = .boolean };
+            }
+            const constant = try g.tag_value(name, other.ty) orelse return null;
+            try g.emit("{s} = icmp {s} {s} {s}, {s}", .{ out, comparison(op, other.ty), try g.llvm(other.ty), other.text, constant.text });
+            return .{ .text = out, .ty = .boolean };
+        };
         // A literal on either side takes the other side's type: `c == 97` with `c: u8`. What's shifted
         // is the type wanted, and a literal it's shifted by is its type.
         var l: Value = undefined;
@@ -1945,16 +2123,20 @@ const Gen = struct {
     // of the type `gives` holds, or the first arm's when that's null. Lowering made sure the patterns
     // name each value once and, with no `else`, every value.
     fn switched(g: *Gen, node: ts.Node, gives: ?*?Ty) Allocator.Error!?Value {
-        const v = try g.expr(node.childByFieldName("value").?, null) orelse return null;
+        const subject = node.childByFieldName("value").?;
+        var v = try g.deref_value(try g.expr(subject, null) orelse return null);
+        // A tagged union is switched on by its tag, and an arm can capture what it holds
+        const held: ?Ty = if (g.is_tagged(v.ty)) v.ty else null;
+        if (held != null) v = try g.tag_of(v);
         const t = try g.llvm(v.ty);
         var cases: std.ArrayList(u8) = .empty;
-        var arms: std.ArrayList(struct { body: ts.Node, label: []const u8 }) = .empty;
+        var arms: std.ArrayList(struct { body: ts.Node, label: []const u8, node: ts.Node }) = .empty;
         var otherwise: ?[]const u8 = null;
         var i: u32 = 0;
         while (node.namedChild(i)) |arm_node| : (i += 1) {
             if (kind(arm_node) != .switch_arm) continue;
             const label_name = try g.fresh("arm");
-            try arms.append(g.arena, .{ .body = arm_node.childByFieldName("body").?, .label = label_name });
+            try arms.append(g.arena, .{ .body = arm_node.childByFieldName("body").?, .label = label_name, .node = arm_node });
             if (arm_node.childByFieldName("default") != null) otherwise = label_name;
             var j: u32 = 0;
             while (arm_node.namedChild(j)) |pattern| : (j += 1) {
@@ -1967,6 +2149,8 @@ const Gen = struct {
                         "_",
                         "",
                     )})
+                else if (held) |u|
+                    try g.print("{d}", .{g.find_struct(u.structure).variant_index(g.text(pattern.childByFieldName("name").?)).?})
                 else
                     (try g.expr(pattern, v.ty) orelse return null).text;
                 try cases.appendSlice(g.arena, try g.print("{s} {s}, label {s} ", .{ t, p, label_name }));
@@ -1978,6 +2162,7 @@ const Gen = struct {
         var incoming: std.ArrayList(Incoming) = .empty;
         for (arms.items) |a| {
             try g.label(a.label);
+            if (held) |u| if (a.node.childByFieldName("capture")) |c| try g.bind_variant(subject, u, a.node, c);
             switch (kind(a.body)) {
                 .block => try g.block_stmts(a.body),
                 .arm_return => try g.return_statement(a.body),
@@ -2012,6 +2197,60 @@ const Gen = struct {
         const out = try g.fresh("t");
         try g.emit("{s} = phi {s} {s}", .{ out, try g.llvm(result), phi.items });
         return .{ .text = out, .ty = result };
+    }
+
+    // `.circle => |r|`: `r` is a copy of what's held, or with `|&mut r|` where it's held
+    fn bind_variant(g: *Gen, subject: ts.Node, t: Ty, arm_node: ts.Node, capture: ts.Node) Allocator.Error!void {
+        const st = g.find_struct(t.structure);
+        var i: u32 = 0;
+        const pattern = while (arm_node.namedChild(i)) |p| : (i += 1) {
+            if (eql(arm_node.fieldNameForNamedChild(i) orelse "", "pattern")) break p;
+        } else return;
+        const index = st.variant_index(g.text(pattern.childByFieldName("name").?)).?;
+        const p = try g.through_refs(try g.place(subject) orelse return);
+        const payload = try g.payload_of(p, st, index);
+        const name = g.text(capture.childByFieldName("name").?);
+        if (capture.childByFieldName("borrow") == null) {
+            const v = try g.load(payload);
+            try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(v.ty), v.text, try g.new_local(name, payload.ty) });
+            return;
+        }
+        try g.emit("store ptr {s}, ptr {s}", .{ payload.ptr, try g.new_local(name, .{ .ref = try g.boxed(payload.ty) }) });
+    }
+
+    // A reference to an enum or a union is switched on and compared as what it points to
+    fn deref_value(g: *Gen, v: Value) Allocator.Error!Value {
+        var at = v;
+        while (at.ty == .ref) {
+            const inner = at.ty.ref.*;
+            if (inner != .enumeration and inner != .structure and inner != .ref) return at;
+            if (inner == .structure and g.find_struct(inner.structure).kind == .structure) return at;
+            at = try g.load(.{ .ptr = at.text, .ty = inner, .shared = true });
+        }
+        return at;
+    }
+
+    // Checked: an integer no variant has is a panic, as in Zig
+    fn enum_from_int(g: *Gen, v: Value, want: ?Ty) Allocator.Error!?Value {
+        const t = (if (want) |w| (if (w == .optional) w.optional.* else w) else null) orelse return null;
+        const st = g.find_struct(t.enumeration);
+        const n = v.ty.int;
+        const lt = try g.llvm(v.ty);
+        var any: []const u8 = "false";
+        for (st.variants) |variant| {
+            if (variant.value < n.min() or variant.value > n.max()) continue;
+            const is = try g.fresh("t");
+            try g.emit("{s} = icmp eq {s} {s}, {d}", .{ is, lt, v.text, variant.value });
+            const either = try g.fresh("t");
+            try g.emit("{s} = or i1 {s}, {s}", .{ either, any, is });
+            any = either;
+        }
+        try g.check(any, "true", "@quill_invalid_enum");
+        const tag = st.tag.?;
+        if (tag.bits == n.bits) return .{ .text = v.text, .ty = t };
+        const r = try g.fresh("t");
+        try g.emit("{s} = {s} {s} {s} to i{d}", .{ r, if (tag.bits < n.bits) "trunc" else if (n.signed) "sext" else "zext", lt, v.text, tag.bits });
+        return .{ .text = r, .ty = t };
     }
 
     // `if (c) a else b`, and `if (maybe) |v| v.x else 0`. With `giving`, the value of the branch taken,
@@ -2068,6 +2307,16 @@ const Gen = struct {
         };
         const st = g.find_struct(t.structure);
         const tmp = try g.slot("literal", t);
+        if (st.kind != .structure) {
+            // One variant, given what it holds
+            const given = node.namedChild(0).?;
+            const index = st.variant_index(g.text(given.childByFieldName("name").?)).?;
+            const v = try g.expr(given.childByFieldName("value").?, try g.field_ty(st, index)) orelse return null;
+            const at = try g.payload_of(.{ .ptr = tmp, .ty = t, .shared = false }, st, index);
+            try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(v.ty), v.text, at.ptr });
+            if (st.kind == .tagged_union) try g.store_tag(st, tmp, index);
+            return try g.load(.{ .ptr = tmp, .ty = t, .shared = false });
+        }
         try g.store_fields(node, st, tmp);
         return try g.load(.{ .ptr = tmp, .ty = t, .shared = false });
     }
@@ -2231,6 +2480,7 @@ const Gen = struct {
                     try g.unsupported(callee_node, "this call on a slice");
                     return null;
                 };
+                if (p.ty == .enumeration) break :blk try g.print("{s}.{s}", .{ p.ty.enumeration, method });
                 if (p.ty != .structure) {
                     try g.unsupported(callee_node, "calling a method on this");
                     return null;
@@ -2535,6 +2785,7 @@ fn same(a: Ty, b: Ty) bool {
         .optional => |t| b == .optional and same(t.*, b.optional.*),
         .int => |n| b == .int and n.bits == b.int.bits and n.signed == b.int.signed,
         .float => |bits| b == .float and bits == b.float,
+        .enumeration => |name| b == .enumeration and eql(name, b.enumeration),
         else => std.meta.activeTag(a) == std.meta.activeTag(b),
     };
 }

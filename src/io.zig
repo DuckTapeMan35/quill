@@ -87,7 +87,7 @@ const System = struct {
                 return null;
             },
             .ret, .ret_value, .ret_computed, .loop_break, .loop_continue => return null,
-            .read, .write, .borrow, .share, .build, .reassign, .capture, .unwrap, .none, .fill, .evaluate, .choose, .undefined => return path,
+            .read, .write, .borrow, .share, .build, .reassign, .capture, .unwrap, .none, .fill, .evaluate, .choose, .undefined, .variant => return path,
         }
     }
 

@@ -1,0 +1,16 @@
+// error: `n.*.name` is reached through `n`, which only borrows it, so what it owns can't be taken out
+Named = union(enum) {
+    name: ~[]u8,
+    none,
+};
+
+fn peek(n: &Named) -> i64 {
+    return switch (n.*) {
+        .name => |s| 1,
+        .none => 0,
+    };
+}
+
+fn main() -> i64 {
+    return 0;
+}
