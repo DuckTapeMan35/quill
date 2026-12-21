@@ -7,8 +7,9 @@ const Call = syntax.Call;
 const Stmt = syntax.Stmt;
 const FnDecl = syntax.FnDecl;
 
-// Changes to the outside world are only rolled back by an undo. A function that calls an `io` function
-// does `io` itself, and one that may fail after `io` that nothing undoes has happened must be `irrevocable`.
+// Changes to the outside world are only rolled back by an undo, or held back until nothing can undo them,
+// as the runtime does for files. A function that calls an `io` function does `io` itself, and one that may
+// fail after `io` that nothing undoes has happened must be `irrevocable`.
 pub fn check(arena: Allocator, fns: []const FnDecl, f: *const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
     var s: System = .{ .arena = arena, .fns = fns, .self = f, .diagnostics = diagnostics };
     if (f.undo() != null and !f.does_io()) try s.report(
@@ -26,6 +27,22 @@ pub fn check(arena: Allocator, fns: []const FnDecl, f: *const FnDecl, diagnostic
         );
     };
     _ = try s.block(f.body.?, .{});
+}
+
+// Only the runtime holds `io` back, so only the standard library's externs, which it answers, say `staged`.
+// A function whose `io` is all staged is found to be so from its body.
+pub fn check_staged(arena: Allocator, f: *const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
+    if (!f.is_staged()) return;
+    if (f.body == null and std.mem.startsWith(u8, f.name, "std.")) return;
+    try diagnostics.append(arena, .{
+        .where = try std.fmt.allocPrint(arena, "fn {s}", .{f.name}),
+        .message = try std.fmt.allocPrint(
+            arena,
+            "`{s}` says `staged`, which only the standard library's externs say, since the runtime is what holds their `io` back",
+            .{f.name},
+        ),
+        .help = "a function whose `io` is all staged, like what `std.fs` does, needs no undo and says nothing",
+    });
 }
 
 const Path = struct { done: ?[]const u8 = null };
@@ -132,7 +149,7 @@ const System = struct {
     // Whether a call to `f` that succeeded leaves `io` behind that nothing undoes. Its own undo puts all
     // of it back, and so do the undos of what it calls. `depth` bounds the search through recursion.
     fn lasting_io(s: *System, f: *const FnDecl, depth: usize) bool {
-        if (!f.does_io() or f.undo() != null) return false;
+        if (!f.does_io() or f.undo() != null or f.is_staged()) return false;
         const body = f.body orelse return true;
         if (depth == 0) return true;
         return s.lasting_in(body, depth - 1);

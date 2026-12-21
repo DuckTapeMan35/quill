@@ -1,0 +1,54 @@
+// exit: 0
+// stdout: inside without b\nold\nnew and more\nno b\n
+// Files change with the call that changes them: a call that fails leaves them as they were, and until
+// a call can't be undone, the program reads what it wrote and doesn't see what it removed
+std = @import("std");
+
+fn save(fail: bool) -> !void: [std.fs.files, io] {
+    try std.fs.write(".zig-cache/quill-run/files-a.txt", "new");
+    try std.fs.append(".zig-cache/quill-run/files-a.txt", " and more");
+    try std.fs.remove(".zig-cache/quill-run/files-b.txt");
+    if (fail) {
+        return error.Nope;
+    }
+}
+
+// What a call sees of its own changes, before they're made
+fn peek(alloc: Allocator) -> $void: [std.fs.files, io, std.io.stdout, std.heap.allocates] {
+    try std.fs.write(".zig-cache/quill-run/files-a.txt", "inside");
+    try std.fs.remove(".zig-cache/quill-run/files-b.txt");
+    bytes: ~[]u8 = try std.fs.read(alloc, ".zig-cache/quill-run/files-a.txt");
+    std.io.print(&bytes);
+    alloc.free(bytes);
+    if (!std.fs.exists(".zig-cache/quill-run/files-b.txt")) {
+        std.io.print(" without b\n");
+    }
+    return error.Undone;
+}
+
+fn show(alloc: Allocator, path: &[]u8) -> !void: [std.fs.files, io, std.io.stdout, std.heap.allocates] {
+    bytes: ~[]u8 = try std.fs.read(alloc, path);
+    std.io.print(&bytes);
+    std.io.print("\n");
+    alloc.free(bytes);
+}
+
+fn main(alloc: Allocator) -> $i64: [std.fs.files, io, std.io.stdout, std.heap.allocates] {
+    try std.fs.write(".zig-cache/quill-run/files-a.txt", "old");
+    try std.fs.write(".zig-cache/quill-run/files-b.txt", "b");
+    peek(alloc) catch |e| {};
+    save(true) catch |e| {};
+    try show(alloc, ".zig-cache/quill-run/files-a.txt");
+    try save(false);
+    try show(alloc, ".zig-cache/quill-run/files-a.txt");
+    missing: bool = !std.fs.exists(".zig-cache/quill-run/files-b.txt");
+    std.fs.remove(".zig-cache/quill-run/files-b.txt") catch |e| switch (e) {
+        error.FileNotFound => std.io.print("no b\n"),
+        else => {},
+    };
+    try std.fs.remove(".zig-cache/quill-run/files-a.txt");
+    if (missing) {
+        return 0;
+    }
+    return 1;
+}

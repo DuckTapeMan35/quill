@@ -1,0 +1,14 @@
+// Changing files is undone with the call that changes them, so failing after it needs no `$`
+std = @import("std");
+
+fn save(path: &[]u8, ready: bool) -> !void: [std.fs.files, io] {
+    try std.fs.write(path, "saved");
+    try std.fs.append(path, "!");
+    if (!ready) {
+        return error.NotReady;
+    }
+}
+
+fn main() -> i64 {
+    return 0;
+}

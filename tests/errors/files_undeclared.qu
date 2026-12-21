@@ -1,0 +1,10 @@
+// error: `save` can do `std.fs.files`: it calls `std.fs.write`, which can
+std = @import("std");
+
+fn save() -> !void: [io] {
+    try std.fs.write("x.txt", "x");
+}
+
+fn main() -> i64 {
+    return 0;
+}

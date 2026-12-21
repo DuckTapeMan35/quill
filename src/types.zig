@@ -12,7 +12,7 @@ const primitives = [_][]const u8{ "f64", "f32", "bool", "void" };
 
 // Effects the other systems claim. Anything that is neither one of these nor a type is unknown.
 const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from", "arena" };
-const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot", "undo", "effect" };
+const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot", "undo", "staged", "effect" };
 
 // `name` is "Bar", "*Bar", "i64", or "[4]Bar" and "[]Bar" for arrays and slices; `null` is the type of the
 // `null` literal

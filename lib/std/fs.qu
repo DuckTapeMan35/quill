@@ -1,0 +1,101 @@
+// Files change with the call that changes them. Where a call fails, the files it wrote, appended to or
+// removed are as they were; once nothing can undo it, they change. Until then, the program reads what
+// it has written, and what it removed isn't there. Each new file is written beside the old one and
+// renamed over it, so another program sees the old file or the new one, never part of either.
+//
+// Touching files is `files`, which spreads to callers as `io` does: `-> !void: [std.fs.files, io]`.
+heap = @import("heap.qu");
+
+extern fn quill_fs_write(path: [*c]const u8, path_len: usize, bytes: [*c]const u8, len: usize, at_end: bool) -> c_int: [io, staged];
+extern fn quill_fs_remove(path: [*c]const u8, path_len: usize) -> c_int: [io, staged];
+extern fn quill_fs_exists(path: [*c]const u8, path_len: usize) -> bool: [io, staged];
+extern fn quill_fs_size(path: [*c]const u8, path_len: usize) -> i64: [io, staged];
+extern fn quill_fs_read(path: [*c]const u8, path_len: usize, into: [*c]u8, len: usize) -> i64: [io, staged];
+
+pub fn writing(path: symbol<[*c]const u8>, path_len: symbol<usize>, bytes: symbol<[*c]const u8>, len: symbol<usize>, at_end: symbol<bool>) -> void: effect<spreads<files>> {
+    quill_fs_write(path, path_len, bytes, len, at_end);
+}
+
+pub fn removing(path: symbol<[*c]const u8>, path_len: symbol<usize>) -> void: effect<spreads<files>> {
+    quill_fs_remove(path, path_len);
+}
+
+pub fn looking(path: symbol<[*c]const u8>, path_len: symbol<usize>) -> void: effect<spreads<files>> {
+    quill_fs_exists(path, path_len);
+}
+
+pub fn measuring(path: symbol<[*c]const u8>, path_len: symbol<usize>) -> void: effect<spreads<files>> {
+    quill_fs_size(path, path_len);
+}
+
+pub fn reading(path: symbol<[*c]const u8>, path_len: symbol<usize>, into: symbol<[*c]u8>, len: symbol<usize>) -> void: effect<spreads<files>> {
+    quill_fs_read(path, path_len, into, len);
+}
+
+// `path` holds `bytes`, whatever it held before
+pub fn write(path: &[]u8, bytes: &[]u8) -> !void: [files, io] {
+    try failed(quill_fs_write(path.ptr, @intCast(path.len), bytes.ptr, @intCast(bytes.len), false));
+}
+
+// `bytes` go after what `path` holds, which is made if it isn't there
+pub fn append(path: &[]u8, bytes: &[]u8) -> !void: [files, io] {
+    try failed(quill_fs_write(path.ptr, @intCast(path.len), bytes.ptr, @intCast(bytes.len), true));
+}
+
+pub fn remove(path: &[]u8) -> !void: [files, io] {
+    try failed(quill_fs_remove(path.ptr, @intCast(path.len)));
+}
+
+pub fn exists(path: &[]u8) -> bool: [files, io] {
+    return quill_fs_exists(path.ptr, @intCast(path.len));
+}
+
+// What `path` holds, in memory from `gpa`
+pub fn read(gpa: Allocator, path: &[]u8) -> !~[]u8: [files, io, heap.allocates] {
+    size: i64 = quill_fs_size(path.ptr, @intCast(path.len));
+    if (size < 0) {
+        try failed(@intCast(-size));
+    }
+    bytes: ~[]u8 = try gpa.alloc(u8, size);
+    for (bytes) |&mut b| {
+        b.* = 0;
+    }
+    got: i64 = quill_fs_read(path.ptr, @intCast(path.len), bytes.ptr, @intCast(bytes.len));
+    if (got < 0) {
+        try failed(@intCast(-got));
+    }
+    // It may have changed since it was measured
+    if (got < size) {
+        try gpa.realloc(bytes, got);
+    }
+    return bytes;
+}
+
+// What an errno from the runtime means, or nothing when it's 0
+fn failed(code: c_int) -> !void {
+    if (code == 0) {
+        return;
+    }
+    if (code == 2) {
+        return error.FileNotFound;
+    }
+    if (code == 1 || code == 13) {
+        return error.AccessDenied;
+    }
+    if (code == 21) {
+        return error.IsDir;
+    }
+    if (code == 20) {
+        return error.NotDir;
+    }
+    if (code == 28) {
+        return error.NoSpaceLeft;
+    }
+    if (code == 30) {
+        return error.ReadOnlyFileSystem;
+    }
+    if (code == 36) {
+        return error.NameTooLong;
+    }
+    return error.Unexpected;
+}

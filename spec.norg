@@ -631,6 +631,18 @@
   - Reads that consume input (stdin, sockets) count as `io` (not built: no such functions exist yet).
   - The checks are a system of their own, next to the ownership checker.
 
+* Files
+  - `std.fs` changes files with the call that changes them: `write`, `append` and `remove`, with `read`
+    and `exists` seeing what the program has changed so far. Where a call fails, the files are as they
+    were; once nothing can undo the call, they change, when the memory it freed is given back.
+  - A new file's bytes are written beside it, synced, and renamed over it then, so another program sees
+    the old file or the new one, never part of either. What could stop that (a directory in the way, a
+    missing directory) is found when the change is made, while the call can still fail.
+  - The runtime holds this `io` back, so it's `staged`, which only the standard library's externs say.
+    A function whose `io` is all staged or undone can fail after it without `$`, which is worked out from
+    its body.
+  - Touching files is `std.fs.files`, which spreads to callers as `io` does.
+
 * Rollback
   Every call to a function that can fail is a transaction: if it fails, memory is exactly as it was
   before the call. Changes to the outside world are the exception, covered by `irrevocable`.
@@ -1079,3 +1091,8 @@
 * Open questions
   - ( ) A field saying which variant it holds, `shape: Shape<circle>`, kept by every function that
         writes it.
+  - ( ) A commit that changes several files renames them one by one, so a crash in the middle leaves some
+        changed. A journal written before the renames would make it all or nothing.
+  - ( ) Another program changing a file while a call has it staged: the commit renames over whatever is
+        there by then.
+  - ( ) Directories, links, and handles for reading or writing a file in parts.

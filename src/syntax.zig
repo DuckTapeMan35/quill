@@ -403,6 +403,11 @@ pub const FnDecl = struct {
         return f.has_call_effect("snapshot");
     }
 
+    // `[io, staged]`: what it does to the outside world is held back until nothing can undo it
+    pub fn is_staged(f: FnDecl) bool {
+        return f.has_call_effect("staged");
+    }
+
     // `[io, undo<remove>]`: what puts the outside world back after a call that succeeded
     pub fn undo(f: FnDecl) ?[]const u8 {
         for (f.effects) |e| {

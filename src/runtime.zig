@@ -45,6 +45,7 @@ const Entry = union(enum) {
     created: Block, // undone by freeing it
     destroyed: Block, // freed once nothing can undo it
     undo: Undo, // a call that succeeded, whose undo runs if a call around it fails
+    staged: Staged, // a file changed, which changes once nothing can undo it
 };
 
 const Copy = []align(16) u8;
@@ -223,8 +224,7 @@ const Cancel = struct {
             .created => i == c.made,
             .destroyed => |b| @intFromPtr(b.memory) == c.start,
             .write => |w| @intFromPtr(w.addr) >= c.start and @intFromPtr(w.addr) < c.end,
-            .undo,
-            => false,
+            .undo, .staged => false,
         };
     }
 };
@@ -253,6 +253,7 @@ fn close_call() void {
     while (i < entries.items.len) : (i += 1) switch (entries.items[i]) {
         .destroyed => |block| release(block),
         .undo => |*u| u.discard(),
+        .staged => |s| s.commit(),
         else => {},
     };
     entries.shrinkRetainingCapacity(base);
@@ -358,6 +359,7 @@ export fn quill_undo(mark: usize) void {
             .created => |block| release(block),
             // It was never freed, so dropping the entry is the whole undo
             .destroyed => {},
+            .staged => |s| s.discard(),
         }
     }
     close_call();
@@ -393,6 +395,194 @@ export fn quill_forget(addr: [*]u8, size: usize) void {
         },
         else => {},
     };
+}
+
+// Files change with the calls that change them. A file's new bytes are written beside it, as
+// `.name.quill-<pid>-<n>`, and renamed over it once nothing can undo the call: a reader sees the old file
+// or the new one, never part of either. A removed file goes then too. Until then, the program itself
+// reads what it has written, and what it removed isn't there. Outside any call that can fail, the change
+// is made at once.
+const linux = std.os.linux;
+
+const Staged = struct {
+    path: [:0]u8,
+    temp: ?[:0]u8, // what it will hold; null when it's removed
+
+    fn commit(s: Staged) void {
+        const rc = if (s.temp) |t| linux.renameat(linux.AT.FDCWD, t, linux.AT.FDCWD, s.path) else linux.unlinkat(
+            linux.AT.FDCWD,
+            s.path,
+            0,
+        );
+        if (failure(rc) != 0) std.debug.panic("couldn't change `{s}` once its call succeeded: error {d}", .{ s.path, failure(rc) });
+        s.free();
+    }
+
+    fn discard(s: Staged) void {
+        if (s.temp) |t| _ = linux.unlinkat(linux.AT.FDCWD, t, 0);
+        s.free();
+    }
+
+    fn free(s: Staged) void {
+        if (s.temp) |t| gpa.free(t);
+        gpa.free(s.path);
+    }
+};
+
+var staged_count: u64 = 0;
+
+// The errno of a call that failed, or 0
+fn failure(rc: usize) i32 {
+    return @intCast(@backingInt(linux.errno(rc)));
+}
+
+fn path_of(ptr: [*]const u8, len: usize) [:0]u8 {
+    return gpa.dupeSentinel(u8, ptr[0..len], 0) catch out_of_memory();
+}
+
+// What the program sees at `path`: the latest change it hasn't made yet, or the file itself, named
+// here with the 0 the kernel needs
+const View = union(enum) { staged: [:0]const u8, file: [:0]u8, removed };
+
+fn view(path: []const u8) View {
+    var i = entries.items.len;
+    while (i > 0) {
+        i -= 1;
+        const s = switch (entries.items[i]) {
+            .staged => |s| s,
+            else => continue,
+        };
+        if (!std.mem.eql(u8, s.path, path)) continue;
+        return if (s.temp) |t| .{ .staged = t } else .removed;
+    }
+    return .{ .file = gpa.dupeSentinel(u8, path, 0) catch out_of_memory() };
+}
+
+fn open_view(path: []const u8) i32 {
+    const v = view(path);
+    defer if (v == .file) gpa.free(v.file);
+    const f: [:0]const u8 = switch (v) {
+        .staged => |t| t,
+        .file => |f| f,
+        .removed => return -@as(i32, @backingInt(linux.E.NOENT)),
+    };
+    const rc = linux.openat(linux.AT.FDCWD, f, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (failure(rc) != 0) return -failure(rc);
+    return @intCast(rc);
+}
+
+// How many bytes the program would read at `path`, or minus the errno
+export fn quill_fs_size(ptr: [*]const u8, len: usize) i64 {
+    const fd = open_view(ptr[0..len]);
+    if (fd < 0) return fd;
+    defer _ = linux.close(fd);
+    var info: linux.Statx = undefined;
+    const rc = linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .SIZE = true, .TYPE = true }, &info);
+    if (failure(rc) != 0) return -failure(rc);
+    if (info.mode & linux.S.IFMT == linux.S.IFDIR) return -@as(i64, @backingInt(linux.E.ISDIR));
+    return @intCast(info.size);
+}
+
+// Reads up to `count` bytes of what's at `path` into `into`: how many it read, or minus the errno
+export fn quill_fs_read(ptr: [*]const u8, len: usize, into: [*]u8, count: usize) i64 {
+    const fd = open_view(ptr[0..len]);
+    if (fd < 0) return fd;
+    defer _ = linux.close(fd);
+    var done: usize = 0;
+    while (done < count) {
+        const rc = linux.read(fd, into + done, count - done);
+        if (failure(rc) != 0) return -failure(rc);
+        if (rc == 0) break;
+        done += rc;
+    }
+    return @intCast(done);
+}
+
+export fn quill_fs_exists(ptr: [*]const u8, len: usize) bool {
+    const fd = open_view(ptr[0..len]);
+    if (fd < 0) return false;
+    _ = linux.close(fd);
+    return true;
+}
+
+// Writes `bytes` beside `path` to be put in its place, after what's there now with `append`. The
+// errno, or 0.
+export fn quill_fs_write(ptr: [*]const u8, len: usize, bytes: [*]const u8, count: usize, append: bool) i32 {
+    const path = path_of(ptr, len);
+    const slash = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| i + 1 else 0;
+    staged_count += 1;
+    const temp = std.fmt.allocPrintSentinel(gpa, "{s}.{s}.quill-{d}-{d}", .{ path[0..slash], path[slash..], linux.getpid(), staged_count }, 0) catch out_of_memory();
+    const staged: Staged = .{ .path = path, .temp = temp };
+    if (write_temp(staged, bytes[0..count], append)) |code| {
+        staged.discard();
+        return code;
+    }
+    if (marks.items.len == 0) {
+        staged.commit();
+    } else log(.{ .staged = staged });
+    return 0;
+}
+
+// The new file keeps the old one's permissions. What couldn't be renamed over is found now, while the
+// call can still fail.
+fn write_temp(s: Staged, bytes: []const u8, append: bool) ?i32 {
+    var mode: linux.mode_t = 0o644;
+    var info: linux.Statx = undefined;
+    if (failure(linux.statx(linux.AT.FDCWD, s.path, 0, .{ .MODE = true, .TYPE = true }, &info)) == 0) {
+        if (info.mode & linux.S.IFMT == linux.S.IFDIR) return @backingInt(linux.E.ISDIR);
+        mode = info.mode & 0o7777;
+    }
+    const rc = linux.openat(
+        linux.AT.FDCWD,
+        s.temp.?,
+        .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true },
+        mode,
+    );
+    if (failure(rc) != 0) return failure(rc);
+    const fd: i32 = @intCast(rc);
+    defer _ = linux.close(fd);
+    if (append) {
+        const from = open_view(s.path);
+        if (from >= 0) {
+            defer _ = linux.close(from);
+            var buffer: [16384]u8 = undefined;
+            while (true) {
+                const got = linux.read(from, &buffer, buffer.len);
+                if (failure(got) != 0) return failure(got);
+                if (got == 0) break;
+                if (write_all(fd, buffer[0..got])) |code| return code;
+            }
+        } else if (from != -@as(i32, @backingInt(linux.E.NOENT))) return -from;
+    }
+    if (write_all(fd, bytes)) |code| return code;
+    const synced = linux.fsync(fd);
+    if (failure(synced) != 0) return failure(synced);
+    return null;
+}
+
+fn write_all(fd: i32, bytes: []const u8) ?i32 {
+    var done: usize = 0;
+    while (done < bytes.len) {
+        const rc = linux.write(fd, bytes.ptr + done, bytes.len - done);
+        if (failure(rc) != 0) return failure(rc);
+        done += rc;
+    }
+    return null;
+}
+
+// Removes `path` once nothing can undo the call. The errno, or 0: removing what isn't there fails, and
+// so does removing a directory.
+export fn quill_fs_remove(ptr: [*]const u8, len: usize) i32 {
+    const size = quill_fs_size(ptr, len);
+    if (size < 0) return @intCast(-size);
+    const staged: Staged = .{ .path = path_of(ptr, len), .temp = null };
+    if (marks.items.len == 0) {
+        const rc = linux.unlinkat(linux.AT.FDCWD, staged.path, 0);
+        staged.free();
+        return failure(rc);
+    }
+    log(.{ .staged = staged });
+    return 0;
 }
 
 export fn quill_out_of_bounds(index: usize, len: usize) noreturn {
@@ -664,5 +854,54 @@ test "undos of calls that end up final never run" {
     _ = quill_undo_record(note_undone, 8);
     quill_end();
     try testing.expectEqual(0, undone_count);
+    try expect_closed();
+}
+
+fn read_back(path: []const u8, into: []u8) []u8 {
+    const n = quill_fs_read(path.ptr, path.len, into.ptr, into.len);
+    return if (n < 0) into[0..0] else into[0..@intCast(n)];
+}
+
+test "a file changed in a call that fails is as it was, and the call saw its own change" {
+    const path = "/tmp/quill-runtime-staged-a";
+    _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
+    try testing.expectEqual(0, quill_fs_write(path, path.len, "old", 3, false));
+    const mark = quill_begin();
+    try testing.expectEqual(0, quill_fs_write(path, path.len, "new", 3, false));
+    try testing.expectEqual(0, quill_fs_write(path, path.len, "er", 2, true));
+    var buffer: [16]u8 = undefined;
+    try testing.expectEqualStrings("newer", read_back(path, &buffer));
+    try testing.expectEqual(0, quill_fs_remove(path, path.len));
+    try testing.expect(!quill_fs_exists(path, path.len));
+    quill_undo(mark);
+    try testing.expectEqualStrings("old", read_back(path, &buffer));
+    try expect_closed();
+    _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
+}
+
+test "a file changed in calls that succeed changes once the outermost one ends" {
+    const path = "/tmp/quill-runtime-staged-b";
+    _ = linux.unlinkat(linux.AT.FDCWD, path, 0);
+    _ = quill_begin();
+    _ = quill_begin();
+    try testing.expectEqual(0, quill_fs_write(path, path.len, "made", 4, false));
+    quill_end();
+    try testing.expect(failure(linux.faccessat(linux.AT.FDCWD, path, linux.F_OK, 0)) != 0);
+    try testing.expect(quill_fs_exists(path, path.len));
+    quill_end();
+    var buffer: [16]u8 = undefined;
+    try testing.expectEqualStrings("made", read_back(path, &buffer));
+    const none = "/tmp/quill-runtime-staged-none";
+    try testing.expectEqual(@backingInt(linux.E.NOENT), quill_fs_remove(none, none.len));
+    try testing.expectEqual(0, quill_fs_remove(path, path.len));
+    try testing.expect(!quill_fs_exists(path, path.len));
+    try expect_closed();
+}
+
+test "a directory can't be written over or removed, so a change never fails once its call has succeeded" {
+    _ = quill_begin();
+    try testing.expectEqual(@backingInt(linux.E.ISDIR), quill_fs_write("/tmp", 4, "x", 1, false));
+    try testing.expectEqual(@backingInt(linux.E.ISDIR), quill_fs_remove("/tmp", 4));
+    quill_end();
     try expect_closed();
 }

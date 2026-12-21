@@ -1,0 +1,6 @@
+// error: `sneaky` says `staged`, which only the standard library's externs say, since the runtime is what holds their `io` back
+extern fn sneaky() -> void: [io, staged];
+
+fn main() -> i64 {
+    return 0;
+}
