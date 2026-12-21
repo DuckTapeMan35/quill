@@ -13,6 +13,7 @@ pub const effects = @import("effects.zig");
 pub const assigned = @import("assigned.zig");
 pub const machines = @import("machines.zig");
 pub const calls = @import("calls.zig");
+pub const format = @import("format.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

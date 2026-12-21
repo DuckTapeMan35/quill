@@ -17,4 +17,3 @@ fn get(b: &Bar) -> i64 {
 fn head(list: &List) -> &Item from<list> {
     return &list.head;
 }
-

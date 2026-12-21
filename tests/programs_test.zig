@@ -113,3 +113,22 @@ test "headers imported alike are translated once" {
     defer ms.deinit();
     try std.testing.expectEqual(2, ms.list.len);
 }
+
+// Every program here is written as `quill fmt` lays it out, which also shows that formatting doesn't
+// change what a program means: the standard library and all these tests are its examples
+test "the standard library and every test program are formatted" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var failures: usize = 0;
+    const dirs = [_][]const u8{ "lib/std", "tests/valid", "tests/valid/modules", "tests/errors", "tests/errors/modules", "tests/errors/std", "tests/run", "tests/run/modules" };
+    for (dirs) |dir| {
+        for (try qu_files(alloc, dir)) |f| {
+            const formatted = try quill.format.format(alloc, f.src) orelse continue;
+            if (std.mem.eql(u8, formatted, f.src)) continue;
+            std.debug.print("FAIL {s} isn't formatted\n", .{f.path});
+            failures += 1;
+        }
+    }
+    try std.testing.expectEqual(0, failures);
+}

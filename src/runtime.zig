@@ -401,7 +401,8 @@ export fn quill_forget(addr: [*]u8, size: usize) void {
 // `.name.quill-<pid>-<n>`, and renamed over it once nothing can undo the call: a reader sees the old file
 // or the new one, never part of either. A removed file goes then too. Until then, the program itself
 // reads what it has written, and what it removed isn't there. Outside any call that can fail, the change
-// is made at once.
+// is made at once. A process that dies partway through a commit may leave some files changed and others
+// not, and what it staged beside them. Paths are made absolute first, so `x.txt` and `./x.txt` are one file.
 const linux = std.os.linux;
 
 const Staged = struct {
@@ -436,8 +437,35 @@ fn failure(rc: usize) i32 {
     return @intCast(@backingInt(linux.errno(rc)));
 }
 
+// `a/./b/../c` from the working directory, as `/home/me/a/c`. Links aren't followed.
 fn path_of(ptr: [*]const u8, len: usize) [:0]u8 {
-    return gpa.dupeSentinel(u8, ptr[0..len], 0) catch out_of_memory();
+    var whole: std.ArrayList(u8) = .empty;
+    defer whole.deinit(gpa);
+    if (len == 0 or ptr[0] != '/') {
+        var cwd: [4096]u8 = undefined;
+        const rc = linux.getcwd(&cwd, cwd.len);
+        if (failure(rc) == 0) whole.appendSlice(gpa, std.mem.sliceTo(&cwd, 0)) catch out_of_memory();
+        whole.append(gpa, '/') catch out_of_memory();
+    }
+    whole.appendSlice(gpa, ptr[0..len]) catch out_of_memory();
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer parts.deinit(gpa);
+    var it = std.mem.tokenizeScalar(u8, whole.items, '/');
+    while (it.next()) |part| {
+        if (std.mem.eql(u8, part, ".")) continue;
+        if (std.mem.eql(u8, part, "..")) {
+            _ = parts.pop();
+            continue;
+        }
+        parts.append(gpa, part) catch out_of_memory();
+    }
+    var out: std.ArrayList(u8) = .empty;
+    for (parts.items) |part| {
+        out.append(gpa, '/') catch out_of_memory();
+        out.appendSlice(gpa, part) catch out_of_memory();
+    }
+    if (parts.items.len == 0) out.append(gpa, '/') catch out_of_memory();
+    return out.toOwnedSliceSentinel(gpa, 0) catch out_of_memory();
 }
 
 // What the program sees at `path`: the latest change it hasn't made yet, or the file itself, named
@@ -458,7 +486,9 @@ fn view(path: []const u8) View {
     return .{ .file = gpa.dupeSentinel(u8, path, 0) catch out_of_memory() };
 }
 
-fn open_view(path: []const u8) i32 {
+fn open_view(given: []const u8) i32 {
+    const path = path_of(given.ptr, given.len);
+    defer gpa.free(path);
     const v = view(path);
     defer if (v == .file) gpa.free(v.file);
     const f: [:0]const u8 = switch (v) {

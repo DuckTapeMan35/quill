@@ -3,4 +3,3 @@
 fn f(n: i64, x: f64) -> void {
     y: f64 = n + x;
 }
-

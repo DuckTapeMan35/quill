@@ -4,10 +4,12 @@ const quill = @import("quill");
 
 const usage =
     \\usage: quill <command> <file> [-I dir] [-L dir] [-l library]
+    \\       quill fmt [--check] <file>...
     \\
     \\  parse  print the syntax tree
     \\  check  check the program's effects
     \\  build  compile the program to an executable beside it
+    \\  fmt    lay the files out as the standard library is, or with `--check`, say which aren't
     \\
     \\  -I     look for `@cInclude`d headers in this directory too
     \\  -L     look for libraries in this directory, when linking and when the program runs
@@ -30,6 +32,7 @@ fn main_impl(init: std.process.Init) !void {
     const alloc = arena.allocator();
 
     const args = try init.minimal.args.toSlice(alloc);
+    if (args.len >= 3 and std.mem.eql(u8, args[1], "fmt")) return format(init, alloc, args[2..]);
     const command = if (args.len >= 3) std.meta.stringToEnum(Command, args[1]) else null;
     var path: ?[]const u8 = null;
     var flags: Flags = .{};
@@ -62,6 +65,27 @@ fn main_impl(init: std.process.Init) !void {
     };
     std.debug.print("{s}", .{usage});
     return error.InvalidArgs;
+}
+
+// Each file is rewritten in place, unless only checked
+fn format(init: std.process.Init, alloc: std.mem.Allocator, args: []const []const u8) !void {
+    const checking = std.mem.eql(u8, args[0], "--check");
+    const paths = if (checking) args[1..] else args;
+    var unformatted = false;
+    for (paths) |path| {
+        const src = try Io.Dir.cwd().readFileAlloc(init.io, path, alloc, .limited(16 * 1024 * 1024));
+        const formatted = try quill.format.format(alloc, src) orelse {
+            std.debug.print("{s}: doesn't parse, so it isn't formatted\n", .{path});
+            unformatted = true;
+            continue;
+        };
+        if (std.mem.eql(u8, src, formatted)) continue;
+        if (checking) {
+            std.debug.print("{s}\n", .{path});
+            unformatted = true;
+        } else try Io.Dir.cwd().writeFile(init.io, .{ .sub_path = path, .data = formatted });
+    }
+    if (unformatted) return error.Reported;
 }
 
 // The one file's syntax tree, without what it imports
