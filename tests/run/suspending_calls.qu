@@ -1,0 +1,26 @@
+// exit: 24
+// A suspending call waits, and what its caller holds is still there when it's resumed. `main`'s `Io`
+// runs something else while a call waits; the blocking one holds up the thread instead.
+std = @import("std");
+Io = std.io.Io;
+
+fn doubled(io: Io, n: i64) -> i64: suspends {
+    x: i64 = n;
+    std.io.sleep(io, 1000000);
+    return x * 2;
+}
+
+fn twice(io: Io, n: i64) -> i64: suspends {
+    a: i64 = doubled(io, n);
+    b: i64 = doubled(io, a);
+    return a + b;
+}
+
+fn main(io: Io) -> i64: suspends {
+    total: i64 = 0;
+    i: i64 = 0;
+    while (i < 3) : (i += 1) {
+        total += twice(io, i);
+    }
+    return total + twice(std.io.blocking(), 1);
+}

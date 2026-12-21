@@ -123,3 +123,22 @@ pub Writer = struct {
         self.used = 0;
     }
 };
+
+// What a suspending function runs on: it decides what runs while a call waits, and where. `main` is
+// given one, a thread for each core, and `blocking()` makes one that runs every call where it's
+// written, holding up its thread while one waits.
+pub Io = struct {
+    runtime: [[*c]u8, private],
+};
+
+extern fn quill_io_blocking() -> [*c]u8;
+extern fn quill_io_sleep(runtime: [*c]u8, ns: u64) -> void: suspends;
+
+pub fn blocking() -> Io {
+    return .{ .runtime = quill_io_blocking() };
+}
+
+// Waits `ns` nanoseconds, while what else is ready runs
+pub fn sleep(io: Io, ns: u64) -> void: suspends {
+    quill_io_sleep(io.runtime, ns);
+}

@@ -650,6 +650,7 @@ export fn quill_exit() void {
         std.debug.panic("{d} calls still open and {d} entries still logged at exit", .{ marks.items.len, entries.items.len });
     }
     if (live_blocks != 0) std.debug.panic("{d} allocations never freed", .{live_blocks});
+    if (frames != 0 or timers.items.len != 0) std.debug.panic("{d} suspending calls never finished", .{frames});
 }
 
 // What an allocator written in Quill does to itself stays, even when the call that asked it fails
@@ -702,6 +703,114 @@ fn check_live(addr: [*]u8, frame: usize) void {
     const a = @intFromPtr(addr);
     if (a < frame + 2 * @sizeOf(usize) and a + (1 << 20) > frame) {
         @panic("undo would write into the frame of a call that has returned");
+    }
+}
+
+// A suspending call is a coroutine, and a call that's waiting is its frame. One that waits on its own
+// account, as `sleep` does, is resumed by the `Io` once what it waits for is done; one that waits for a
+// call it made is resumed once that call ends. Today `main`'s `Io` is the thread `main` runs on, which
+// runs what's ready in turn and sleeps until a timer is due when nothing is.
+const Frame = *anyopaque;
+
+const Kind = enum(u8) { blocking, threads };
+
+const Runtime = extern struct { kind: Kind };
+
+var blocking_io: Runtime = .{ .kind = .blocking };
+var threads_io: Runtime = .{ .kind = .threads };
+
+const Timer = struct { at: u64, frame: Frame };
+
+// Resuming a frame is LLVM's to do, so the program hands over a function that does it
+var resume_frame: ?*const fn (Frame) callconv(.c) void = null;
+var ready: std.ArrayList(Frame) = .empty;
+var timers: std.ArrayList(Timer) = .empty;
+var frames: usize = 0;
+
+const frame_header = 16;
+
+export fn quill_io_blocking() *Runtime {
+    return &blocking_io;
+}
+
+export fn quill_io_default() *Runtime {
+    return &threads_io;
+}
+
+export fn quill_start(run: *const fn (Frame) callconv(.c) void) void {
+    resume_frame = run;
+}
+
+// Its size is kept before it, for freeing
+export fn quill_frame(size: usize) [*]u8 {
+    const memory = gpa.alignedAlloc(u8, .fromByteUnits(frame_header), frame_header + size) catch @panic(
+        "out of memory for a suspending call",
+    );
+    std.mem.writeInt(usize, memory[0..@sizeOf(usize)], size, .little);
+    if (checks) frames += 1;
+    return memory[frame_header..].ptr;
+}
+
+export fn quill_unframe(memory: [*]u8) void {
+    const start: [*]align(frame_header) u8 = @alignCast(memory - frame_header);
+    const size = std.mem.readInt(usize, start[0..@sizeOf(usize)], .little);
+    gpa.free(start[0 .. frame_header + size]);
+    if (checks) frames -= 1;
+}
+
+// A call that ended without waiting is found ended by its caller, which never waited for it
+export fn quill_finished(caller: ?Frame, waited: bool) void {
+    if (!waited) return;
+    ready.append(gpa, caller orelse return) catch @panic("out of memory for a suspending call");
+}
+
+// Whether the call must wait: on the blocking `Io` the thread sleeps instead
+export fn quill_io_sleep(frame: Frame, io: *Runtime, ns: u64) bool {
+    switch (io.kind) {
+        .blocking => {
+            sleep_for(ns);
+            return false;
+        },
+        .threads => {
+            timers.append(gpa, .{ .at = now() +| ns, .frame = frame }) catch @panic("out of memory for a timer");
+            return true;
+        },
+    }
+}
+
+// Runs what's ready until nothing is, or will be
+export fn quill_run() void {
+    while (true) {
+        var next: usize = 0;
+        while (next < ready.items.len) : (next += 1) resume_frame.?(ready.items[next]);
+        ready.clearRetainingCapacity();
+        if (timers.items.len == 0) return;
+        var soonest: usize = 0;
+        for (timers.items, 0..) |t, i| {
+            if (t.at < timers.items[soonest].at) soonest = i;
+        }
+        const due = timers.orderedRemove(soonest);
+        const at = now();
+        if (due.at > at) sleep_for(due.at - at);
+        ready.append(gpa, due.frame) catch @panic("out of memory for a suspending call");
+    }
+}
+
+export fn quill_stuck() noreturn {
+    @panic("`main` is waiting for something that can't happen");
+}
+
+fn now() u64 {
+    var t: linux.timespec = undefined;
+    _ = linux.clock_gettime(.MONOTONIC, &t);
+    return @as(u64, @intCast(t.sec)) * std.time.ns_per_s + @as(u64, @intCast(t.nsec));
+}
+
+fn sleep_for(ns: u64) void {
+    var t: linux.timespec = .{ .sec = @intCast(ns / std.time.ns_per_s), .nsec = @intCast(ns % std.time.ns_per_s) };
+    while (true) {
+        const rc = linux.nanosleep(&t, &t);
+        if (linux.errno(rc) != .INTR) return;
     }
 }
 
@@ -890,6 +999,26 @@ test "undos of calls that end up final never run" {
 fn read_back(path: []const u8, into: []u8) []u8 {
     const n = quill_fs_read(path.ptr, path.len, into.ptr, into.len);
     return if (n < 0) into[0..0] else into[0..@intCast(n)];
+}
+
+var resumed: std.ArrayList(usize) = .empty;
+
+fn record_resume(frame: Frame) callconv(.c) void {
+    resumed.append(testing.allocator, @intFromPtr(frame)) catch unreachable;
+    // The first frame ends once resumed, and its caller waited for it
+    if (@intFromPtr(frame) == 0x10) quill_finished(@ptrFromInt(0x20), true);
+}
+
+test "a call that waits is resumed when its time comes, and resumes its caller when it ends" {
+    defer resumed.deinit(testing.allocator);
+    quill_start(record_resume);
+    try testing.expect(!quill_io_sleep(@ptrFromInt(0x30), quill_io_blocking(), 1));
+    try testing.expect(quill_io_sleep(@ptrFromInt(0x10), quill_io_default(), 2_000_000));
+    try testing.expect(quill_io_sleep(@ptrFromInt(0x40), quill_io_default(), 1));
+    quill_finished(@ptrFromInt(0x50), false);
+    quill_run();
+    try testing.expectEqualSlices(usize, &.{ 0x40, 0x10, 0x20 }, resumed.items);
+    try testing.expectEqual(0, timers.items.len);
 }
 
 test "a file changed in a call that fails is as it was, and the call saw its own change" {

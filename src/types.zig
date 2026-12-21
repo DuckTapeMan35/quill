@@ -12,7 +12,7 @@ const primitives = [_][]const u8{ "f64", "f32", "bool", "void" };
 
 // Effects the other systems claim. Anything that is neither one of these nor a type is unknown.
 const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from", "arena" };
-const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot", "undo", "staged", "effect" };
+const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot", "undo", "staged", "suspends", "effect" };
 
 // `name` is "Bar", "*Bar", "i64", or "[4]Bar" and "[]Bar" for arrays and slices; `null` is the type of the
 // `null` literal
@@ -518,6 +518,10 @@ const System = struct {
         if (u.can_fail()) try s.report(
             try s.print("`{s}` undoes `{s}`, so it can't fail: it runs while a failure is being put back", .{ name, f.name }),
             "handle its errors inside it",
+        );
+        if (u.suspends()) try s.report(
+            try s.print("`{s}` undoes `{s}`, so it can't suspend: it runs while a failure is being put back", .{ name, f.name }),
+            null,
         );
         if (s.declared_type(u.returns)) |t| if (!t.is("void")) {
             try s.report(try s.print("`{s}` undoes `{s}`, so there's nothing to return to, but it returns `{f}`", .{ name, f.name, t }), null);

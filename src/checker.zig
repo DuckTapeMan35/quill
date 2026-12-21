@@ -230,6 +230,7 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, machines: []
         };
         try c.check_signature();
         try io.check_staged(arena, f, &diagnostics);
+        try io.check_waits(arena, f, &diagnostics);
         if (f.body != null) {
             try c.check_fn();
             try io.check(arena, fns, f, &diagnostics);

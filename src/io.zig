@@ -12,6 +12,18 @@ const FnDecl = syntax.FnDecl;
 // fail after `io` that nothing undoes has happened must be `irrevocable`.
 pub fn check(arena: Allocator, fns: []const FnDecl, f: *const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
     var s: System = .{ .arena = arena, .fns = fns, .self = f, .diagnostics = diagnostics };
+    if (s.first_io(f.body.?, FnDecl.does_io)) |callee| if (!f.does_io()) {
+        try s.report(
+            try s.print("`{s}` calls `{s}`, which does `io`, so `{s}` does `io` too", .{ f.name, callee, f.name }),
+            "add `io` to its call effects, e.g. `-> void: [io]`",
+        );
+    };
+    if (s.first_io(f.body.?, FnDecl.suspends)) |callee| if (!f.suspends()) {
+        try s.report(
+            try s.print("`{s}` calls `{s}`, which suspends, so `{s}` suspends too", .{ f.name, callee, f.name }),
+            "add `suspends` to its call effects, e.g. `-> void: [suspends]`",
+        );
+    };
     if (f.undo() != null and !f.does_io()) try s.report(
         try s.print("`{s}` doesn't do `io`, and the memory it changes is put back already, so it needs no undo", .{f.name}),
         null,
@@ -20,12 +32,6 @@ pub fn check(arena: Allocator, fns: []const FnDecl, f: *const FnDecl, diagnostic
         try s.print("`{s}` has an undo, so it can't be irrevocable: it must leave nothing behind when it fails itself", .{f.name}),
         "an undo only puts back what a call that succeeded did",
     );
-    if (s.first_io(f.body.?)) |callee| if (!f.does_io()) {
-        try s.report(
-            try s.print("`{s}` calls `{s}`, which does `io`, so `{s}` does `io` too", .{ f.name, callee, f.name }),
-            "add `io` to its call effects, e.g. `-> void: [io]`",
-        );
-    };
     _ = try s.block(f.body.?, .{});
 }
 
@@ -42,6 +48,20 @@ pub fn check_staged(arena: Allocator, f: *const FnDecl, diagnostics: *std.ArrayL
             .{f.name},
         ),
         .help = "a function whose `io` is all staged, like what `std.fs` does, needs no undo and says nothing",
+    });
+}
+
+// The runtime resumes what waits, so only the standard library's externs, which it answers, suspend
+pub fn check_waits(arena: Allocator, f: *const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
+    if (!f.suspends() or f.body != null or std.mem.startsWith(u8, f.name, "std.")) return;
+    try diagnostics.append(arena, .{
+        .where = try std.fmt.allocPrint(arena, "fn {s}", .{f.name}),
+        .message = try std.fmt.allocPrint(
+            arena,
+            "`{s}` is an extern that suspends, which only the standard library's externs do, since the runtime is what resumes them",
+            .{f.name},
+        ),
+        .help = "wait with what `std.io` gives, like `std.io.sleep`",
     });
 }
 
@@ -95,7 +115,7 @@ const System = struct {
             .if_else => |b| return merge(try s.block(b.then_body, path), try s.block(b.else_body, path)),
             // Every pass but the first may run after `io` done by the one before
             .loop => |l| {
-                const inside: Path = .{ .done = path.done orelse s.first_io(l.body) };
+                const inside: Path = .{ .done = path.done orelse s.first_io(l.body, FnDecl.does_io) };
                 _ = try s.block(l.body, inside);
                 return inside;
             },
@@ -181,13 +201,14 @@ const System = struct {
         };
     }
 
-    fn first_io(s: *System, stmts: []const Stmt) ?[]const u8 {
+    // The first function called that `does` what's asked: `io`, or suspending
+    fn first_io(s: *System, stmts: []const Stmt, comptime does: fn (FnDecl) bool) ?[]const u8 {
         for (stmts) |st| {
             const found = switch (st) {
-                .call => |c| s.call_io(c),
-                .let_call => |let| s.call_io(let.call),
-                .if_else => |b| s.first_io(b.then_body) orelse s.first_io(b.else_body),
-                .loop => |l| s.first_io(l.body),
+                .call => |c| s.call_io(c, does),
+                .let_call => |let| s.call_io(let.call, does),
+                .if_else => |b| s.first_io(b.then_body, does) orelse s.first_io(b.else_body, does),
+                .loop => |l| s.first_io(l.body, does),
                 else => null,
             };
             if (found) |name| return name;
@@ -195,14 +216,14 @@ const System = struct {
         return null;
     }
 
-    fn call_io(s: *System, c: Call) ?[]const u8 {
-        if (s.find_fn(c.func)) |callee| if (callee.does_io()) return callee.name;
+    fn call_io(s: *System, c: Call, comptime does: fn (FnDecl) bool) ?[]const u8 {
+        if (s.find_fn(c.func)) |callee| if (does(callee.*)) return callee.name;
         return switch (c.on_error) {
             .cannot_fail, .propagate => null,
-            .handle => |handler| s.first_io(handler),
-            .replace => |replacement| if (replacement) |r| s.call_io(r.*) else null,
+            .handle => |handler| s.first_io(handler, does),
+            .replace => |replacement| if (replacement) |r| s.call_io(r.*, does) else null,
             .cases => |cases| for (cases) |case| {
-                if (s.first_io(case.body)) |found| break found;
+                if (s.first_io(case.body, does)) |found| break found;
             } else null,
         };
     }

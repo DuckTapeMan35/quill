@@ -1,0 +1,2 @@
+// error: `pause` is an extern that suspends, which only the standard library's externs do
+extern fn pause(ns: u64) -> void: suspends;

@@ -1,0 +1,35 @@
+// exit: 0
+// stdout: ab\nab\n
+// What's allocated before a call waits is there after, and `main` can take an allocator and an `Io`
+std = @import("std");
+Io = std.io.Io;
+
+Counter = struct {
+    n: i64 = 0,
+
+    pub fn tick(self: &mut Counter, io: Io) -> void: suspends {
+        std.io.sleep(io, 1000);
+        self.n += 1;
+    }
+};
+
+fn echoed(T: type, io: Io, x: T) -> T {
+    std.io.sleep(io, 1000);
+    return x;
+}
+
+fn show(io: Io, text: &[]u8) -> void: [suspends, std.io.stdout, io] {
+    std.io.sleep(io, 1000);
+    std.io.print(text);
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.io.stdout, std.heap.allocates, io] {
+    bytes: ~[]u8 = try gpa.dupe(u8, "ab\n");
+    show(io, &bytes);
+    show(std.io.blocking(), &bytes);
+    gpa.free(bytes);
+    c: Counter = .{};
+    c.tick(io);
+    c.tick(io);
+    return echoed(i64, io, c.n) - 2;
+}

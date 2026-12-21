@@ -1,0 +1,6 @@
+// error: `wait` calls `std.io.sleep`, which suspends, so `wait` suspends too
+std = @import("std");
+
+fn wait(io: std.io.Io) -> void {
+    std.io.sleep(io, 1);
+}

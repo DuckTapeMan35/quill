@@ -1,0 +1,40 @@
+// exit: 111
+// A call can wait anywhere a call can go: in a loop, beside a `catch`, either side of `&&` and `||`,
+// and in a value an `if` gives
+std = @import("std");
+Io = std.io.Io;
+
+fn later(io: Io, b: bool) -> bool: suspends {
+    std.io.sleep(io, 100);
+    return b;
+}
+
+fn checked(io: Io, n: i64) -> !i64: suspends {
+    std.io.sleep(io, 100);
+    if (n > 2) {
+        return error.TooBig;
+    }
+    if (n < 0) {
+        return error.Negative;
+    }
+    return n;
+}
+
+fn main(io: Io) -> i64: suspends {
+    xs: [4]i64 = .{ 1, 2, 3, -1 };
+    total: i64 = 0;
+    for (xs) |x| {
+        total += checked(io, x) catch |e| switch (e) {
+            error.TooBig => 100,
+            error.Negative => 1000,
+        };
+    }
+    if (later(io, true) && later(io, false)) {
+        total += 5;
+    }
+    if (later(io, false) || later(io, true)) {
+        total += 7;
+    }
+    y: i64 = if (later(io, true)) checked(io, 1) catch 0 else 50;
+    return total + y - 1000;
+}

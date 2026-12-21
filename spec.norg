@@ -181,6 +181,7 @@
   - It's split by what it does, and says so with effects a program is held to like its own:
     - `std.io.print`, `print_int` and `print_float` write to standard output and do `std.io.stdout`;
       `std.io.eprint` writes to standard error and does `std.io.stderr`.
+    - `std.io.sleep(io, ns)` waits, and suspends (see Async).
     - Every `create`, `alloc`, `dupe` and `realloc`, on any allocator, does `std.heap.allocates`.
       Giving memory back doesn't.
     - `std.fs` reads and changes files, and does `std.fs.files` (see Files).
@@ -655,7 +656,7 @@
   - Another program that changes a file while a call has it staged is overwritten by the commit: the
     last rename wins.
 
-* Async (designed, not built)
+* Async (partly built)
 ** Suspending
   - `suspends` says a function may wait: for another call, for time, for the outside world. While it
     waits, its thread runs other work. A function that calls a suspending function suspends too, and
@@ -665,6 +666,11 @@
     for each core.
   - A suspending function compiles to a state machine: its frame holds what's live across each place
     it can wait, and the `Io` resumes it, on any of its threads.
+  - Built so far: `suspends`, `std.io.Io`, `std.io.blocking()` and `std.io.sleep(io, ns)`. Calls still
+    run one after another, and `main`'s `Io` is the one thread `main` runs on, which runs what's ready
+    while a call waits. Each frame comes from the runtime, not yet from its caller's.
+  - An undo can't suspend, since it runs while a failure is being put back, and only the standard
+    library's externs suspend, since the runtime is what resumes them.
 
 ** Calls that run at the same time
   - A program is written as plain calls, and means what it would mean if they ran one after another.
@@ -746,7 +752,8 @@
     `for (numbers(10)) |n| { ... }`. Kinds a program defines come with meta-programming.
 
 ** The `Io`
-  - `Io` is an interface, as `Allocator` is. The standard library has `std.io.blocking`, which runs
+  - `std.io.Io` is an interface, as `Allocator` is: today the standard library's own, and later any
+    struct with the methods an `Io` needs. The standard library has `std.io.blocking()`, which runs
     every call where it's written, and `std.io.threads(gpa, n)`, a pool of `n` threads. `main`'s is a
     pool with a thread for each core, and a program that wants another makes it and passes that on.
     An event loop on io_uring comes later.
@@ -944,8 +951,13 @@
    - A `catch |e| switch (e)` is an LLVM `switch` on the error's code, after the failed call is undone.
      With no `else`, nothing else can arrive, since the checker made sure of it. `return e;` returns
      the code.
-   - `main` takes an `Allocator` or nothing, and returns `void` or `i64`, which is the exit code. A
-     `main` that fails exits with 1.
+   - `main` takes an `Allocator`, a `std.io.Io`, both or nothing, and returns `void` or an integer,
+     which is the exit code. A `main` that fails exits with 1.
+   - A suspending function is an LLVM coroutine. Called, it runs until it ends or waits, and gives its
+     caller its frame; what it returns goes where the caller says. A caller whose call is still waiting
+     waits too, and is resumed once that call ends. The runtime resumes a call that waits on its own
+     account, like `sleep`, and a suspending `main` is run until nothing is left to run. Debug builds
+     still make the state machines, after leaving out what nothing calls.
    - Debug builds are unoptimized, and the runtime is built in Zig's debug mode, so it gets Zig's safety
      checks and checks itself: an undo never writes below its own frame, and when `main` returns
      nothing is still open or logged. It also checks that every allocation from Zig's own allocators is

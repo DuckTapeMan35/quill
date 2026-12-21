@@ -415,6 +415,11 @@ pub const FnDecl = struct {
         }
         return null;
     }
+
+    // `suspends`: it may wait, and while it does, its thread runs other work
+    pub fn suspends(f: FnDecl) bool {
+        return f.has_call_effect("suspends");
+    }
 };
 
 // The integer types, as in Zig. The C ones are sized as C has them on x86-64 Linux, the only target

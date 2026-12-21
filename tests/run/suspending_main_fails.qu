@@ -1,0 +1,8 @@
+// exit: 1
+// A suspending `main` that fails exits with 1, as any `main` does
+std = @import("std");
+
+fn main(io: std.io.Io) -> !i64: suspends {
+    std.io.sleep(io, 1000);
+    return error.Failed;
+}

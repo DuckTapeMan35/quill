@@ -1,11 +1,12 @@
 const std = @import("std");
-const Io = std.Io;
 const modules = @import("modules.zig");
 const lower = @import("lower.zig");
 const checker = @import("checker.zig");
 const codegen = @import("codegen.zig");
 const backend = @import("backend.zig");
 const link = @import("link.zig");
+
+const Io = std.Io;
 
 pub const Result = union(enum) {
     built,
@@ -42,7 +43,13 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
     if (found.items.len > 0) return .{ .rejected = found.items };
 
     const object_path = try std.fmt.allocPrintSentinel(alloc, "{s}.o", .{out}, 0);
-    if (try backend.emit_object(alloc, generated.ir, object_path, if (options.debug) .debug else .fast)) |message| {
+    if (try backend.emit_object(
+        alloc,
+        generated.ir,
+        object_path,
+        if (options.debug) .debug else .fast,
+        generated.coroutines,
+    )) |message| {
         return .{ .backend_failed = message };
     }
     defer Io.Dir.cwd().deleteFile(io, object_path) catch {};

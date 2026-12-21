@@ -1,0 +1,10 @@
+// error: `unsay` undoes `say`, so it can't suspend
+std = @import("std");
+
+fn say(io: std.io.Io) -> void: [std.io.stdout, io, undo<unsay>] {
+    std.io.print("hi");
+}
+
+fn unsay(io: std.io.Io) -> void: [io, suspends] {
+    std.io.sleep(io, 1);
+}

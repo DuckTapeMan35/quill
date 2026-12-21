@@ -106,6 +106,10 @@ pub fn work_out(arena: Allocator, written: []const FnDecl) Allocator.Error![]con
                 arena,
                 .{ .name = "io" },
             );
+            if (f.made and !f.suspends() and s.callee_with(body, "suspends") != null) try found.append(
+                arena,
+                .{ .name = "suspends" },
+            );
             for (s.spreading.keys(), s.spreading.values()) |name, definitions| {
                 if (!f.made and !(in_std(f.name) and !in_std(name))) continue;
                 if (f.has_call_effect(name)) continue;

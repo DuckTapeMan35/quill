@@ -1,0 +1,28 @@
+// exit: 11
+// A suspending call is a transaction like any other: one that fails after waiting is rolled back, and
+// so is one that succeeded inside a call that fails later
+std = @import("std");
+Io = std.io.Io;
+
+fn bumped(io: Io, n: &mut i64, fail: bool) -> !void: suspends {
+    n.* += 10;
+    std.io.sleep(io, 1000);
+    if (fail) {
+        return error.Failed;
+    }
+    n.* += 1;
+}
+
+fn late(io: Io, n: &mut i64) -> !void: suspends {
+    try bumped(io, n, false);
+    std.io.sleep(io, 1000);
+    return error.Late;
+}
+
+fn main(io: Io) -> i64: suspends {
+    n: i64 = 0;
+    bumped(io, &mut n, true) catch {};
+    late(io, &mut n) catch {};
+    bumped(io, &mut n, false) catch {};
+    return n;
+}
