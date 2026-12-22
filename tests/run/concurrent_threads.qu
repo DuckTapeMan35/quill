@@ -1,0 +1,54 @@
+// exit: 0
+// Calls that run at the same time on every thread of `main`'s `Io`, each waiting, allocating, changing
+// what it's lent and sometimes failing, end as they do when they run one after another
+std = @import("std");
+Io = std.io.Io;
+
+fn leaf(io: Io, gpa: Allocator, n: &mut i64, k: i64) -> !void: [suspends, std.heap.allocates] {
+    bytes: ~[]u8 = try gpa.dupe(u8, "abc");
+    n.* += k;
+    std.io.sleep(io, 0);
+    gpa.free(bytes);
+    if (k == 13) {
+        return error.Thirteen;
+    }
+    n.* += 1;
+}
+
+fn mid(io: Io, gpa: Allocator, n: &mut i64, k: i64) -> !void: [suspends, std.heap.allocates] {
+    try leaf(io, gpa, n, k);
+    std.io.sleep(io, 0);
+    try leaf(io, gpa, n, k + 1);
+}
+
+fn group(io: Io, gpa: Allocator, a: &mut i64, b: &mut i64, c: &mut i64, d: &mut i64, e: &mut i64, f: &mut i64, base: i64) -> !void: [suspends, std.heap.allocates] {
+    try mid(io, gpa, a, base);
+    try mid(io, gpa, b, base + 3);
+    try mid(io, gpa, c, base + 6);
+    try mid(io, gpa, d, base + 9);
+    try mid(io, gpa, e, base + 12);
+    try mid(io, gpa, f, base + 15);
+}
+
+fn total(io: Io, gpa: Allocator) -> i64: [suspends, std.heap.allocates] {
+    a: i64 = 0;
+    b: i64 = 0;
+    c: i64 = 0;
+    d: i64 = 0;
+    e: i64 = 0;
+    f: i64 = 0;
+    i: i64 = 0;
+    while (i < 300) : (i += 1) {
+        group(io, gpa, &mut a, &mut b, &mut c, &mut d, &mut e, &mut f, i % 20) catch {};
+    }
+    return a + b * 3 + c * 5 + d * 7 + e * 11 + f * 13;
+}
+
+fn main(gpa: Allocator, io: Io) -> i64: [suspends, std.heap.allocates] {
+    x: i64 = total(io, gpa);
+    y: i64 = total(std.io.blocking(), gpa);
+    if (x == y) {
+        return 0;
+    }
+    return 1;
+}

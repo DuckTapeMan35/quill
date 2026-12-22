@@ -1,0 +1,32 @@
+// exit: 120
+// Calls written one after another that can't affect each other run at the same time: one after
+// another these would take 12 seconds, past what a run test is allowed. Allocating keeps no order, so
+// calls that allocate run together too.
+std = @import("std");
+Io = std.io.Io;
+
+fn slow(io: Io, gpa: Allocator, n: i64) -> !i64: [suspends, std.heap.allocates] {
+    bytes: ~[]u8 = try gpa.dupe(u8, "x");
+    std.io.sleep(io, 800000000);
+    gpa.free(bytes);
+    return n;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    a: i64 = try slow(io, gpa, 1);
+    b: i64 = try slow(io, gpa, 2);
+    c: i64 = try slow(io, gpa, 3);
+    d: i64 = try slow(io, gpa, 4);
+    e: i64 = try slow(io, gpa, 5);
+    f: i64 = try slow(io, gpa, 6);
+    g: i64 = try slow(io, gpa, 7);
+    h: i64 = try slow(io, gpa, 8);
+    i: i64 = try slow(io, gpa, 9);
+    j: i64 = try slow(io, gpa, 10);
+    k: i64 = try slow(io, gpa, 11);
+    l: i64 = try slow(io, gpa, 12);
+    m: i64 = try slow(io, gpa, 13);
+    n: i64 = try slow(io, gpa, 14);
+    o: i64 = try slow(io, gpa, 15);
+    return a + b + c + d + e + f + g + h + i + j + k + l + m + n + o;
+}

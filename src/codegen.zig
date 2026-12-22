@@ -19,6 +19,7 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Pro
     var program = written;
     program.fns = try defined_calls.work_out(arena, written.fns);
     var g: Gen = .{ .arena = arena, .modules = ms, .program = program };
+    for (program.fns) |f| if (f.spreads()) try g.commuting.put(arena, f.defines().?, f.commutes());
     for (ms.list) |m| try g.collect_struct_nodes(m.tree.rootNode());
     for (program.made_types) |made| try g.struct_nodes.put(arena, made.name, made.node);
     for (program.structs) |st| try g.struct_type(st);
@@ -120,9 +121,16 @@ const runtime_decls =
     \\declare void @llvm.coro.destroy(ptr)
     \\declare ptr @quill_frame(i64)
     \\declare void @quill_unframe(ptr)
-    \\declare void @quill_finished(ptr, i1)
+    \\declare token @llvm.coro.save(ptr)
+    \\declare void @quill_finished(ptr)
+    \\declare void @quill_link(ptr)
+    \\declare void @quill_start_task(ptr)
+    \\declare void @quill_back(ptr)
+    \\declare i1 @quill_wait(ptr, ptr)
+    \\declare void @quill_join(ptr)
+    \\declare void @quill_discard(ptr)
     \\declare void @quill_start(ptr)
-    \\declare void @quill_run()
+    \\declare void @quill_run(ptr)
     \\declare ptr @quill_io_default()
     \\declare void @quill_stuck() noreturn
     \\
@@ -248,6 +256,108 @@ const Caught = struct { name: []const u8, code: []const u8 };
 // A value a failed call's handler gives, and the block it comes from
 const Incoming = struct { value: []const u8, block: []const u8 };
 
+// A call statement that can start alongside the ones around it, and the names it uses and changes
+const Member = struct {
+    node: ts.Node,
+    call: ts.Node,
+    on_error: Gen.OnError,
+    f: *const FnDecl,
+    declares: ?[]const u8,
+    declared: Ty,
+    uses: []const []const u8,
+    changes: []const []const u8,
+};
+
+// A call started, not yet waited for
+const Started = struct { m: Member, p: Gen.Prepared, out: []const u8, link: []const u8, frame: []const u8 };
+
+// Names that may be the same memory: a reference and what it borrows, holders of one shared value, a
+// capture and what it's taken from, and a result and what its call lent it from. Each name stands for
+// its class, so two calls that use a class, one changing it, don't run at the same time.
+const Aliases = struct {
+    parent: std.StringHashMapUnmanaged([]const u8) = .empty,
+
+    fn find(a: *const Aliases, x: []const u8) []const u8 {
+        var at = root_name(x);
+        while (a.parent.get(at)) |up| at = up;
+        return at;
+    }
+
+    fn join(a: *Aliases, arena: Allocator, x: []const u8, y: []const u8) Allocator.Error!void {
+        const rx = a.find(x);
+        const ry = a.find(y);
+        if (!eql(rx, ry)) try a.parent.put(arena, rx, ry);
+    }
+
+    fn note(a: *Aliases, arena: Allocator, fns: []const FnDecl, stmts: []const syntax.Stmt) Allocator.Error!void {
+        for (stmts) |st| switch (st) {
+            .share => |sh| try a.join(arena, sh.name, sh.source),
+            .borrow => |b| try a.join(arena, b.ref, b.target),
+            .capture, .unwrap => |cp| try a.join(arena, cp.name, cp.source),
+            .let_call => |let| {
+                const callee = for (fns) |*f| {
+                    if (eql(f.name, let.call.func)) break f;
+                } else null;
+                if (callee) |f| if (lends(f)) for (let.call.args) |arg| try a.join(arena, let.name, arg.name());
+                try a.note_handlers(arena, fns, let.call);
+            },
+            .call => |c| try a.note_handlers(arena, fns, c),
+            .if_else => |b| {
+                try a.note(arena, fns, b.then_body);
+                try a.note(arena, fns, b.else_body);
+            },
+            .loop => |l| {
+                try a.note(arena, fns, l.condition);
+                try a.note(arena, fns, l.body);
+            },
+            else => {},
+        };
+    }
+
+    fn note_handlers(a: *Aliases, arena: Allocator, fns: []const FnDecl, c: syntax.Call) Allocator.Error!void {
+        switch (c.on_error) {
+            .handle => |body| try a.note(arena, fns, body),
+            .cases => |cases| for (cases) |case| try a.note(arena, fns, case.body),
+            .replace => |r| if (r) |other| try a.note_handlers(arena, fns, other.*),
+            else => {},
+        }
+    }
+};
+
+// `w.inner.data`, `xs[]` and `x#1` are `w`, `xs` and `x`
+fn root_name(x: []const u8) []const u8 {
+    return x[0 .. std.mem.indexOfAny(u8, x, ".[#") orelse x.len];
+}
+
+// What it returns borrows from what it's given
+fn lends(f: *const FnDecl) bool {
+    for (f.returns) |e| {
+        if (eql(e.name, "from") or eql(e.name, "ref") or eql(e.name, "refmut")) return true;
+    }
+    return false;
+}
+
+fn calls_inside(node: ts.Node) bool {
+    switch (kind(node)) {
+        .call_expression, .try_expression, .catch_expression => return true,
+        else => {},
+    }
+    var i: u32 = 0;
+    while (node.namedChild(i)) |child| : (i += 1) if (calls_inside(child)) return true;
+    return false;
+}
+
+// Nothing says what a C pointer points at, so nothing could say what else does
+fn c_pointer_param(p: syntax.Param) bool {
+    for (p.effects) |e| if (std.mem.startsWith(u8, e.name, "[*c]")) return true;
+    return false;
+}
+
+fn contains(names: []const []const u8, x: []const u8) bool {
+    for (names) |n| if (eql(n, x)) return true;
+    return false;
+}
+
 const Gen = struct {
     arena: Allocator,
     modules: *const modules.Modules,
@@ -274,6 +384,8 @@ const Gen = struct {
     interface: []const u8 = "", // in an allocator builtin: where the `Allocator` it was given is, for the runtime
     vtables: std.StringArrayHashMapUnmanaged(void) = .empty,
     coroutines: bool = false,
+    aliases: Aliases = .{}, // in the function being compiled
+    commuting: std.StringHashMapUnmanaged(bool) = .empty, // each spreading effect, and whether its uses commute
 
     fn text(g: *Gen, node: ts.Node) []const u8 {
         return g.modules.text(node);
@@ -1058,6 +1170,9 @@ const Gen = struct {
 
         if (f.suspends()) try g.begin_coroutine();
 
+        g.aliases = .{};
+        try g.aliases.note(g.arena, g.program.fns, f.body orelse &.{});
+
         for (f.params) |p| {
             const t = try g.param_ty(p) orelse {
                 try g.report(node, "the parameter `{s}` has a type that can't be compiled yet", .{p.name});
@@ -1094,16 +1209,15 @@ const Gen = struct {
     }
 
     // A suspending function is a coroutine: called, it runs until it ends or waits, and gives its frame.
-    // What it returns goes where its caller said, and the caller it was called by is resumed when it
-    // ends, if it waited.
+    // What it returns goes where its caller said, and its link says who to resume when it ends, if the
+    // caller is waiting for it by then. Each place it waits is saved before the runtime hears of it, since
+    // from then on another thread may resume it.
     fn begin_coroutine(g: *Gen) Allocator.Error!void {
         g.coroutines = true;
-        try g.allocas.appendSlice(g.arena, "  %coro.waited = alloca i1\n");
         try g.emit("%coro.id = call token @llvm.coro.id(i32 0, ptr null, ptr null, ptr null)", .{});
         try g.emit("%coro.size = call i64 @llvm.coro.size.i64()", .{});
         try g.emit("%coro.memory = call ptr @quill_frame(i64 %coro.size)", .{});
         try g.emit("%coro.frame = call ptr @llvm.coro.begin(token %coro.id, ptr %coro.memory)", .{});
-        try g.emit("store i1 false, ptr %coro.waited", .{});
     }
 
     fn end_coroutine(g: *Gen, f: *const FnDecl, ret: []const u8) Allocator.Error!void {
@@ -1112,11 +1226,10 @@ const Gen = struct {
             try g.emit("{s} = load {s}, ptr {s}", .{ v, ret, r });
             try g.emit("store {s} {s}, ptr %coro.out", .{ ret, v });
         }
-        const waited = try g.fresh("t");
-        try g.emit("{s} = load i1, ptr %coro.waited", .{waited});
-        try g.emit("call void @quill_finished(ptr %coro.caller, i1 {s})", .{waited});
+        const point = try g.save_here();
+        try g.emit("call void @quill_finished(ptr %coro.link)", .{});
         const last = try g.fresh("t");
-        try g.emit("{s} = call i8 @llvm.coro.suspend(token none, i1 true)", .{last});
+        try g.emit("{s} = call i8 @llvm.coro.suspend(token {s}, i1 true)", .{ last, point });
         try g.terminate("switch i8 {s}, label %coro.end [ i8 0, label %coro.after i8 1, label %coro.cleanup ]", .{last});
         // Nothing resumes a call that has ended
         try g.label("%coro.after");
@@ -1132,19 +1245,53 @@ const Gen = struct {
 
         const params = try g.param_list(f, true);
         try g.out.appendSlice(g.arena, try g.print(
-            "define ptr {s}({s}{s}ptr %coro.out, ptr %coro.caller) presplitcoroutine {{\nentry:\n{s}{s}}}\n\n",
+            "define ptr {s}({s}{s}ptr %coro.out, ptr %coro.link) presplitcoroutine {{\nentry:\n{s}{s}}}\n\n",
             .{
                 try g.symbol(f), params, if (params.len > 0) ", " else "", g.allocas.items, g.body.items,
             },
         ));
     }
 
-    // Waits until the runtime resumes this call, which goes on at `then`
-    fn wait(g: *Gen, then: []const u8) Allocator.Error!void {
-        try g.emit("store i1 true, ptr %coro.waited", .{});
+    // Where a suspending call puts what it returns
+    fn result_slot(g: *Gen, ret: []const u8) Allocator.Error![]const u8 {
+        if (eql(ret, "void")) return "null";
+        g.temp += 1;
+        const out = try g.print("%v.result.{d}", .{g.temp});
+        try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca {s}\n", .{ out, ret }));
+        return out;
+    }
+
+    // Who a suspending call resumes when it ends, for the runtime
+    fn link_slot(g: *Gen) Allocator.Error![]const u8 {
+        g.temp += 1;
+        const link = try g.print("%v.link.{d}", .{g.temp});
+        try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca {{ ptr, ptr, ptr, i32 }}\n", .{link}));
+        return link;
+    }
+
+    // Waits if `must` says so, from the place `point` saved, until the runtime resumes this call, which
+    // then goes on at `then`
+    fn wait(g: *Gen, point: []const u8, must: []const u8, then: []const u8) Allocator.Error!void {
+        const waits = try g.fresh("wait");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ must, waits, then });
+        try g.label(waits);
         const s = try g.fresh("t");
-        try g.emit("{s} = call i8 @llvm.coro.suspend(token none, i1 false)", .{s});
+        try g.emit("{s} = call i8 @llvm.coro.suspend(token {s}, i1 false)", .{ s, point });
         try g.terminate("switch i8 {s}, label %coro.end [ i8 0, label {s} i8 1, label %coro.cleanup ]", .{ s, then });
+        try g.label(then);
+    }
+
+    fn save_here(g: *Gen) Allocator.Error![]const u8 {
+        const point = try g.fresh("save");
+        try g.emit("{s} = call token @llvm.coro.save(ptr %coro.frame)", .{point});
+        return point;
+    }
+
+    // Whether this call must wait for the one `link` is for
+    fn must_wait(g: *Gen, link: []const u8) Allocator.Error![]const u8 {
+        const must = try g.fresh("t");
+        try g.emit("{s} = call i1 @quill_wait(ptr {s}, ptr %coro.frame)", .{ must, link });
+        return must;
     }
 
     // Calls a suspending function and waits for it, giving what it returned as a plain call would. One
@@ -1154,35 +1301,25 @@ const Gen = struct {
             try g.report(node, "`{s}` suspends, so only a suspending function can call it", .{f.name});
             return null;
         }
-        const waits = try g.fresh("wait");
         const resumed = try g.fresh("resumed");
         if (f.body == null) {
             if (!eql(ret, "void")) {
                 try g.unsupported(node, "a wait that gives a value");
                 return null;
             }
+            const point = try g.save_here();
             const must = try g.fresh("t");
             try g.emit("{s} = call i1 {s}(ptr %coro.frame{s}{s})", .{ must, try g.symbol(f), if (args.len > 0) ", " else "", args });
-            try g.terminate("br i1 {s}, label {s}, label {s}", .{ must, waits, resumed });
-            try g.label(waits);
-            try g.wait(resumed);
-            try g.label(resumed);
+            try g.wait(point, must, resumed);
             return null;
         }
-        var out: []const u8 = "null";
-        if (!eql(ret, "void")) {
-            g.temp += 1;
-            out = try g.print("%v.result.{d}", .{g.temp});
-            try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca {s}\n", .{ out, ret }));
-        }
+        const out = try g.result_slot(ret);
+        const link = try g.link_slot();
+        try g.emit("call void @quill_link(ptr {s})", .{link});
         const frame = try g.fresh("frame");
-        try g.emit("{s} = call ptr {s}({s}{s}ptr {s}, ptr %coro.frame)", .{ frame, try g.symbol(f), args, if (args.len > 0) ", " else "", out });
-        const done = try g.fresh("t");
-        try g.emit("{s} = call i1 @llvm.coro.done(ptr {s})", .{ done, frame });
-        try g.terminate("br i1 {s}, label {s}, label {s}", .{ done, resumed, waits });
-        try g.label(waits);
-        try g.wait(resumed);
-        try g.label(resumed);
+        try g.emit("{s} = call ptr {s}({s}{s}ptr {s}, ptr {s})", .{ frame, try g.symbol(f), args, if (args.len > 0) ", " else "", out, link });
+        const point = try g.save_here();
+        try g.wait(point, try g.must_wait(link), resumed);
         var r: ?[]const u8 = null;
         if (!eql(ret, "void")) {
             const v = try g.fresh("t");
@@ -1236,11 +1373,14 @@ const Gen = struct {
             }
         }
         if (f.suspends()) {
-            try g.out.appendSlice(g.arena, "  call void @quill_start(ptr @\"quill.resume\")\n");
+            try g.out.appendSlice(
+                g.arena,
+                "  call void @quill_start(ptr @\"quill.resume\")\n  %link = alloca { ptr, ptr, ptr, i32 }\n  call void @quill_link(ptr %link)\n",
+            );
             const out = if (eql(ret, "void")) "null" else "%out";
             if (!eql(ret, "void")) try g.out.appendSlice(g.arena, try g.print("  %out = alloca {s}\n", .{ret}));
             try g.out.appendSlice(g.arena, try g.print(
-                "  %frame = call ptr @\"q.main\"({s}{s}ptr {s}, ptr null)\n  call void @quill_run()\n" ++
+                "  %frame = call ptr @\"q.main\"({s}{s}ptr {s}, ptr %link)\n  call void @quill_run(ptr %link)\n" ++
                     "  %done = call i1 @llvm.coro.done(ptr %frame)\n  br i1 %done, label %ended, label %stuck\n" ++
                     "stuck:\n  call void @quill_stuck()\n  unreachable\nended:\n  call void @llvm.coro.destroy(ptr %frame)\n",
                 .{ args.items, if (args.items.len > 0) ", " else "", out },
@@ -1279,9 +1419,221 @@ const Gen = struct {
         );
     }
 
+    // Calls to suspending functions written one after another start together when none can affect
+    // another, and are waited for in order before what comes after them
     fn block_stmts(g: *Gen, node: ts.Node) Allocator.Error!void {
+        var run: std.ArrayList(Member) = .empty;
         var i: u32 = 0;
-        while (node.namedChild(i)) |s| : (i += 1) try g.statement(s);
+        while (node.namedChild(i)) |s| : (i += 1) {
+            if (kind(s) == .comment) continue;
+            if (try g.member_of(s)) |m| {
+                if (!g.affects(run.items, m)) {
+                    try run.append(g.arena, m);
+                    continue;
+                }
+                try g.run_calls(run.items);
+                run.clearRetainingCapacity();
+                try run.append(g.arena, m);
+                continue;
+            }
+            try g.run_calls(run.items);
+            run.clearRetainingCapacity();
+            try g.statement(s);
+        }
+        try g.run_calls(run.items);
+    }
+
+    // A call statement that can start before the ones before it end: to a suspending function, passed
+    // on with `try` or unable to fail, with nothing that could alias the memory it changes unaccounted for
+    fn member_of(g: *Gen, node: ts.Node) Allocator.Error!?Member {
+        const self = g.self orelse return null;
+        if (!self.suspends()) return null;
+        var declares: ?[]const u8 = null;
+        var declared: Ty = .void;
+        const written = switch (kind(node)) {
+            .expression_statement => node.namedChild(0).?,
+            .declaration => blk: {
+                const value = node.childByFieldName("value") orelse return null;
+                const name_node = node.childByFieldName("name").?;
+                const effects = for (self.locals) |l| {
+                    if (l.at == name_node.startByte()) break l.effects;
+                } else return null;
+                declared = try g.ty_of_effects(effects) orelse return null;
+                declares = g.text(name_node);
+                break :blk value;
+            },
+            else => return null,
+        };
+        const on_error: OnError = if (kind(written) == .try_expression) .propagate else .cannot_fail;
+        const call_node = if (on_error == .propagate) written.childByFieldName("value").? else written;
+        if (kind(call_node) != .call_expression) return null;
+        const callee_node = call_node.childByFieldName("function").?;
+        const key = try lower.call_key(g.arena, self.name, g.modules.of(call_node).path, call_node.startByte());
+        const instance = g.program.instance_calls.get(key);
+        const name = if (instance) |made| made.name else if (try g.resolved(callee_node)) |found| switch (found) {
+            .function => |n| n,
+            else => return null,
+        } else return null;
+        const f = g.find_fn(name) orelse return null;
+        if (!f.suspends() or f.body == null or f.snapshots() or f.undo() != null) return null;
+        if (f.can_fail() != (on_error == .propagate)) return null;
+        if (declares != null and !same(declared, try g.ty_of_effects(f.returns) orelse return null)) return null;
+
+        var uses: std.ArrayList([]const u8) = .empty;
+        var changes: std.ArrayList([]const u8) = .empty;
+        const arg_nodes = call_node.childByFieldName("arguments").?;
+        var n: u32 = 0;
+        var ordinal: usize = 0;
+        for (f.params) |p| {
+            while (arg_nodes.namedChild(n)) |a| : (n += 1) {
+                if (kind(a) == .comment) continue;
+                if (instance) |made| if (std.mem.indexOfScalar(usize, made.types, ordinal) != null) {
+                    ordinal += 1;
+                    continue;
+                };
+                break;
+            }
+            const a = arg_nodes.namedChild(n) orelse return null;
+            n += 1;
+            ordinal += 1;
+            if (calls_inside(a) or c_pointer_param(p)) return null;
+            const before = uses.items.len;
+            try g.names_in(a, &uses);
+            if (try g.changes_through(p)) try changes.appendSlice(g.arena, uses.items[before..]);
+        }
+        return .{
+            .node = node,
+            .call = call_node,
+            .on_error = on_error,
+            .f = f,
+            .declares = declares,
+            .declared = declared,
+            .uses = uses.items,
+            .changes = changes.items,
+        };
+    }
+
+    // What an argument names, each as the names it may be the same memory as
+    fn names_in(g: *Gen, node: ts.Node, out: *std.ArrayList([]const u8)) Allocator.Error!void {
+        switch (kind(node)) {
+            .identifier, .self => return out.append(g.arena, g.aliases.find(g.text(node))),
+            .field_expression => return g.names_in(node.childByFieldName("value").?, out),
+            .enum_literal => return,
+            else => {},
+        }
+        var i: u32 = 0;
+        while (node.namedChild(i)) |child| : (i += 1) try g.names_in(child, out);
+    }
+
+    // Whether a parameter lets the call change what it's given, or keep it: through a `&` it only reads
+    fn changes_through(g: *Gen, p: syntax.Param) Allocator.Error!bool {
+        for (p.effects) |e| if (eql(e.name, "keeps") or eql(e.name, "moves") or eql(e.name, "frees")) return true;
+        return g.mutable_inside(p.effects, &.{});
+    }
+
+    // A value passed whole that holds a `&mut` or owned memory reaches what they point at
+    fn mutable_inside(g: *Gen, effects: []const Effect, inside: []const []const u8) Allocator.Error!bool {
+        for (effects) |e| {
+            if (eql(e.name, "refmut") or eql(e.name, "own")) return true;
+            if (eql(e.name, "ref") or eql(e.name, "static")) return false;
+        }
+        const t = try g.ty_of_effects(effects) orelse return true;
+        switch (t) {
+            .c_pointer => return true,
+            .structure => |name| {
+                if (is_io(t)) return false;
+                for (inside) |x| if (eql(x, name)) return false;
+                const deeper = try std.mem.concat(g.arena, []const u8, &.{ inside, &.{name} });
+                for (g.find_struct(name).fields) |member| if (try g.mutable_inside(member.effects, deeper)) return true;
+                return false;
+            },
+            else => return false,
+        }
+    }
+
+    // Whether `m` could affect a call before it in the run, or one could affect it: one uses what
+    // another gives or changes, or they share an effect that keeps its order. A call whose `io` can't be
+    // taken back doesn't start before one that can fail has ended.
+    fn affects(g: *Gen, run: []const Member, m: Member) bool {
+        for (run) |earlier| {
+            if (earlier.declares) |x| if (contains(m.uses, g.aliases.find(x))) return true;
+            for (m.changes) |x| if (contains(earlier.uses, x)) return true;
+            for (earlier.changes) |x| if (contains(m.uses, x)) return true;
+            if (earlier.f.does_io() and m.f.does_io()) return true;
+            if (m.f.does_io() and earlier.f.can_fail()) return true;
+            for (earlier.f.effects) |e| {
+                const commutes = g.commuting.get(e.name) orelse continue;
+                if (!commutes and m.f.has_call_effect(e.name)) return true;
+            }
+        }
+        return false;
+    }
+
+    // Each call starts with a log of its own, and they're waited for in the order they're written. When
+    // one fails, the ones after it are undone once they end, and its error is what's passed on.
+    fn run_calls(g: *Gen, run: []const Member) Allocator.Error!void {
+        if (run.len == 0) return;
+        if (run.len == 1) return g.statement(run[0].node);
+        var started: std.ArrayList(Started) = .empty;
+        for (run) |m| {
+            const p = try g.prepare(m.call) orelse return;
+            const out = try g.result_slot(p.ret);
+            const link = try g.link_slot();
+            try g.emit("call void @quill_start_task(ptr {s})", .{link});
+            const frame = try g.fresh("frame");
+            try g.emit("{s} = call ptr {s}({s}{s}ptr {s}, ptr {s})", .{ frame, try g.symbol(p.f), p.args, if (p.args.len > 0) ", " else "", out, link });
+            try g.emit("call void @quill_back(ptr {s})", .{link});
+            try started.append(g.arena, .{ .m = m, .p = p, .out = out, .link = link, .frame = frame });
+        }
+        for (started.items, 0..) |st, i| {
+            const r = try g.await_started(st);
+            var value = r;
+            if (st.p.f.can_fail()) {
+                const code = if (st.p.ret_ty == .void) r.? else blk: {
+                    const e = try g.fresh("t");
+                    try g.emit("{s} = extractvalue {s} {s}, 1", .{ e, st.p.ret, r.? });
+                    break :blk e;
+                };
+                const ok = try g.fresh("t");
+                try g.emit("{s} = icmp eq i16 {s}, 0", .{ ok, code });
+                const succeeded = try g.fresh("ok");
+                const failed = try g.fresh("failed");
+                try g.terminate("br i1 {s}, label {s}, label {s}", .{ ok, succeeded, failed });
+                try g.label(failed);
+                try g.emit("call void @quill_discard(ptr {s})", .{st.link});
+                for (started.items[i + 1 ..]) |later| {
+                    _ = try g.await_started(later);
+                    try g.emit("call void @quill_discard(ptr {s})", .{later.link});
+                }
+                try g.ret_error(code);
+                try g.label(succeeded);
+                value = null;
+                if (st.p.ret_ty != .void) {
+                    const v = try g.fresh("t");
+                    try g.emit("{s} = extractvalue {s} {s}, 0", .{ v, st.p.ret, r.? });
+                    value = v;
+                }
+            }
+            try g.emit("call void @quill_join(ptr {s})", .{st.link});
+            if (st.m.declares) |name| {
+                const local = try g.new_local(name, st.m.declared);
+                try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(st.m.declared), value.?, local });
+            }
+        }
+    }
+
+    // Waits for a call started earlier, if it hasn't ended, and gives what it returned
+    fn await_started(g: *Gen, st: Started) Allocator.Error!?[]const u8 {
+        const point = try g.save_here();
+        try g.wait(point, try g.must_wait(st.link), try g.fresh("resumed"));
+        var r: ?[]const u8 = null;
+        if (!eql(st.p.ret, "void")) {
+            const v = try g.fresh("t");
+            try g.emit("{s} = load {s}, ptr {s}", .{ v, st.p.ret, st.out });
+            r = v;
+        }
+        try g.emit("call void @llvm.coro.destroy(ptr {s})", .{st.frame});
+        return r;
     }
 
     fn statement(g: *Gen, node: ts.Node) Allocator.Error!void {
@@ -2533,6 +2885,43 @@ const Gen = struct {
     const OnError = union(enum) { cannot_fail, propagate, handle: ts.Node };
 
     fn call(g: *Gen, node: ts.Node, on_error: OnError, want: ?Ty) Allocator.Error!?Value {
+        const p = try g.prepare(node) orelse return null;
+        const f = p.f;
+        const args = p.args;
+        const values = p.values;
+        const ret_ty = p.ret_ty;
+        const ret = p.ret;
+        if (!f.can_fail()) {
+            if (f.snapshots() and !g.in_snapshot()) try g.copy_if_logging(f, values);
+            if (f.suspends()) {
+                const r = try g.awaited(node, f, ret, args);
+                const v: Value = if (r) |given| .{ .text = given, .ty = ret_ty } else .{ .text = "", .ty = .void };
+                if (f.undo() != null) try g.record_undo(f, values, if (ret_ty == .void) null else v);
+                return v;
+            }
+            if (is_c(f)) {
+                const v = try g.c_call(f, values, p.tys);
+                if (f.undo() != null) try g.record_undo(f, values, if (ret_ty == .void) null else v);
+                return v;
+            }
+            if (ret_ty == .void) {
+                try g.emit("call void {s}({s})", .{ try g.symbol(f), args });
+                if (f.undo() != null) try g.record_undo(f, values, null);
+                return .{ .text = "", .ty = .void };
+            }
+            const r = try g.fresh("t");
+            try g.emit("{s} = call {s} {s}({s})", .{ r, ret, try g.symbol(f), args });
+            const v: Value = .{ .text = r, .ty = ret_ty };
+            if (f.undo() != null) try g.record_undo(f, values, v);
+            return v;
+        }
+        return g.fallible_call(node, f, args, values, ret_ty, on_error, want);
+    }
+
+    // A call with what it's given worked out, before it's made
+    const Prepared = struct { f: *const FnDecl, args: []const u8, values: []const Value, tys: []const Ty, ret_ty: Ty, ret: []const u8 };
+
+    fn prepare(g: *Gen, node: ts.Node) Allocator.Error!?Prepared {
         const callee_node = node.childByFieldName("function").?;
         var args: std.ArrayList(u8) = .empty;
         var receiver: ?Receiver = null;
@@ -2582,33 +2971,14 @@ const Gen = struct {
             if (i > 0) try args.appendSlice(g.arena, ", ");
             try args.appendSlice(g.arena, try g.print("{s} {s}", .{ try g.llvm(pt), v.text }));
         }
-        const ret_ty = try g.ty_of_effects(f.returns) orelse Ty.void;
-        const ret = try g.return_llvm(f);
-        if (!f.can_fail()) {
-            if (f.snapshots() and !g.in_snapshot()) try g.copy_if_logging(f, values.items);
-            if (f.suspends()) {
-                const r = try g.awaited(node, f, ret, args.items);
-                const v: Value = if (r) |given| .{ .text = given, .ty = ret_ty } else .{ .text = "", .ty = .void };
-                if (f.undo() != null) try g.record_undo(f, values.items, if (ret_ty == .void) null else v);
-                return v;
-            }
-            if (is_c(f)) {
-                const v = try g.c_call(f, values.items, tys.items);
-                if (f.undo() != null) try g.record_undo(f, values.items, if (ret_ty == .void) null else v);
-                return v;
-            }
-            if (ret_ty == .void) {
-                try g.emit("call void {s}({s})", .{ try g.symbol(f), args.items });
-                if (f.undo() != null) try g.record_undo(f, values.items, null);
-                return .{ .text = "", .ty = .void };
-            }
-            const r = try g.fresh("t");
-            try g.emit("{s} = call {s} {s}({s})", .{ r, ret, try g.symbol(f), args.items });
-            const v: Value = .{ .text = r, .ty = ret_ty };
-            if (f.undo() != null) try g.record_undo(f, values.items, v);
-            return v;
-        }
-        return g.fallible_call(node, f, args.items, values.items, ret_ty, on_error, want);
+        return .{
+            .f = f,
+            .args = args.items,
+            .values = values.items,
+            .tys = tys.items,
+            .ret_ty = try g.ty_of_effects(f.returns) orelse Ty.void,
+            .ret = try g.return_llvm(f),
+        };
     }
 
     // `T.less` in a copy made for `Point` is `Point.less`

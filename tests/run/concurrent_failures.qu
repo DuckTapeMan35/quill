@@ -1,0 +1,34 @@
+// exit: 0
+// When calls that ran at the same time fail, the one written first is what's passed on, whichever
+// failed first, and everything they did is undone, as if they had run one after another
+std = @import("std");
+Io = std.io.Io;
+
+fn bumped(io: Io, n: &mut i64, wait: u64, fails: i64) -> !void: suspends {
+    n.* += 1;
+    std.io.sleep(io, wait);
+    if (fails == 1) {
+        return error.First;
+    }
+    if (fails == 2) {
+        return error.Second;
+    }
+}
+
+fn three(io: Io, a: &mut i64, b: &mut i64, c: &mut i64) -> !void: suspends {
+    try bumped(io, a, 1000000, 0);
+    try bumped(io, b, 30000000, 1);
+    try bumped(io, c, 1000000, 2);
+}
+
+fn main(io: Io) -> i64: suspends {
+    a: i64 = 0;
+    b: i64 = 0;
+    c: i64 = 0;
+    which: i64 = 0;
+    three(io, &mut a, &mut b, &mut c) catch |e| switch (e) {
+        error.First => which = 1,
+        error.Second => which = 2,
+    };
+    return a + b + c + (which - 1) * 100;
+}

@@ -367,7 +367,15 @@ pub const FnDecl = struct {
     // `-> void: effect<spreads<db>>` defines an effect of calls, which spreads to their callers
     pub fn spreads(f: FnDecl) bool {
         for (f.effects) |e| {
-            if (std.mem.eql(u8, e.name, "effect") and e.args.len == 2 and std.mem.eql(u8, e.args[1], "spreads")) return true;
+            if (std.mem.eql(u8, e.name, "effect") and e.args.len >= 2 and std.mem.eql(u8, e.args[1], "spreads")) return true;
+        }
+        return false;
+    }
+
+    // `-> void: effect<spreads<allocates>, commutes>`: calls that only share it may run at the same time
+    pub fn commutes(f: FnDecl) bool {
+        for (f.effects) |e| {
+            if (std.mem.eql(u8, e.name, "effect") and e.args.len == 3 and std.mem.eql(u8, e.args[2], "commutes")) return true;
         }
         return false;
     }

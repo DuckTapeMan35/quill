@@ -3269,6 +3269,10 @@ const Lowerer = struct {
                     try args.append(l.arena, "spreads");
                     continue;
                 }
+                if (eql(name, "effect") and args.items.len == 2 and eql(l.text(arg), "commutes")) {
+                    try args.append(l.arena, "commutes");
+                    continue;
+                }
                 if (kind(arg) == .effect) if (try l.bundle_named(arg)) |bundle| {
                     try l.report(arg, try std.fmt.allocPrint(
                         l.arena,

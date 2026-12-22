@@ -147,11 +147,12 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = mod })).step);
-    // The runtime's own tests, built as a debug program's runtime is
+    // The runtime's own tests, built as a debug program's runtime is, with the C library a program has for its threads
     const runtime_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/runtime.zig"),
         .target = target,
         .optimize = .Debug,
+        .link_libc = true,
     }) });
     test_step.dependOn(&b.addRunArtifact(runtime_tests).step);
     for ([_][]const u8{ "states", "syntax", "parse", "lower", "programs", "run" }) |name| {

@@ -5,20 +5,20 @@ extern fn quill_page() -> static<Allocator>;
 
 // Taking memory from any allocator, for any type, is `allocates`, and spreads to callers as `io` does:
 // a program that imports `std` says `-> T: [std.heap.allocates]` wherever it can allocate. Giving
-// memory back isn't.
-pub fn allocating(gpa: symbol<Allocator>, n: symbol<i64>) -> void: effect<spreads<allocates>> {
+// memory back isn't. Which call allocates first changes nothing, so its uses commute.
+pub fn allocating(gpa: symbol<Allocator>, n: symbol<i64>) -> void: effect<spreads<allocates>, commutes> {
     gpa.alloc(u8, n);
 }
 
-pub fn creating(gpa: symbol<Allocator>) -> void: effect<spreads<allocates>> {
+pub fn creating(gpa: symbol<Allocator>) -> void: effect<spreads<allocates>, commutes> {
     gpa.create(Memory);
 }
 
-pub fn duping(gpa: symbol<Allocator>, items: symbol<&[]u8>) -> void: effect<spreads<allocates>> {
+pub fn duping(gpa: symbol<Allocator>, items: symbol<&[]u8>) -> void: effect<spreads<allocates>, commutes> {
     gpa.dupe(u8, items);
 }
 
-pub fn reallocating(gpa: symbol<Allocator>, items: symbol<own<[]u8>>, n: symbol<i64>) -> void: effect<spreads<allocates>> {
+pub fn reallocating(gpa: symbol<Allocator>, items: symbol<own<[]u8>>, n: symbol<i64>) -> void: effect<spreads<allocates>, commutes> {
     gpa.realloc(items, n);
 }
 

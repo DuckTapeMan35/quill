@@ -1,0 +1,67 @@
+// exit: 0
+// stdout: ab\ncd\n
+// Calls run one after another when one could affect another: two that print, however long each
+// takes, or that do any other `io`; one that uses what one before it gives or changes, or something
+// that may be the same memory; and one whose `io` can't be undone, after one that can fail
+std = @import("std");
+Io = std.io.Io;
+
+extern fn putchar(c: c_int) -> c_int: [io];
+
+fn put(io: Io, c: c_int, wait: u64) -> void: [suspends, io] {
+    std.io.sleep(io, wait);
+    putchar(c);
+}
+
+fn shown(io: Io, text: &[]u8, wait: u64) -> void: [suspends, std.io.stdout, io] {
+    std.io.sleep(io, wait);
+    std.io.print(text);
+}
+
+fn plus_one(io: Io, n: i64) -> i64: suspends {
+    std.io.sleep(io, 1000000);
+    return n + 1;
+}
+
+// Waits, then reads
+fn peeked(io: Io, n: &i64) -> i64: suspends {
+    std.io.sleep(io, 30000000);
+    return n.*;
+}
+
+// Reads, waits, then writes, so two of these at the same time would lose one
+fn counted(io: Io, n: &mut i64) -> void: suspends {
+    was: i64 = n.*;
+    std.io.sleep(io, 1000000);
+    n.* = was + 1;
+}
+
+fn failing(io: Io) -> !void: suspends {
+    std.io.sleep(io, 20000000);
+    return error.Failed;
+}
+
+fn never(io: Io) -> !void: [suspends, std.io.stdout, io] {
+    try failing(io);
+    shown(io, "never\n", 1000000);
+}
+
+fn main(io: Io) -> i64: [suspends, std.io.stdout, io] {
+    shown(io, "a", 30000000);
+    shown(io, "b", 1000000);
+    shown(io, "\n", 1000000);
+    put(io, 99, 30000000);
+    put(io, 100, 1000000);
+    put(io, 10, 1000000);
+    x: i64 = plus_one(io, 1);
+    y: i64 = plus_one(io, x);
+    n: i64 = 0;
+    seen: i64 = peeked(io, &n);
+    counted(io, &mut n);
+    counted(io, &mut n);
+    r: &mut i64 = &mut n;
+    counted(io, r);
+    counted(io, &mut n);
+    never(io) catch {};
+    return y - 3 + n - 4 + seen;
+}

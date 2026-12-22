@@ -63,22 +63,68 @@ const Undo = struct {
 };
 
 const gpa = std.heap.smp_allocator;
-var entries: std.ArrayList(Entry) = .empty;
-var saved: std.ArrayList(u8) = .empty;
+const heap: Allocator = std.heap.smp_allocator;
+// Each thread has the log of the call it's running
+threadlocal var entries: std.ArrayList(Entry) = .empty;
+threadlocal var saved: std.ArrayList(u8) = .empty;
 // Where each open call's entries start, innermost last
-var marks: std.ArrayList(usize) = .empty;
+threadlocal var marks: std.ArrayList(usize) = .empty;
 // Entries and saved bytes below these belong to calls that are waiting for an allocator to finish
-var base: usize = 0;
-var saved_base: usize = 0;
+threadlocal var base: usize = 0;
+threadlocal var saved_base: usize = 0;
 // The latest entry that saved each address
-var latest: std.AutoHashMapUnmanaged(usize, usize) = .empty;
+threadlocal var latest: std.AutoHashMapUnmanaged(usize, usize) = .empty;
 // Only counted in debug builds, and only for Zig's allocators: one written in Quill, like an arena, may
 // free what it handed out all at once
 var live_blocks: usize = 0;
 
-const heap: Allocator = std.heap.smp_allocator;
+fn tally(n: *usize, comptime by: enum { up, down }) void {
+    _ = @atomicRmw(usize, n, if (by == .up) .Add else .Sub, 1, .monotonic);
+}
 
 const heap_interface = wrap(&heap);
+
+// The log above is the one of the call running now. A call started alongside others keeps its own,
+// which joins its caller's when it's waited for, so each is undone on its own if it fails.
+const Log = struct {
+    entries: std.ArrayList(Entry) = .empty,
+    saved: std.ArrayList(u8) = .empty,
+    marks: std.ArrayList(usize) = .empty,
+    base: usize = 0,
+    saved_base: usize = 0,
+    latest: std.AutoHashMapUnmanaged(usize, usize) = .empty,
+
+    fn deinit(l: *Log) void {
+        l.entries.deinit(gpa);
+        l.saved.deinit(gpa);
+        l.marks.deinit(gpa);
+        l.latest.deinit(gpa);
+    }
+};
+
+var main_log: Log = .{};
+threadlocal var current: *Log = &main_log;
+// What a thread has while it runs no call, which nothing is logged in
+threadlocal var scratch: Log = .{};
+
+fn switch_to(l: *Log) void {
+    if (l == current) return;
+    current.* = .{
+        .entries = entries,
+        .saved = saved,
+        .marks = marks,
+        .base = base,
+        .saved_base = saved_base,
+        .latest = latest,
+    };
+    entries = l.entries;
+    saved = l.saved;
+    marks = l.marks;
+    base = l.base;
+    saved_base = l.saved_base;
+    latest = l.latest;
+    current = l;
+}
 
 export fn quill_heap() *const Interface {
     return &heap_interface;
@@ -125,16 +171,75 @@ fn step_back(was: Outside) void {
     saved_base = was.saved_base;
 }
 
+// Zig's allocators can be used from any thread at once, and one written in Quill is used by one at a
+// time: calls running at the same time can share an arena
 fn raw_alloc(a: Interface, len: usize, alignment: usize) ?[*]u8 {
     const was = step_outside();
     defer step_back(was);
+    const shared = a.vtable != &zig_vtable;
+    if (shared) allocating.acquire();
+    defer if (shared) allocating.release();
     return a.vtable.alloc(a.state, len, alignment);
 }
 
 fn raw_free(a: Interface, memory: [*]u8, len: usize, alignment: usize) void {
     const was = step_outside();
     defer step_back(was);
+    const shared = a.vtable != &zig_vtable;
+    if (shared) allocating.acquire();
+    defer if (shared) allocating.release();
     a.vtable.free(a.state, memory, len, alignment);
+}
+
+var allocating: Recursive = .{};
+
+// A lock taken by one thread at a time, which waits in the kernel when it has to
+const Lock = struct {
+    state: u32 = 0, // 0 free, 1 taken, 2 taken and waited for
+
+    fn acquire(l: *Lock) void {
+        if (@cmpxchgStrong(u32, &l.state, 0, 1, .acquire, .monotonic) == null) return;
+        while (@atomicRmw(u32, &l.state, .Xchg, 2, .acquire) != 0) futex_wait(&l.state, 2, null);
+    }
+
+    fn release(l: *Lock) void {
+        if (@atomicRmw(u32, &l.state, .Xchg, 0, .release) == 2) futex_wake(&l.state, 1);
+    }
+};
+
+// One an allocator can take again while it has it, as an arena does when it asks the allocator under it
+const Recursive = struct {
+    lock: Lock = .{},
+    owner: i32 = 0,
+    depth: u32 = 0,
+
+    fn acquire(r: *Recursive) void {
+        const me = linux.gettid();
+        if (@atomicLoad(i32, &r.owner, .monotonic) == me) {
+            r.depth += 1;
+            return;
+        }
+        r.lock.acquire();
+        @atomicStore(i32, &r.owner, me, .monotonic);
+        r.depth = 1;
+    }
+
+    fn release(r: *Recursive) void {
+        r.depth -= 1;
+        if (r.depth > 0) return;
+        @atomicStore(i32, &r.owner, 0, .monotonic);
+        r.lock.release();
+    }
+};
+
+fn futex_wait(word: *const u32, expected: u32, ns: ?u64) void {
+    var t: linux.timespec = undefined;
+    if (ns) |n| t = .{ .sec = @intCast(n / std.time.ns_per_s), .nsec = @intCast(n % std.time.ns_per_s) };
+    _ = linux.futex(word, .{ .cmd = .WAIT, .private = true }, expected, .{ .timeout = if (ns != null) &t else null }, null, 0);
+}
+
+fn futex_wake(word: *const u32, n: u32) void {
+    _ = linux.futex(word, .{ .cmd = .WAKE, .private = true }, n, .{ .val2 = 0 }, null, 0);
 }
 
 export fn quill_logging() bool {
@@ -185,7 +290,7 @@ fn block_of(allocator: *const Interface, memory: [*]u8, size: usize, alignment: 
 export fn quill_create(allocator: *const Interface, size: usize, alignment: usize) ?[*]u8 {
     var block = block_of(allocator, undefined, size, alignment);
     block.memory = raw_alloc(block.allocator, block.size, block.alignment) orelse return null;
-    if (checks and counted(block)) live_blocks += 1;
+    if (checks and counted(block)) tally(&live_blocks, .up);
     if (marks.items.len > 0) log(.{ .created = block });
     return block.memory;
 }
@@ -238,8 +343,8 @@ fn release(block: Block) void {
         // Reading it after this is a bug, so make it look like one
         @memset(block.memory[0..block.size], 0xaa);
         if (counted(block)) {
-            if (live_blocks == 0) @panic("more allocations freed than made");
-            live_blocks -= 1;
+            if (@atomicLoad(usize, &live_blocks, .monotonic) == 0) @panic("more allocations freed than made");
+            tally(&live_blocks, .down);
         }
     }
     raw_free(block.allocator, block.memory, block.size, block.alignment);
@@ -540,8 +645,13 @@ export fn quill_fs_exists(ptr: [*]const u8, len: usize) bool {
 export fn quill_fs_write(ptr: [*]const u8, len: usize, bytes: [*]const u8, count: usize, append: bool) i32 {
     const path = path_of(ptr, len);
     const slash = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| i + 1 else 0;
-    staged_count += 1;
-    const temp = std.fmt.allocPrintSentinel(gpa, "{s}.{s}.quill-{d}-{d}", .{ path[0..slash], path[slash..], linux.getpid(), staged_count }, 0) catch out_of_memory();
+    const n = @atomicRmw(u64, &staged_count, .Add, 1, .monotonic) + 1;
+    const temp = std.fmt.allocPrintSentinel(
+        gpa,
+        "{s}.{s}.quill-{d}-{d}",
+        .{ path[0..slash], path[slash..], linux.getpid(), n },
+        0,
+    ) catch out_of_memory();
     const staged: Staged = .{ .path = path, .temp = temp };
     if (write_temp(staged, bytes[0..count], append)) |code| {
         staged.discard();
@@ -650,7 +760,7 @@ export fn quill_exit() void {
         std.debug.panic("{d} calls still open and {d} entries still logged at exit", .{ marks.items.len, entries.items.len });
     }
     if (live_blocks != 0) std.debug.panic("{d} allocations never freed", .{live_blocks});
-    if (frames != 0 or timers.items.len != 0) std.debug.panic("{d} suspending calls never finished", .{frames});
+    if (frames != 0 or timers.items.len != 0 or started != 0) std.debug.panic("{d} suspending calls never finished", .{frames});
 }
 
 // What an allocator written in Quill does to itself stays, even when the call that asked it fails
@@ -708,8 +818,10 @@ fn check_live(addr: [*]u8, frame: usize) void {
 
 // A suspending call is a coroutine, and a call that's waiting is its frame. One that waits on its own
 // account, as `sleep` does, is resumed by the `Io` once what it waits for is done; one that waits for a
-// call it made is resumed once that call ends. Today `main`'s `Io` is the thread `main` runs on, which
-// runs what's ready in turn and sleeps until a timer is due when nothing is.
+// call it made is resumed once that call ends. `main`'s `Io` is a pool of threads, one for each core and
+// `main`'s among them: each runs what's ready, and sleeps until a timer is due when nothing is. A frame
+// is resumed with the log of the call it's part of, on whichever thread takes it. A thread lets go of a
+// log before the frame that has it can be resumed elsewhere, so a log is only ever on one thread.
 const Frame = *anyopaque;
 
 const Kind = enum(u8) { blocking, threads };
@@ -719,13 +831,36 @@ const Runtime = extern struct { kind: Kind };
 var blocking_io: Runtime = .{ .kind = .blocking };
 var threads_io: Runtime = .{ .kind = .threads };
 
-const Timer = struct { at: u64, frame: Frame };
+const Waiting = struct { frame: Frame, log: *Log };
+
+const Timer = struct { at: u64, waiting: Waiting };
+
+// What a caller gives a suspending call: who to resume when it ends, and with which log, and the log of
+// a call started alongside others, which is the call's own until it's waited for. Whichever of the call
+// ending and the caller waiting comes second, on whichever thread, decides whether the caller waits.
+const Link = extern struct {
+    waiter: ?Frame,
+    waiter_log: *Log,
+    own: ?*Log,
+    state: u32,
+};
+
+const running: u32 = 0;
+const waited_for: u32 = 1;
+const ended: u32 = 2;
 
 // Resuming a frame is LLVM's to do, so the program hands over a function that does it
 var resume_frame: ?*const fn (Frame) callconv(.c) void = null;
-var ready: std.ArrayList(Frame) = .empty;
+var scheduling: Lock = .{};
+var ready: std.ArrayList(Waiting) = .empty;
+var next_ready: usize = 0;
 var timers: std.ArrayList(Timer) = .empty;
+// Counts what's been made ready, for idle threads to wait on
+var wakes: u32 = 0;
+// `main`'s, which its thread runs until it ends
+var main_link: ?*Link = null;
 var frames: usize = 0;
+var started: usize = 0;
 
 const frame_header = 16;
 
@@ -737,8 +872,88 @@ export fn quill_io_default() *Runtime {
     return &threads_io;
 }
 
+extern fn pthread_create(thread: *usize, attr: ?*const anyopaque, start: *const fn (?*anyopaque) callconv(.c) ?*anyopaque, arg: ?*anyopaque) c_int;
+
+// The other threads of the pool, which run until the program ends
 export fn quill_start(run: *const fn (Frame) callconv(.c) void) void {
     resume_frame = run;
+    var set: linux.cpu_set_t = @splat(0);
+    const cores: usize = if (linux.sched_getaffinity(0, @sizeOf(linux.cpu_set_t), &set) == 0) linux.CPU_COUNT(set) else 1;
+    for (1..@max(cores, 1)) |_| {
+        var thread: usize = undefined;
+        if (pthread_create(&thread, null, worker, null) != 0) break;
+    }
+}
+
+fn worker(_: ?*anyopaque) callconv(.c) ?*anyopaque {
+    current = &scratch;
+    while (next(null)) |w| take(w);
+    return null;
+}
+
+// Runs what's ready until `main` has ended, and takes its log back
+export fn quill_run(link: *Link) void {
+    main_link = link;
+    while (next(link)) |w| take(w);
+    switch_to(&main_log);
+}
+
+fn take(w: Waiting) void {
+    switch_to(w.log);
+    resume_frame.?(w.frame);
+}
+
+// Waits until something is ready, or `stop` has ended
+fn next(stop: ?*Link) ?Waiting {
+    scheduling.acquire();
+    defer scheduling.release();
+    while (true) {
+        if (next_ready < ready.items.len) {
+            const w = ready.items[next_ready];
+            next_ready += 1;
+            if (next_ready == ready.items.len) {
+                ready.clearRetainingCapacity();
+                next_ready = 0;
+            }
+            return w;
+        }
+        if (stop) |l| if (@atomicLoad(u32, &l.state, .acquire) == ended) return null;
+        const at = now();
+        var soonest: ?u64 = null;
+        var i: usize = 0;
+        while (i < timers.items.len) {
+            const t = timers.items[i];
+            if (t.at <= at) {
+                ready.append(gpa, t.waiting) catch out_of_memory();
+                _ = timers.swapRemove(i);
+                continue;
+            }
+            soonest = if (soonest) |s| @min(s, t.at) else t.at;
+            i += 1;
+        }
+        if (next_ready < ready.items.len) continue;
+        const seen = @atomicLoad(u32, &wakes, .acquire);
+        scheduling.release();
+        futex_wait(&wakes, seen, if (soonest) |s| s - at else null);
+        scheduling.acquire();
+    }
+}
+
+fn wake(n: u32) void {
+    _ = @atomicRmw(u32, &wakes, .Add, 1, .release);
+    futex_wake(&wakes, n);
+}
+
+fn make_ready(w: Waiting) void {
+    scheduling.acquire();
+    ready.append(gpa, w) catch out_of_memory();
+    scheduling.release();
+    wake(1);
+}
+
+// Before what it's running can be resumed by another thread
+fn let_go() void {
+    switch_to(&scratch);
 }
 
 // Its size is kept before it, for freeing
@@ -747,7 +962,7 @@ export fn quill_frame(size: usize) [*]u8 {
         "out of memory for a suspending call",
     );
     std.mem.writeInt(usize, memory[0..@sizeOf(usize)], size, .little);
-    if (checks) frames += 1;
+    if (checks) tally(&frames, .up);
     return memory[frame_header..].ptr;
 }
 
@@ -755,13 +970,91 @@ export fn quill_unframe(memory: [*]u8) void {
     const start: [*]align(frame_header) u8 = @alignCast(memory - frame_header);
     const size = std.mem.readInt(usize, start[0..@sizeOf(usize)], .little);
     gpa.free(start[0 .. frame_header + size]);
-    if (checks) frames -= 1;
+    if (checks) tally(&frames, .down);
 }
 
-// A call that ended without waiting is found ended by its caller, which never waited for it
-export fn quill_finished(caller: ?Frame, waited: bool) void {
-    if (!waited) return;
-    ready.append(gpa, caller orelse return) catch @panic("out of memory for a suspending call");
+// A call made with the caller's log
+export fn quill_link(link: *Link) void {
+    link.* = .{ .waiter = null, .waiter_log = current, .own = null, .state = running };
+}
+
+// A call started alongside others runs with a log of its own, opened as a transaction is, so all it
+// does can be undone or handed to its caller once it's waited for
+export fn quill_start_task(link: *Link) void {
+    const own = gpa.create(Log) catch @panic("out of memory for a suspending call");
+    own.* = .{};
+    link.* = .{ .waiter = null, .waiter_log = current, .own = own, .state = running };
+    switch_to(own);
+    _ = quill_begin();
+    if (checks) tally(&started, .up);
+}
+
+// Back to the caller's log once the call has ended or waits
+export fn quill_back(link: *Link) void {
+    switch_to(link.waiter_log);
+}
+
+// Whether `frame` must wait for the call: not when it has ended, and then the caller's log is back
+export fn quill_wait(link: *Link, frame: Frame) bool {
+    link.waiter = frame;
+    let_go();
+    if (@cmpxchgStrong(
+        u32,
+        &link.state,
+        running,
+        waited_for,
+        .acq_rel,
+        .acquire,
+    ) == null) return true;
+    switch_to(link.waiter_log);
+    return false;
+}
+
+// Once this is ended, the caller may go on and free the frame, so nothing here is read after
+export fn quill_finished(link: *Link) void {
+    let_go();
+    const stops = link == main_link;
+    const was = @atomicRmw(u32, &link.state, .Xchg, ended, .acq_rel);
+    if (was == waited_for) make_ready(.{ .frame = link.waiter.?, .log = link.waiter_log });
+    if (stops) wake(std.math.maxInt(i32));
+}
+
+// The started call succeeded, so what it did is the caller's now, as a call's that succeeded is. Its
+// entries go on the caller's log as a call of their own that has just ended.
+export fn quill_join(link: *Link) void {
+    const own = link.own.?;
+    if (checks and (own.marks.items.len != 1 or own.base != 0)) @panic("a call started alongside others left a call open");
+    _ = quill_begin();
+    const shift = saved.items.len;
+    saved.appendSlice(gpa, own.saved.items) catch out_of_memory();
+    for (own.entries.items) |e| {
+        var entry = e;
+        if (entry == .write) {
+            const w = &entry.write;
+            w.at += shift;
+            w.before = latest.get(@intFromPtr(w.addr));
+            latest.put(gpa, @intFromPtr(w.addr), entries.items.len) catch out_of_memory();
+        }
+        log(entry);
+    }
+    close_call();
+    end_task(own);
+}
+
+// The started call failed, or was started after one that did, so all it did is undone
+export fn quill_discard(link: *Link) void {
+    const own = link.own.?;
+    const was = current;
+    switch_to(own);
+    quill_undo(0);
+    switch_to(was);
+    end_task(own);
+}
+
+fn end_task(own: *Log) void {
+    own.deinit();
+    gpa.destroy(own);
+    if (checks) tally(&started, .down);
 }
 
 // Whether the call must wait: on the blocking `Io` the thread sleeps instead
@@ -772,27 +1065,14 @@ export fn quill_io_sleep(frame: Frame, io: *Runtime, ns: u64) bool {
             return false;
         },
         .threads => {
-            timers.append(gpa, .{ .at = now() +| ns, .frame = frame }) catch @panic("out of memory for a timer");
+            const timer: Timer = .{ .at = now() +| ns, .waiting = .{ .frame = frame, .log = current } };
+            let_go();
+            scheduling.acquire();
+            timers.append(gpa, timer) catch @panic("out of memory for a timer");
+            scheduling.release();
+            wake(1);
             return true;
         },
-    }
-}
-
-// Runs what's ready until nothing is, or will be
-export fn quill_run() void {
-    while (true) {
-        var next: usize = 0;
-        while (next < ready.items.len) : (next += 1) resume_frame.?(ready.items[next]);
-        ready.clearRetainingCapacity();
-        if (timers.items.len == 0) return;
-        var soonest: usize = 0;
-        for (timers.items, 0..) |t, i| {
-            if (t.at < timers.items[soonest].at) soonest = i;
-        }
-        const due = timers.orderedRemove(soonest);
-        const at = now();
-        if (due.at > at) sleep_for(due.at - at);
-        ready.append(gpa, due.frame) catch @panic("out of memory for a suspending call");
     }
 }
 
@@ -1001,24 +1281,49 @@ fn read_back(path: []const u8, into: []u8) []u8 {
     return if (n < 0) into[0..0] else into[0..@intCast(n)];
 }
 
-var resumed: std.ArrayList(usize) = .empty;
-
-fn record_resume(frame: Frame) callconv(.c) void {
-    resumed.append(testing.allocator, @intFromPtr(frame)) catch unreachable;
-    // The first frame ends once resumed, and its caller waited for it
-    if (@intFromPtr(frame) == 0x10) quill_finished(@ptrFromInt(0x20), true);
+test "whichever of a call ending and its caller waiting comes second says whether the caller waits" {
+    var a: Link = undefined;
+    quill_link(&a);
+    quill_finished(&a);
+    try testing.expect(!quill_wait(&a, @ptrFromInt(0x10)));
+    var b: Link = undefined;
+    quill_link(&b);
+    try testing.expect(quill_wait(&b, @ptrFromInt(0x20)));
+    quill_finished(&b);
+    try testing.expect(quill_io_sleep(@ptrFromInt(0x30), quill_io_default(), 1));
+    try testing.expect(!quill_io_sleep(@ptrFromInt(0x40), quill_io_blocking(), 1));
+    var c: Link = undefined;
+    quill_link(&c);
+    try testing.expectEqual(0x20, @intFromPtr(next(&c).?.frame));
+    try testing.expectEqual(0x30, @intFromPtr(next(&c).?.frame));
+    quill_finished(&c);
+    try testing.expect(next(&c) == null);
+    switch_to(&main_log);
+    try expect_closed();
 }
 
-test "a call that waits is resumed when its time comes, and resumes its caller when it ends" {
-    defer resumed.deinit(testing.allocator);
-    quill_start(record_resume);
-    try testing.expect(!quill_io_sleep(@ptrFromInt(0x30), quill_io_blocking(), 1));
-    try testing.expect(quill_io_sleep(@ptrFromInt(0x10), quill_io_default(), 2_000_000));
-    try testing.expect(quill_io_sleep(@ptrFromInt(0x40), quill_io_default(), 1));
-    quill_finished(@ptrFromInt(0x50), false);
-    quill_run();
-    try testing.expectEqualSlices(usize, &.{ 0x40, 0x10, 0x20 }, resumed.items);
-    try testing.expectEqual(0, timers.items.len);
+test "a call started alongside others joins its caller's transaction, or is undone on its own" {
+    var x: i64 = 1;
+    var y: i64 = 1;
+    const mark = quill_begin();
+    var a: Link = undefined;
+    quill_start_task(&a);
+    save(&x);
+    x = 2;
+    var b: Link = undefined;
+    quill_back(&a);
+    quill_start_task(&b);
+    save(&y);
+    y = 2;
+    quill_back(&b);
+    try testing.expectEqual(mark, entries.items.len);
+    quill_discard(&b);
+    try testing.expectEqual(1, y);
+    quill_join(&a);
+    try testing.expectEqual(2, x);
+    quill_undo(mark);
+    try testing.expectEqual(1, x);
+    try expect_closed();
 }
 
 test "a file changed in a call that fails is as it was, and the call saw its own change" {

@@ -182,8 +182,8 @@
     - `std.io.print`, `print_int` and `print_float` write to standard output and do `std.io.stdout`;
       `std.io.eprint` writes to standard error and does `std.io.stderr`.
     - `std.io.sleep(io, ns)` waits, and suspends (see Async).
-    - Every `create`, `alloc`, `dupe` and `realloc`, on any allocator, does `std.heap.allocates`.
-      Giving memory back doesn't.
+    - Every `create`, `alloc`, `dupe` and `realloc`, on any allocator, does `std.heap.allocates`,
+      whose uses commute. Giving memory back doesn't.
     - `std.fs` reads and changes files, and does `std.fs.files` (see Files).
     - `std.fmt.int` and `std.fmt.float` write a number as text at the start of a buffer, and fail with
       `error.NoSpaceLeft` when it doesn't fit.
@@ -666,9 +666,10 @@
     for each core.
   - A suspending function compiles to a state machine: its frame holds what's live across each place
     it can wait, and the `Io` resumes it, on any of its threads.
-  - Built so far: `suspends`, `std.io.Io`, `std.io.blocking()` and `std.io.sleep(io, ns)`. Calls still
-    run one after another, and `main`'s `Io` is the one thread `main` runs on, which runs what's ready
-    while a call waits. Each frame comes from the runtime, not yet from its caller's.
+  - Built so far: `suspends`, `std.io.Io`, `std.io.blocking()` and `std.io.sleep(io, ns)`, and calls
+    that run at the same time (see below), on `main`'s `Io`: a pool with a thread for each core,
+    `main`'s among them. Not built yet: `std.io.threads(gpa, n)`. Each frame comes from the runtime,
+    not yet from its caller's.
   - An undo can't suspend, since it runs while a failure is being put back, and only the standard
     library's externs suspend, since the runtime is what resumes them.
 
@@ -685,8 +686,8 @@
     the other uses (through `&mut`, a `keeps` parameter, or a struct holding a `&mut`), and they share
     no effect that keeps its order. Borrows are what make this safe: two calls that may run on two
     threads can't touch the same memory.
-  - An allocator made from a value changes that value each time it's used, as a `&mut` would, so two
-    calls given one arena run in order. `std.heap.page()` and `main`'s allocator can be shared, and
+  - Calls that run at the same time can share an allocator: Zig's can be used from any thread at once,
+    and the runtime has one written in Quill, like an arena, used by one call at a time.
     `std.heap.allocates` commutes.
   - An effect keeps its order unless it's declared not to: two calls that print stay in order, as do
     two that change files, so output never changes because calls ran together. An effect a program
@@ -701,6 +702,12 @@
     passes always run in order, since each one's condition comes from the one before.
   - Only calls to suspending functions start early. A call that doesn't suspend runs where it's
     written, however long it takes; running one elsewhere is asked for with `io.async`.
+  - Built so far: calls written one after another as statements, `f(...);`, `try f(...);` or
+    `x: T = try f(...);`, start together, and are waited for in the order they're written, before the
+    statement after them. Not built yet: starting a method call, a call with an undo or a snapshot,
+    one whose failure is caught, one with a call in what it's given, or one given a C pointer; and
+    telling `io` that comes only from effects that commute from the rest, so today any two calls that
+    do `io` keep their order.
 
 ** Failure
   - When a call fails and the failure is passed on, the calls written after it are cancelled, since
@@ -715,6 +722,8 @@
     happened.
   - Each running call has its own log. One that succeeds joins its caller's transaction when it's
     waited for, so a caller that fails later undoes it too.
+  - Not built yet: stopping a cancelled call at its next wait. No wait can fail yet, so a call that's
+    cancelled runs to its end and is undone then.
 
 ** Asking for it
   - `io.async`, `io.concurrent`, `fut.await` and `fut.cancel` are kept for what plain calls can't
@@ -917,8 +926,8 @@
 * Code generation
 ** Built
    - Target: *LLVM*. The compiler emits textual LLVM IR, which the LLVM C API turns into an object.
-   - The runtime (allocation, the memory log and staged files) is written in Zig and goes into every program's module
-     as bitcode, so LLVM can inline it.
+   - The runtime (allocation, the memory log, staged files and the threads that run suspending calls)
+     is written in Zig and goes into every program's module as bitcode, so LLVM can inline it.
    - Programs are linked by LLD inside the compiler's own process, against the C library found when
      quill was built, with Zig's compiler-rt built into quill. C imports use the C library's headers and
      the compiler's own, installed as `lib/include` beside `lib/std`. Building a program needs nothing
@@ -958,6 +967,13 @@
      waits too, and is resumed once that call ends. The runtime resumes a call that waits on its own
      account, like `sleep`, and a suspending `main` is run until nothing is left to run. Debug builds
      still make the state machines, after leaving out what nothing calls.
+   - Calls started together each run with a log of their own, opened as a transaction. Waited for, one
+     that succeeded has its log joined to its caller's as a call that has just ended; one that failed,
+     or came after one that did, is undone from its own.
+   - Each place a call waits is saved, with `llvm.coro.save`, before the runtime hears of it, since
+     another thread may resume it from then on. A thread lets go of the log it has first, so a log is
+     on one thread at a time, and whichever of a call ending and its caller waiting comes second says
+     whether the caller waits.
    - Debug builds are unoptimized, and the runtime is built in Zig's debug mode, so it gets Zig's safety
      checks and checks itself: an undo never writes below its own frame, and when `main` returns
      nothing is still open or logged. It also checks that every allocation from Zig's own allocators is

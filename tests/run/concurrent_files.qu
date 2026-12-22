@@ -1,0 +1,29 @@
+// exit: 0
+// A file written by a call that succeeded is put back when a call that ran beside it fails, since the
+// call around them both fails
+std = @import("std");
+Io = std.io.Io;
+
+fn saved(io: Io, path: &[]u8) -> !void: [suspends, std.fs.files, io] {
+    try std.fs.write(path, "new");
+    std.io.sleep(io, 1000000);
+}
+
+fn failing(io: Io) -> !void: suspends {
+    std.io.sleep(io, 20000000);
+    return error.Failed;
+}
+
+fn both(io: Io, path: &[]u8) -> !void: [suspends, std.fs.files, io] {
+    try saved(io, path);
+    try failing(io);
+}
+
+fn main(io: Io) -> i64: [suspends, std.fs.files, io] {
+    std.fs.remove(".zig-cache/quill-run/concurrent-files.txt") catch {};
+    both(io, ".zig-cache/quill-run/concurrent-files.txt") catch {};
+    if (std.fs.exists(".zig-cache/quill-run/concurrent-files.txt")) {
+        return 1;
+    }
+    return 0;
+}
