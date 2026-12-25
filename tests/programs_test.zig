@@ -106,6 +106,44 @@ test "each error program reports its error" {
     try check_dir("errors", true);
 }
 
+// A warning is reported, and the program still builds
+test "each warning program reports its warning, and no error" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const files = try qu_files(alloc, "tests/warnings");
+    try std.testing.expect(files.len > 0);
+    var failures: usize = 0;
+    for (files) |file| {
+        const prefix = "// warning: ";
+        const line_end = std.mem.indexOfScalar(u8, file.src, '\n') orelse file.src.len;
+        if (!std.mem.startsWith(u8, file.src, prefix)) {
+            std.debug.print("FAIL warnings/{s}: no `// warning:` line\n", .{file.name});
+            failures += 1;
+            continue;
+        }
+        const want = std.mem.trim(u8, file.src[prefix.len..line_end], " \r");
+        const errors = try messages(alloc, file.path);
+        const ms = switch (try quill.modules.load(alloc, io, file.path, tools)) {
+            .modules => |ms| ms,
+            .rejected => return error.TestUnexpectedResult,
+        };
+        defer ms.deinit();
+        const program = try quill.lower.lower(alloc, &ms);
+        var warned = false;
+        for (program.warnings) |w| {
+            if (std.mem.indexOf(u8, try shown(alloc, w.message), want) != null) warned = true;
+        }
+        if (warned and errors.len == 0) continue;
+        std.debug.print("FAIL warnings/{s}: expected only a warning mentioning: {s}\n", .{ file.name, want });
+        for (program.warnings) |w| std.debug.print("    warning: {s}\n", .{w.message});
+        for (errors) |m| std.debug.print("    {s}\n", .{m});
+        failures += 1;
+    }
+    try std.testing.expectEqual(0, failures);
+}
+
 test "headers imported alike are translated once" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -121,7 +159,17 @@ test "the standard library and every test program are formatted" {
     defer arena.deinit();
     const alloc = arena.allocator();
     var failures: usize = 0;
-    const dirs = [_][]const u8{ "lib/std", "tests/valid", "tests/valid/modules", "tests/errors", "tests/errors/modules", "tests/errors/std", "tests/run", "tests/run/modules" };
+    const dirs = [_][]const u8{
+        "lib/std",
+        "tests/valid",
+        "tests/valid/modules",
+        "tests/errors",
+        "tests/errors/modules",
+        "tests/errors/std",
+        "tests/run",
+        "tests/run/modules",
+        "tests/warnings",
+    };
     for (dirs) |dir| {
         for (try qu_files(alloc, dir)) |f| {
             const formatted = try quill.format.format(alloc, f.src) orelse continue;

@@ -734,11 +734,19 @@
     suspend on another thread. A future is owned, so each one is awaited or cancelled.
   - Starting a call with `io.async` and awaiting it with nothing between that plain calls wouldn't
     run alongside it gets a warning: the plain call says the same.
+  - Built so far: `io.async(f, ...)` and `io.concurrent(f, ...)` for a function declared at the top
+    of a file, which give an owned `~std.io.Future(f)`, and `fut.await()` and `fut.cancel()`, which
+    consume it. Starting a call does what the call does, so the code that starts it declares the
+    call's effects. Not built yet: lending a started call anything (`static` data is fine), starting
+    an irrevocable call, failing while a future is running (the call couldn't be undone, so it's
+    awaited first), and returning a future or keeping one in a struct. `cancel` is `await` until a
+    wait can fail. The warning is given when the very next statement awaits the future.
 
 ** Frames
   - A plain call's frame is part of its caller's, since the caller waits for it before its code ends.
     A future can outlive the code that started it, so its frame is memory from the `Io`. When there's
-    none, `io.async` runs the call where it's written, and `io.concurrent` fails.
+    none, `io.async` runs the call where it's written, and `io.concurrent` fails. Today a future's memory
+    comes from the runtime, and running out of it panics.
   - A call on a cycle of suspending calls gets its frame from the `Io` each time, since how deep the
     cycle goes isn't known. Such a call can fail with `error.OutOfMemory`, so a suspending function on
     a cycle is one that can fail.
@@ -970,6 +978,13 @@
    - Calls started together each run with a log of their own, opened as a transaction. Waited for, one
      that succeeded has its log joined to its caller's as a call that has just ended; one that failed,
      or came after one that did, is undone from its own.
+   - `io.async(f, ...)` gets a future from the runtime: the link `f` ends through, its frame, and room
+     for what it returns. `f` runs in a coroutine made for it, which first hands its frame to the
+     `Io`, so the caller goes on, and on the blocking `Io` runs at once. The call has a log of its
+     own; awaiting it joins that log to the caller's if it succeeded and undoes it if it failed, then
+     frees the future.
+   - A thread that finds nothing to run reads how many wakes there have been before it looks at what's
+     ready, timers, or whether `main` has ended, and sleeps only if that count hasn't changed.
    - Each place a call waits is saved, with `llvm.coro.save`, before the runtime hears of it, since
      another thread may resume it from then on. A thread lets go of the log it has first, so a log is
      on one thread at a time, and whichever of a call ending and its caller waiting comes second says

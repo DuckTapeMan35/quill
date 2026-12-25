@@ -1,0 +1,41 @@
+// exit: 0
+// stdout: kept\n
+// What a call started on its own does is undone if it fails, and joins the transaction of whoever
+// awaits it if it succeeds, so it's undone with that too
+std = @import("std");
+Io = std.io.Io;
+
+fn saved(io: Io, path: static<&[]u8>, fail: bool) -> !void: [suspends, std.fs.files, io] {
+    try std.fs.write(path, "new");
+    std.io.sleep(io, 1000000);
+    if (fail) {
+        return error.Failed;
+    }
+}
+
+fn joined(io: Io) -> !void: [suspends, std.fs.files, io] {
+    f: ~std.io.Future(saved) = io.async(saved, io, ".zig-cache/quill-run/futures-b.txt", false);
+    std.io.sleep(io, 1000000);
+    try f.await();
+    return error.Later;
+}
+
+fn main(io: Io) -> i64: [suspends, std.fs.files, io, std.io.stdout] {
+    std.fs.remove(".zig-cache/quill-run/futures-a.txt") catch {};
+    std.fs.remove(".zig-cache/quill-run/futures-b.txt") catch {};
+    std.fs.remove(".zig-cache/quill-run/futures-c.txt") catch {};
+    a: ~std.io.Future(saved) = io.async(saved, io, ".zig-cache/quill-run/futures-a.txt", true);
+    std.io.sleep(io, 1000000);
+    a.await() catch {};
+    joined(io) catch {};
+    c: ~std.io.Future(saved) = io.async(saved, io, ".zig-cache/quill-run/futures-c.txt", false);
+    std.io.sleep(io, 1000000);
+    c.await() catch {};
+    if (std.fs.exists(".zig-cache/quill-run/futures-a.txt") || std.fs.exists(".zig-cache/quill-run/futures-b.txt")) {
+        return 1;
+    }
+    if (std.fs.exists(".zig-cache/quill-run/futures-c.txt")) {
+        std.io.print("kept\n");
+    }
+    return 0;
+}

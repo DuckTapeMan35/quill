@@ -1,0 +1,16 @@
+// error: `bump` is lent `n`, and a call that runs on its own can't be lent anything yet
+std = @import("std");
+Io = std.io.Io;
+
+fn bump(io: Io, n: &mut i64) -> void: suspends {
+    std.io.sleep(io, 1);
+    n.* += 1;
+}
+
+fn main(io: Io) -> i64: suspends {
+    n: i64 = 0;
+    f: ~std.io.Future(bump) = io.async(bump, io, &mut n);
+    std.io.sleep(io, 1);
+    f.await();
+    return n;
+}

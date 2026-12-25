@@ -9,7 +9,7 @@ const link = @import("link.zig");
 const Io = std.Io;
 
 pub const Result = union(enum) {
-    built,
+    built: []const []const u8, // the warnings
     rejected: []const []const u8,
     backend_failed: []const u8, // the IR or the runtime is wrong, not the program
     link_failed: []const u8,
@@ -31,6 +31,8 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
     };
     defer ms.deinit();
     const program = try lower.lower(alloc, &ms);
+    var warnings: std.ArrayList([]const u8) = .empty;
+    for (program.warnings) |d| try warnings.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     for (program.diagnostics) |d| try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     if (found.items.len > 0) return .{ .rejected = found.items };
     // These name the function they're in, which says which file
@@ -60,5 +62,5 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
         try alloc.dupeSentinel(u8, out, 0),
         options.libraries,
     )) |message| return .{ .link_failed = message };
-    return .built;
+    return .{ .built = warnings.items };
 }

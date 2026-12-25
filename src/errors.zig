@@ -56,7 +56,12 @@ const System = struct {
                 if (!f.can_fail()) continue;
                 const before = s.sets.get(f.name).?;
                 var set = before;
-                try s.collect(&set, f.body orelse continue);
+                // Waiting for a call fails as the call did
+                if (f.builtin) |b| switch (b) {
+                    .await_call, .cancel => |callee| try s.add(&set, s.set_of(callee)),
+                    else => {},
+                };
+                if (f.body) |body| try s.collect(&set, body);
                 if (set.any == before.any and set.names.len == before.names.len) continue;
                 try s.sets.put(s.arena, f.name, set);
                 grew = true;
@@ -68,7 +73,8 @@ const System = struct {
         if (!f.can_fail()) return .{};
         if (f.builtin) |b| return switch (b) {
             .create, .alloc, .dupe, .realloc => .{ .names = &.{"OutOfMemory"} },
-            .destroy, .free, .allocator, .take, .put => .{},
+            .concurrent => .{ .names = &.{"ConcurrencyUnavailable"} },
+            .destroy, .free, .allocator, .take, .put, .start, .await_call, .cancel => .{},
         };
         return .{ .any = f.body == null };
     }

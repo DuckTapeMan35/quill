@@ -142,3 +142,10 @@ pub fn blocking() -> Io {
 pub fn sleep(io: Io, ns: u64) -> void: suspends {
     quill_io_sleep(io.runtime, ns);
 }
+
+// What `io.async(f, ...)` gives, a call to `f` running on its own: an owned value that `await` or
+// `cancel` consumes, giving what `f` returns. The compiler makes one for each function started, so
+// `std.io.Future(fetch)` is written where one is kept.
+pub fn Future(f: type) -> type {
+    return struct {};
+}

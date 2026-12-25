@@ -1,0 +1,13 @@
+// error: `waits` calls `std.io.Future(slow).await`, which suspends, so `waits` suspends too
+std = @import("std");
+Io = std.io.Io;
+
+fn slow(io: Io) -> i64: suspends {
+    std.io.sleep(io, 1);
+    return 1;
+}
+
+fn waits(io: Io) -> i64 {
+    f: ~std.io.Future(slow) = io.async(slow, io);
+    return f.await();
+}

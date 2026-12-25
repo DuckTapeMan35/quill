@@ -903,11 +903,13 @@ fn take(w: Waiting) void {
     resume_frame.?(w.frame);
 }
 
-// Waits until something is ready, or `stop` has ended
+// Waits until something is ready, or `stop` has ended. What's been woken is read first: `stop` ends
+// without the lock, so seen after, its wake could be missed.
 fn next(stop: ?*Link) ?Waiting {
     scheduling.acquire();
     defer scheduling.release();
     while (true) {
+        const seen = @atomicLoad(u32, &wakes, .acquire);
         if (next_ready < ready.items.len) {
             const w = ready.items[next_ready];
             next_ready += 1;
@@ -932,7 +934,6 @@ fn next(stop: ?*Link) ?Waiting {
             i += 1;
         }
         if (next_ready < ready.items.len) continue;
-        const seen = @atomicLoad(u32, &wakes, .acquire);
         scheduling.release();
         futex_wait(&wakes, seen, if (soonest) |s| s - at else null);
         scheduling.acquire();
@@ -1055,6 +1056,39 @@ fn end_task(own: *Log) void {
     own.deinit();
     gpa.destroy(own);
     if (checks) tally(&started, .down);
+}
+
+// What `io.async` gives: the link the call ends through, its frame, how big what it returns is, and
+// then what it returns. `io.concurrent` gets none from an `Io` that can't run the call alongside.
+const Future = extern struct { link: Link, frame: ?Frame, size: usize };
+
+const future_out = 48;
+
+comptime {
+    std.debug.assert(@sizeOf(Link) == 32 and @offsetOf(Future, "frame") == 32 and @sizeOf(Future) <= future_out);
+}
+
+export fn quill_future(io: *Runtime, size: usize, concurrent: bool) ?*Future {
+    if (concurrent and io.kind == .blocking) return null;
+    const memory = gpa.alignedAlloc(u8, .@"16", future_out + size) catch @panic("out of memory for a call started on its own");
+    const future: *Future = @ptrCast(memory.ptr);
+    future.* = .{ .link = undefined, .frame = null, .size = size };
+    return future;
+}
+
+export fn quill_unfuture(future: *Future) void {
+    const memory: [*]align(16) u8 = @ptrCast(@alignCast(future));
+    gpa.free(memory[0 .. future_out + future.size]);
+}
+
+// A call started on its own hands its frame to the `Io`, which runs it on a thread of its own; the
+// blocking `Io` runs it at once
+export fn quill_yield(frame: Frame, io: *Runtime) bool {
+    if (io.kind == .blocking) return false;
+    const w: Waiting = .{ .frame = frame, .log = current };
+    let_go();
+    make_ready(w);
+    return true;
 }
 
 // Whether the call must wait: on the blocking `Io` the thread sleeps instead

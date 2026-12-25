@@ -137,6 +137,8 @@ fn find_effect(effects: []const Effect, name: []const u8) ?Effect {
     return null;
 }
 
+const future_type = "std.io.Future(";
+
 fn computed(name: []const u8) bool {
     return std.mem.indexOfScalar(u8, name, '(') == null and std.mem.indexOfAny(u8, name, " +-/%<>=!|") != null;
 }
@@ -557,6 +559,7 @@ const Checker = struct {
                 return &.{};
             },
             .ret_error => |name| {
+                try c.check_running(env, try c.print("`return error.{s}`", .{name}), null);
                 if (!c.self.can_fail()) {
                     try c.report(
                         try c.print("`return error.{s}` in a function that cannot fail", .{name}),
@@ -566,6 +569,7 @@ const Checker = struct {
                 return &.{};
             },
             .ret_caught => |caught| {
+                try c.check_running(env, "returning the error", null);
                 if (!c.self.can_fail()) {
                     try c.report(
                         try c.print("returning the error `{s}` failed with, in a function that cannot fail", .{caught.func}),
@@ -806,11 +810,17 @@ const Checker = struct {
         return kept;
     }
 
-    // A failed call is rolled back, so `catch` starts from the state before it
-    fn check_call(c: *Checker, before: Env, call: Call, declares: ?[]const u8) Allocator.Error!Paths {
-        if (declares) |x| c.forget_refs(before, x);
-        var env = try before.clone(c.arena);
+    // A failed call is rolled back, so `catch` starts from the state before it. A future is used up by
+    // waiting for it, whether its call failed or not.
+    fn check_call(c: *Checker, written_before: Env, call: Call, declares: ?[]const u8) Allocator.Error!Paths {
+        if (declares) |x| c.forget_refs(written_before, x);
+        var env = try written_before.clone(c.arena);
         const callee = try c.apply_call(&env, call);
+        var before = written_before;
+        if (callee) |f| if (f.builtin) |b| if ((b == .await_call or b == .cancel) and call.args.len == 1) {
+            before = try written_before.clone(c.arena);
+            try c.consume(&before, call.args[0].name(), .freed);
+        };
         const owned = try c.gives(callee);
         if (declares == null and owned) {
             try c.report(
@@ -838,8 +848,16 @@ const Checker = struct {
         }
         env.rebinding = null;
         switch (call.on_error) {
-            // On error this function exits and is rolled back too so nothing to check
-            .cannot_fail, .propagate => return c.one(env),
+            // On error this function exits and is rolled back too, which a call still running can't be
+            .cannot_fail => return c.one(env),
+            .propagate => {
+                const shown = if (std.mem.startsWith(u8, call.func, "std.io.Io.")) try c.print(
+                    "io.{s}",
+                    .{call.func["std.io.Io.".len .. std.mem.indexOfScalar(u8, call.func, '(') orelse call.func.len]},
+                ) else call.func;
+                try c.check_running(env, try c.print("`try {s}(...)`", .{shown}), declares);
+                return c.one(env);
+            },
             .handle => |handler| {
                 const after_handler = try c.check_block(try c.one(before), handler);
                 if (declares) |x| if (after_handler.len > 0) {
@@ -882,6 +900,22 @@ const Checker = struct {
                 }
                 return out;
             },
+        }
+    }
+
+    // A call started with `io.async` and still running when this one fails couldn't be undone with it.
+    // What the failing call would have declared isn't there when it fails.
+    fn check_running(c: *Checker, env: Env, how: []const u8, declared: ?[]const u8) Allocator.Error!void {
+        for (env.keys()) |k| {
+            if (declared) |x| if (std.mem.eql(u8, k, x)) continue;
+            if (!env.get(k).?.set.contains(.live)) continue;
+            const effects = try c.effects_of(k) orelse continue;
+            const owned = find_effect(effects, "own") orelse continue;
+            if (owned.args.len != 1 or !std.mem.startsWith(u8, owned.args[0], future_type)) continue;
+            try c.report(
+                try c.print("{s} can fail while `{s}` is running, and a call started on its own can't be undone yet", .{ how, k }),
+                try c.print("await or cancel `{s}` before anything that can fail", .{k}),
+            );
         }
     }
 

@@ -1,0 +1,13 @@
+// warning: `f` is awaited as soon as it's started, so nothing runs alongside it: a plain call says the same
+std = @import("std");
+Io = std.io.Io;
+
+fn slow(io: Io) -> i64: suspends {
+    std.io.sleep(io, 1);
+    return 1;
+}
+
+fn main(io: Io) -> i64: suspends {
+    f: ~std.io.Future(slow) = io.async(slow, io);
+    return f.await();
+}

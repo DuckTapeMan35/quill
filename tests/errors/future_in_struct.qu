@@ -1,0 +1,12 @@
+// error: `std.io.Future(slow)` is a future, which can't be kept in a struct yet
+std = @import("std");
+Io = std.io.Io;
+
+fn slow(io: Io) -> i64: suspends {
+    std.io.sleep(io, 1);
+    return 1;
+}
+
+Waiting = struct {
+    pending: ~std.io.Future(slow),
+};

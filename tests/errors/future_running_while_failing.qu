@@ -1,0 +1,21 @@
+// error: `try checked(...)` can fail while `f` is running, and a call started on its own can't be undone yet
+std = @import("std");
+Io = std.io.Io;
+
+fn slow(io: Io) -> i64: suspends {
+    std.io.sleep(io, 1);
+    return 1;
+}
+
+fn checked(n: i64) -> !i64 {
+    if (n > 1) {
+        return error.TooBig;
+    }
+    return n;
+}
+
+fn run(io: Io) -> !i64: suspends {
+    f: ~std.io.Future(slow) = io.async(slow, io);
+    n: i64 = try checked(2);
+    return n + f.await();
+}

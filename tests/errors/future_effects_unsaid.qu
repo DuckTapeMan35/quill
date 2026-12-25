@@ -1,0 +1,14 @@
+// error: can do `std.io.stdout`
+std = @import("std");
+Io = std.io.Io;
+
+fn say(io: Io) -> void: [suspends, std.io.stdout, io] {
+    std.io.sleep(io, 1);
+    std.io.print("hi");
+}
+
+fn main(io: Io) -> void: [suspends, io] {
+    f: ~std.io.Future(say) = io.async(say, io);
+    std.io.sleep(io, 1);
+    f.await();
+}

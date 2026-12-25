@@ -128,6 +128,7 @@ fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, fla
     };
     defer ms.deinit();
     const program = try quill.lower.lower(alloc, &ms);
+    for (program.warnings) |d| std.debug.print("{f}\n", .{d});
     for (program.diagnostics) |d| std.debug.print("{f}\n", .{d});
     // Checking what was only partly lowered gives misleading errors
     if (program.diagnostics.len > 0) return error.Reported;
@@ -155,7 +156,7 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, fla
         out,
         .{ .libraries = libraries },
     )) {
-        .built => {},
+        .built => |warnings| for (warnings) |w| std.debug.print("{s}\n", .{w}),
         .rejected => |found| {
             for (found) |d| std.debug.print("{s}\n", .{d});
             return error.Reported;

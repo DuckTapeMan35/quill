@@ -1,0 +1,10 @@
+// error: isn't a function declared at the top of a file, so its call can't be started on its own yet
+std = @import("std");
+Io = std.io.Io;
+
+fn main(io: Io) -> i64: suspends {
+    n: i64 = 3;
+    f: ~std.io.Future(n) = io.async(n, io);
+    std.io.sleep(io, 1);
+    return f.await();
+}

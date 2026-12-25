@@ -315,6 +315,10 @@ pub const Builtin = union(enum) {
     allocator: []const u8, // `Allocator.init(self)`: the type that allocates
     take: []const u8, // `xs.take(i)` in the standard library: the item type
     put: []const u8,
+    start: []const u8, // `io.async(fetch, ...)`: the function the call runs
+    concurrent: []const u8, // `io.concurrent(fetch, ...)`
+    await_call: []const u8, // `f.await()` for a `std.io.Future(fetch)`
+    cancel: []const u8,
 };
 
 pub const FnDecl = struct {

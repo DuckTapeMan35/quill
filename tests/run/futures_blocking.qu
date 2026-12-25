@@ -1,0 +1,24 @@
+// exit: 0
+// On the blocking `Io` a call started with `io.async` runs at once, and one that must run alongside
+// can't, so `io.concurrent` fails
+std = @import("std");
+Io = std.io.Io;
+
+fn slow(io: Io, n: i64) -> i64: suspends {
+    std.io.sleep(io, 1000000);
+    return n;
+}
+
+fn main() -> i64: suspends {
+    io: Io = std.io.blocking();
+    a: ~std.io.Future(slow) = io.async(slow, io, 5);
+    got: i64 = 0;
+    b: ~std.io.Future(slow) = io.concurrent(slow, io, 7) catch |e| switch (e) {
+        error.ConcurrencyUnavailable => {
+            got = a.await();
+            return got - 5;
+        },
+    };
+    got = a.await() + b.await();
+    return got;
+}

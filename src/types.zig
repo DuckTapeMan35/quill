@@ -158,7 +158,9 @@ pub fn check(
         if (try s.value("the return value", f.returns)) |t| if (s.holds_refs(t)) {
             try s.report("the return value holds references, and returning arrays of references isn't built yet", null);
         };
-        _ = try s.value("the return value", f.returns);
+        if (try s.value("the return value", f.returns)) |t| if (is_future(t) and f.builtin == null) {
+            try s.report("this returns a future, which can't be returned yet", "await it where it's started");
+        };
         for (f.effects) |e| {
             if (contains(&call_effects, e.name) or s.on_calls.contains(e.name)) continue;
             // The states system reads a transition
@@ -205,6 +207,11 @@ pub fn check(
 }
 
 const unwrap_help = "it may be null: unwrap it with `if (x) |v| { ... }` or `x orelse ...`";
+
+// What `io.async` gives
+fn is_future(t: Type) bool {
+    return std.mem.startsWith(u8, t.base(), "std.io.Future(");
+}
 
 fn contains(names: []const []const u8, name: []const u8) bool {
     for (names) |n| {

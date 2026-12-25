@@ -170,6 +170,11 @@ const System = struct {
     // of it back, and so do the undos of what it calls. `depth` bounds the search through recursion.
     fn lasting_io(s: *System, f: *const FnDecl, depth: usize) bool {
         if (!f.does_io() or f.undo() != null or f.is_staged()) return false;
+        // Starting a call does what it does
+        if (f.builtin) |b| switch (b) {
+            .start, .concurrent => |callee| return if (s.find_fn(callee)) |c| depth > 0 and s.lasting_io(c, depth - 1) else true,
+            else => {},
+        };
         const body = f.body orelse return true;
         if (depth == 0) return true;
         return s.lasting_in(body, depth - 1);

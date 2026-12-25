@@ -28,7 +28,9 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Pro
     // Files can declare the same C function, which is declared to LLVM once
     var declared: std.StringHashMapUnmanaged(void) = .empty;
     for (program.fns) |*f| {
-        if (f.builtin != null) try g.builtin_fn(f) else if (f.link_name) |name| if (!declared.contains(name)) {
+        if (f.builtin != null) {
+            if (!made_in_place(f)) try g.builtin_fn(f);
+        } else if (f.link_name) |name| if (!declared.contains(name)) {
             try declared.put(arena, name, {});
             try g.extern_decl(f);
         };
@@ -84,6 +86,14 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Pro
             try g.report(ms.list[0].tree.rootNode(), "`main` takes an `Allocator`, a `std.io.Io`, both or nothing", .{});
         }
     } else try g.report(ms.list[0].tree.rootNode(), "a program needs `fn main` to be built", .{});
+    var wrapped: std.StringHashMapUnmanaged(void) = .empty;
+    for (program.fns) |f| if (f.builtin) |b| switch (b) {
+        .start, .concurrent => |callee| if (!wrapped.contains(callee)) {
+            try wrapped.put(arena, callee, {});
+            try g.async_wrapper(g.find_fn(callee).?);
+        },
+        else => {},
+    };
     try g.entry_point();
     try g.out.appendSlice(arena, g.strings.items);
     return .{ .ir = g.out.items, .diagnostics = g.diagnostics.items, .coroutines = g.coroutines };
@@ -92,6 +102,9 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Pro
 const runtime_decls =
     \\declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
     \\declare i1 @quill_logging()
+    \\declare ptr @quill_future(ptr, i64, i1)
+    \\declare void @quill_unfuture(ptr)
+    \\declare i1 @quill_yield(ptr, ptr)
     \\declare ptr @quill_undo_record(ptr, i64)
     \\declare ptr @quill_keep(ptr, i64)
     \\declare i64 @quill_begin()
@@ -936,7 +949,7 @@ const Gen = struct {
         g.interface = try g.slot("allocator", .allocator);
         try g.emit("store {{ ptr, ptr }} %p.self, ptr {s}", .{g.interface});
         switch (f.builtin.?) {
-            .allocator, .take, .put => unreachable,
+            .allocator, .take, .put, .start, .concurrent, .await_call, .cancel => unreachable,
             .create => {
                 const p = try g.allocate(size, alignment, "{ ptr, i16 }", "ptr null");
                 try g.store_fields(null, g.find_struct(t.structure), p);
@@ -1196,7 +1209,7 @@ const Gen = struct {
         for (g.lent.keys(), g.lent.values()) |s, t| {
             try g.emit("call void @quill_forget(ptr {s}, i64 {s})", .{ s, try g.size_of(t) });
         }
-        if (f.suspends()) return g.end_coroutine(f, ret);
+        if (f.suspends()) return g.end_coroutine(try g.symbol(f), try g.param_list(f, true), ret);
         if (g.ret_slot) |r| {
             const v = try g.fresh("t");
             try g.emit("{s} = load {s}, ptr {s}", .{ v, ret, r });
@@ -1220,7 +1233,7 @@ const Gen = struct {
         try g.emit("%coro.frame = call ptr @llvm.coro.begin(token %coro.id, ptr %coro.memory)", .{});
     }
 
-    fn end_coroutine(g: *Gen, f: *const FnDecl, ret: []const u8) Allocator.Error!void {
+    fn end_coroutine(g: *Gen, symbol_text: []const u8, params: []const u8, ret: []const u8) Allocator.Error!void {
         if (g.ret_slot) |r| {
             const v = try g.fresh("t");
             try g.emit("{s} = load {s}, ptr {s}", .{ v, ret, r });
@@ -1243,13 +1256,165 @@ const Gen = struct {
         try g.emit("call void @llvm.coro.end(ptr %coro.frame, i1 false, token none)", .{});
         try g.terminate("ret ptr %coro.frame", .{});
 
-        const params = try g.param_list(f, true);
         try g.out.appendSlice(g.arena, try g.print(
             "define ptr {s}({s}{s}ptr %coro.out, ptr %coro.link) presplitcoroutine {{\nentry:\n{s}{s}}}\n\n",
             .{
-                try g.symbol(f), params, if (params.len > 0) ", " else "", g.allocas.items, g.body.items,
+                symbol_text, params, if (params.len > 0) ", " else "", g.allocas.items, g.body.items,
             },
         ));
+    }
+
+    // A started call's future is memory from the runtime: the link the call ends through, its frame, and
+    // what it returns, past `future_out`
+    const future_frame = 32;
+    const future_out = 48;
+
+    // `io.async(f, ...)`: the call starts with a log of its own, in a frame that hands itself to the `Io`
+    // before it runs, so it runs where the `Io` puts it. For `io.concurrent`, an `Io` that can't run it
+    // alongside gives no future, and the call fails.
+    fn start_future(g: *Gen, p: Prepared, concurrent: bool) Allocator.Error![]const u8 {
+        const runs = g.find_fn(switch (p.f.builtin.?) {
+            .start, .concurrent => |name| name,
+            else => unreachable,
+        }).?;
+        const ret = try g.return_llvm(runs);
+        const runtime = try g.fresh("t");
+        try g.emit("{s} = extractvalue {s} {s}, 0", .{ runtime, try g.llvm(p.tys[0]), p.values[0].text });
+        const size = if (eql(ret, "void")) "0" else try g.print("ptrtoint (ptr getelementptr ({s}, ptr null, i32 1) to i64)", .{ret});
+        const future = try g.fresh("future");
+        try g.emit("{s} = call ptr @quill_future(ptr {s}, i64 {s}, i1 {s})", .{ future, runtime, size, if (concurrent) "true" else "false" });
+        var args: std.ArrayList(u8) = .empty;
+        for (p.values[1..], p.tys[1..]) |v, t| try args.appendSlice(g.arena, try g.print(", {s} {s}", .{ try g.llvm(t), v.text }));
+        var unavailable: []const u8 = "";
+        var from_none: []const u8 = "";
+        const done = try g.fresh("started");
+        if (concurrent) {
+            const ok = try g.fresh("t");
+            try g.emit("{s} = icmp ne ptr {s}, null", .{ ok, future });
+            const go = try g.fresh("concurrent");
+            const none = try g.fresh("unavailable");
+            try g.terminate("br i1 {s}, label {s}, label {s}", .{ ok, go, none });
+            try g.label(none);
+            unavailable = try g.fresh("t");
+            try g.emit("{s} = insertvalue {s} zeroinitializer, i16 {d}, 1", .{ unavailable, p.ret, try g.error_code("ConcurrencyUnavailable") });
+            from_none = g.block;
+            try g.terminate("br label {s}", .{done});
+            try g.label(go);
+        }
+        const out = try g.fresh("t");
+        try g.emit("{s} = getelementptr i8, ptr {s}, i64 {d}", .{ out, future, future_out });
+        try g.emit("call void @quill_start_task(ptr {s})", .{future});
+        const frame = try g.fresh("frame");
+        try g.emit("{s} = call ptr @\"quill.async.{s}\"(ptr {s}{s}, ptr {s}, ptr {s})", .{ frame, runs.name, runtime, args.items, out, future });
+        try g.emit("call void @quill_back(ptr {s})", .{future});
+        const at = try g.fresh("t");
+        try g.emit("{s} = getelementptr i8, ptr {s}, i64 {d}", .{ at, future, future_frame });
+        try g.emit("store ptr {s}, ptr {s}", .{ frame, at });
+        const value = try g.fresh("t");
+        const inner = try g.llvm(p.ret_ty);
+        try g.emit("{s} = insertvalue {s} poison, ptr {s}, 0", .{ value, inner, future });
+        if (!concurrent) return value;
+        const given = try g.fresh("t");
+        try g.emit("{s} = insertvalue {s} zeroinitializer, {s} {s}, 0", .{ given, p.ret, inner, value });
+        const from_started = g.block;
+        try g.terminate("br label {s}", .{done});
+        try g.label(done);
+        const r = try g.fresh("t");
+        try g.emit("{s} = phi {s} [ {s}, {s} ], [ {s}, {s} ]", .{ r, p.ret, given, from_started, unavailable, from_none });
+        return r;
+    }
+
+    // `f.await()`: waits for the started call, then takes what it did as the caller's, or undoes it when
+    // it failed, and gives what it returned. `cancel` does the same, since no wait can fail yet.
+    fn await_future(g: *Gen, node: ts.Node, p: Prepared) Allocator.Error!?[]const u8 {
+        if (!g.self.?.suspends()) {
+            try g.report(node, "`{s}` waits, so only a suspending function can call it", .{p.f.name});
+            return null;
+        }
+        const runs = g.find_fn(switch (p.f.builtin.?) {
+            .await_call, .cancel => |name| name,
+            else => unreachable,
+        }).?;
+        const ret = try g.return_llvm(runs);
+        const future = try g.fresh("future");
+        try g.emit("{s} = extractvalue {s} {s}, 0", .{ future, try g.llvm(p.tys[0]), p.values[0].text });
+        const point = try g.save_here();
+        try g.wait(point, try g.must_wait(future), try g.fresh("ended"));
+        var r: ?[]const u8 = null;
+        if (!eql(ret, "void")) {
+            const out = try g.fresh("t");
+            try g.emit("{s} = getelementptr i8, ptr {s}, i64 {d}", .{ out, future, future_out });
+            const v = try g.fresh("t");
+            try g.emit("{s} = load {s}, ptr {s}", .{ v, ret, out });
+            r = v;
+        }
+        const at = try g.fresh("t");
+        try g.emit("{s} = getelementptr i8, ptr {s}, i64 {d}", .{ at, future, future_frame });
+        const frame = try g.fresh("frame");
+        try g.emit("{s} = load ptr, ptr {s}", .{ frame, at });
+        try g.emit("call void @llvm.coro.destroy(ptr {s})", .{frame});
+        if (runs.can_fail()) {
+            const code = if (eql(ret, "i16")) r.? else blk: {
+                const e = try g.fresh("t");
+                try g.emit("{s} = extractvalue {s} {s}, 1", .{ e, ret, r.? });
+                break :blk e;
+            };
+            const ok = try g.fresh("t");
+            try g.emit("{s} = icmp eq i16 {s}, 0", .{ ok, code });
+            const joined = try g.fresh("joined");
+            const discarded = try g.fresh("discarded");
+            const after = try g.fresh("taken");
+            try g.terminate("br i1 {s}, label {s}, label {s}", .{ ok, joined, discarded });
+            try g.label(joined);
+            try g.emit("call void @quill_join(ptr {s})", .{future});
+            try g.terminate("br label {s}", .{after});
+            try g.label(discarded);
+            try g.emit("call void @quill_discard(ptr {s})", .{future});
+            try g.terminate("br label {s}", .{after});
+            try g.label(after);
+        } else try g.emit("call void @quill_join(ptr {s})", .{future});
+        try g.emit("call void @quill_unfuture(ptr {s})", .{future});
+        return r;
+    }
+
+    // The call a future runs: it hands its frame to the `Io` first, so the caller goes on, and the call
+    // runs where the `Io` resumes it
+    fn async_wrapper(g: *Gen, f: *const FnDecl) Allocator.Error!void {
+        const w = try g.arena.create(FnDecl);
+        w.* = .{
+            .name = f.name,
+            .params = f.params,
+            .returns = f.returns,
+            .effects = &.{.{ .name = "suspends" }},
+            .body = &.{},
+        };
+        g.begin_function(w);
+        const ret = try g.return_llvm(f);
+        g.ret_slot = if (eql(ret, "void")) null else "%ret";
+        if (g.ret_slot) |r| try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca {s}\n", .{ r, ret }));
+        try g.begin_coroutine();
+        const point = try g.save_here();
+        const must = try g.fresh("t");
+        try g.emit("{s} = call i1 @quill_yield(ptr %coro.frame, ptr %quill.runtime)", .{must});
+        try g.wait(point, must, try g.fresh("run"));
+        const args = try g.param_list(f, true);
+        const r: ?[]const u8 = if (f.suspends()) try g.awaited_call(f, ret, args) else if (eql(ret, "void")) blk: {
+            try g.emit("call void {s}({s})", .{ try g.symbol(f), args });
+            break :blk null;
+        } else blk: {
+            const v = try g.fresh("t");
+            try g.emit("{s} = call {s} {s}({s})", .{ v, ret, try g.symbol(f), args });
+            break :blk v;
+        };
+        if (g.ret_slot) |slot_name| try g.emit("store {s} {s}, ptr {s}", .{ ret, r.?, slot_name });
+        try g.terminate("br label %exit", .{});
+        try g.label("%exit");
+        const params = try g.param_list(f, true);
+        try g.end_coroutine(
+            try g.print("@\"quill.async.{s}\"", .{f.name}),
+            try g.print("ptr %quill.runtime{s}{s}", .{ if (params.len > 0) ", " else "", params }),
+            ret,
+        );
     }
 
     // Where a suspending call puts what it returns
@@ -1313,13 +1478,18 @@ const Gen = struct {
             try g.wait(point, must, resumed);
             return null;
         }
+        return g.awaited_call(f, ret, args);
+    }
+
+    // Calls a suspending function that has a body, and waits for it to end
+    fn awaited_call(g: *Gen, f: *const FnDecl, ret: []const u8, args: []const u8) Allocator.Error!?[]const u8 {
         const out = try g.result_slot(ret);
         const link = try g.link_slot();
         try g.emit("call void @quill_link(ptr {s})", .{link});
         const frame = try g.fresh("frame");
         try g.emit("{s} = call ptr {s}({s}{s}ptr {s}, ptr {s})", .{ frame, try g.symbol(f), args, if (args.len > 0) ", " else "", out, link });
         const point = try g.save_here();
-        try g.wait(point, try g.must_wait(link), resumed);
+        try g.wait(point, try g.must_wait(link), try g.fresh("resumed"));
         var r: ?[]const u8 = null;
         if (!eql(ret, "void")) {
             const v = try g.fresh("t");
@@ -2892,6 +3062,14 @@ const Gen = struct {
         const ret_ty = p.ret_ty;
         const ret = p.ret;
         if (!f.can_fail()) {
+            if (f.builtin) |b| switch (b) {
+                .start => return .{ .text = try g.start_future(p, false), .ty = ret_ty },
+                .await_call, .cancel => {
+                    const r = try g.await_future(node, p);
+                    return if (r) |given| .{ .text = given, .ty = ret_ty } else .{ .text = "", .ty = .void };
+                },
+                else => {},
+            };
             if (f.snapshots() and !g.in_snapshot()) try g.copy_if_logging(f, values);
             if (f.suspends()) {
                 const r = try g.awaited(node, f, ret, args);
@@ -2915,7 +3093,7 @@ const Gen = struct {
             if (f.undo() != null) try g.record_undo(f, values, v);
             return v;
         }
-        return g.fallible_call(node, f, args, values, ret_ty, on_error, want);
+        return g.fallible_call(node, p, on_error, want);
     }
 
     // A call with what it's given worked out, before it's made
@@ -3026,6 +3204,13 @@ const Gen = struct {
                 if (p.ty != .structure) {
                     try g.unsupported(callee_node, "calling a method on this");
                     return null;
+                }
+                // `io.async(fetch, ...)` names what it starts first
+                if (is_io(p.ty) and (eql(method, "async") or eql(method, "concurrent"))) {
+                    const first = first_argument(node) orelse return null;
+                    const started = (try g.resolved(first)) orelse return null;
+                    if (started != .function) return null;
+                    break :blk try g.print("{s}.{s}({s})", .{ p.ty.structure, method, started.function });
                 }
                 break :blk try g.print("{s}.{s}", .{ p.ty.structure, method });
             },
@@ -3191,21 +3376,26 @@ const Gen = struct {
         return try g.load(try g.deref(p));
     }
 
-    fn fallible_call(
-        g: *Gen,
-        node: ts.Node,
-        f: *const FnDecl,
-        args: []const u8,
-        given: []const Value,
-        ret_ty: Ty,
-        on_error: OnError,
-        want: ?Ty,
-    ) Allocator.Error!?Value {
+    fn fallible_call(g: *Gen, node: ts.Node, p: Prepared, on_error: OnError, want: ?Ty) Allocator.Error!?Value {
+        const f = p.f;
+        const args = p.args;
+        const given = p.values;
+        const ret_ty = p.ret_ty;
         const ret = try g.return_llvm(f);
         const mark = try g.fresh("mark");
         try g.emit("{s} = call i64 @quill_begin()", .{mark});
         if (f.snapshots()) try g.copy_args(f, given);
-        const r = if (f.suspends()) try g.awaited(node, f, ret, args) orelse return null else blk: {
+        const in_place: ?[]const u8 = if (f.builtin) |b| switch (b) {
+            .concurrent => try g.start_future(p, true),
+            .await_call, .cancel => try g.await_future(node, p) orelse return null,
+            else => null,
+        } else null;
+        const r = if (in_place) |v| v else if (f.suspends()) try g.awaited(
+            node,
+            f,
+            ret,
+            args,
+        ) orelse return null else blk: {
             const t = try g.fresh("t");
             try g.emit("{s} = call {s} {s}({s})", .{ t, ret, try g.symbol(f), args });
             break :blk t;
@@ -3348,6 +3538,14 @@ fn is_io(t: Ty) bool {
     return t == .structure and eql(t.structure, "std.io.Io");
 }
 
+// Calls that the code calling them does in place, so they're never compiled as functions
+fn made_in_place(f: *const FnDecl) bool {
+    return switch (f.builtin orelse return false) {
+        .start, .concurrent, .await_call, .cancel => true,
+        else => false,
+    };
+}
+
 // An extern that can't fail is called as C calls it, unless it's one the runtime makes wait
 fn is_c(f: *const FnDecl) bool {
     return f.link_name != null and f.body == null and f.builtin == null and !f.can_fail() and !f.suspends();
@@ -3422,7 +3620,7 @@ fn float_bits(g: *Gen, x: f64) Allocator.Error![]const u8 {
 }
 
 fn takes_type(method: []const u8) bool {
-    return eql(method, "create") or eql(method, "alloc") or eql(method, "dupe");
+    return eql(method, "create") or eql(method, "alloc") or eql(method, "dupe") or eql(method, "start") or eql(method, "concurrent");
 }
 
 fn first_index(arguments: ts.Node) u32 {

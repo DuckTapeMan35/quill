@@ -1,0 +1,73 @@
+// exit: 0
+// A call started with `io.async` runs alongside what comes after it until it's awaited: one after
+// another these would take 12 seconds, past what a run test is allowed. One that doesn't suspend runs
+// on a thread of its own, and one started with `io.concurrent` must run alongside, or fail.
+std = @import("std");
+Io = std.io.Io;
+
+fn slow(io: Io, n: i64) -> i64: suspends {
+    std.io.sleep(io, 800000000);
+    return n;
+}
+
+fn work(n: i64) -> i64 {
+    total: i64 = 0;
+    i: i64 = 0;
+    while (i < n) : (i += 1) {
+        total += i;
+    }
+    return total;
+}
+
+fn checked(io: Io, n: i64) -> !i64: suspends {
+    std.io.sleep(io, 1000000);
+    if (n > 5) {
+        return error.TooBig;
+    }
+    return n;
+}
+
+// A failure while another call runs on its own couldn't undo that call, so each is waited for first
+fn concurrently(io: Io) -> !i64: suspends {
+    big: ~std.io.Future(checked) = try io.concurrent(checked, io, 9);
+    x: i64 = big.await() catch 7;
+    small: ~std.io.Future(checked) = try io.concurrent(checked, io, 3);
+    return x + try small.cancel();
+}
+
+fn main(io: Io) -> !i64: suspends {
+    a: ~std.io.Future(slow) = io.async(slow, io, 1);
+    b: ~std.io.Future(slow) = io.async(slow, io, 2);
+    c: ~std.io.Future(slow) = io.async(slow, io, 3);
+    d: ~std.io.Future(slow) = io.async(slow, io, 4);
+    e: ~std.io.Future(slow) = io.async(slow, io, 5);
+    f: ~std.io.Future(slow) = io.async(slow, io, 6);
+    g: ~std.io.Future(slow) = io.async(slow, io, 7);
+    h: ~std.io.Future(slow) = io.async(slow, io, 8);
+    i: ~std.io.Future(slow) = io.async(slow, io, 9);
+    j: ~std.io.Future(slow) = io.async(slow, io, 10);
+    k: ~std.io.Future(slow) = io.async(slow, io, 11);
+    l: ~std.io.Future(slow) = io.async(slow, io, 12);
+    m: ~std.io.Future(slow) = io.async(slow, io, 13);
+    n: ~std.io.Future(slow) = io.async(slow, io, 14);
+    o: ~std.io.Future(slow) = io.async(slow, io, 15);
+    sum: ~std.io.Future(work) = io.async(work, 100);
+    total: i64 = 0;
+    total += a.await();
+    total += b.await();
+    total += c.await();
+    total += d.await();
+    total += e.await();
+    total += f.await();
+    total += g.await();
+    total += h.await();
+    total += i.await();
+    total += j.await();
+    total += k.await();
+    total += l.await();
+    total += m.await();
+    total += n.await();
+    total += o.await();
+    total += sum.await();
+    return total + try concurrently(io) - 120 - 4950 - 10;
+}

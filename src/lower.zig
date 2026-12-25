@@ -21,9 +21,10 @@ pub const Diagnostic = struct {
     line: u32,
     column: u32,
     message: []const u8,
+    warning: bool = false,
 
     pub fn format(d: Diagnostic, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        try w.print("{s}:{d}:{d}: ", .{ d.path, d.line, d.column });
+        try w.print("{s}:{d}:{d}: {s}", .{ d.path, d.line, d.column, if (d.warning) "warning: " else "" });
         try syntax.write_shown(w, d.message);
     }
 };
@@ -33,6 +34,7 @@ pub const Program = struct {
     machines: []const syntax.Machine,
     fns: []const FnDecl,
     diagnostics: []const Diagnostic,
+    warnings: []const Diagnostic = &.{},
     instances: []const Instance = &.{},
     instance_calls: std.array_hash_map.String(InstanceCall) = .empty,
     made_types: []const MadeType = &.{},
@@ -120,11 +122,13 @@ pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Progr
         .effects = &.{.{ .name = "ref", .args = &.{"u8"} }},
     }} });
     try fns.appendSlice(arena, l.builtins.values());
+    try structs.appendSlice(arena, l.futures.items);
     return .{
         .structs = structs.items,
         .machines = machines.items,
         .fns = fns.items,
         .diagnostics = l.diagnostics.items,
+        .warnings = l.warnings.items,
         .instances = l.instances.values(),
         .instance_calls = l.instance_calls,
         .made_types = l.made_types.items,
@@ -312,6 +316,11 @@ const Lowerer = struct {
     builtins: std.array_hash_map.String(FnDecl) = .empty,
     defaulted: std.array_hash_map.String(void) = .empty,
     always_owned: std.array_hash_map.String(void) = .empty, // `File = struct: own { ... }`
+    signatures: std.array_hash_map.String(FnDecl) = .empty, // each function declared at the top of a file
+    futures: std.ArrayList(StructDecl) = .empty, // `std.io.Future(fetch)`, for each function started on its own
+    unstartable: std.array_hash_map.String(void) = .empty, // each call that can't be started, said once, and its future
+    in_fields: bool = false, // the fields of declared types are being made
+    warnings: std.ArrayList(Diagnostic) = .empty,
     fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
     kinds: std.array_hash_map.String(syntax.StructDecl) = .empty, // enums and unions, as they're declared
     in_scope: std.array_hash_map.String([]const u8) = .empty, // as written -> as the compiler names it
@@ -485,6 +494,26 @@ const Lowerer = struct {
             .{ name, try std.mem.join(l.arena, ", ", args) },
         );
         if (l.types.contains(made_name)) return made_name;
+        if (eql(name, future_type)) {
+            if (args.len != 1) {
+                try l.report(node, "`std.io.Future` is given the function its call runs, such as `std.io.Future(fetch)`");
+                return made_name;
+            }
+            // Which function it is isn't known yet, and a future can't be kept in a type anyway
+            if (l.in_fields) {
+                try l.report(node, try std.fmt.allocPrint(
+                    l.arena,
+                    "`{s}` is a future, which can't be kept in a struct yet",
+                    .{made_name},
+                ));
+                return made_name;
+            }
+            const f = try l.started_function(node, args[0]) orelse {
+                try l.unstartable.put(l.arena, made_name, {});
+                return made_name;
+            };
+            return try l.future_of(node, f);
+        }
         const decl = l.type_fns.get(name) orelse {
             try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` isn't a function that makes a type", .{name}));
             return made_name;
@@ -734,6 +763,7 @@ const Lowerer = struct {
     // Before any body, so a method can be called above where its struct is declared
     fn collect_structs(l: *Lowerer, root: ts.Node) Allocator.Error!void {
         var i: u32 = 0;
+        l.in_fields = true;
         while (root.namedChild(i)) |item| : (i += 1) {
             if (kind(item) == .enum_declaration or kind(item) == .union_declaration) {
                 const name = try l.global(item);
@@ -761,6 +791,7 @@ const Lowerer = struct {
                 if (eql(e.name, "own")) try l.always_owned.put(l.arena, name, {});
             }
         }
+        l.in_fields = false;
         i = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
             if (kind(item) != .struct_declaration and kind(item) != .enum_declaration and kind(item) != .union_declaration) continue;
@@ -782,7 +813,10 @@ const Lowerer = struct {
         while (root.namedChild(i)) |item| : (i += 1) {
             if (kind(item) != .function_declaration and kind(item) != .extern_function) continue;
             const name = try l.global(item);
-            if (!l.generics.contains(name) and !l.type_fns.contains(name)) try l.returning.put(l.arena, name, (try l.signature(item)).returns);
+            if (l.generics.contains(name) or l.type_fns.contains(name)) continue;
+            const sig = try l.signature(item);
+            try l.returning.put(l.arena, name, sig.returns);
+            try l.signatures.put(l.arena, name, sig);
         }
     }
 
@@ -1062,6 +1096,12 @@ const Lowerer = struct {
         var out: std.ArrayList(Stmt) = .empty;
         var i: u32 = 0;
         while (node.namedChild(i)) |s| : (i += 1) {
+            var j = i + 1;
+            while (node.namedChild(j)) |next| : (j += 1) {
+                if (kind(next) == .comment) continue;
+                try l.check_started(s, next);
+                break;
+            }
             try l.statement(&out, s);
         }
         return out.items;
@@ -2198,10 +2238,29 @@ const Lowerer = struct {
                     try l.report(object, try std.fmt.allocPrint(l.arena, "can't tell the type of `{s}`", .{name}));
                     return null;
                 };
-                if (eql(v.type, syntax.allocator_type)) return l.allocator_call(out, node, name, method, v.arena);
-                if (std.mem.startsWith(u8, v.type, "[]")) return l.slot_call(out, node, object, v.type[2..], method);
+                if (eql(v.type, syntax.allocator_type)) return l.allocator_call(
+                    out,
+                    node,
+                    name,
+                    method,
+                    v.arena,
+                );
+                if (eql(v.type, io_type) and (eql(method, "async") or eql(method, "concurrent"))) return l.start_call(
+                    out,
+                    node,
+                    object,
+                    method,
+                );
+                if (std.mem.startsWith(u8, v.type, "[]")) return l.slot_call(
+                    out,
+                    node,
+                    object,
+                    v.type[2..],
+                    method,
+                );
                 func = try l.qualified(v.type, method);
                 const entry = l.receivers.get(func) orelse {
+                    if (l.unstartable.contains(v.type)) return null;
                     try l.report(callee, try std.fmt.allocPrint(l.arena, "`{s}` has no method `{s}`", .{ v.type, method }));
                     return null;
                 };
@@ -2777,6 +2836,174 @@ const Lowerer = struct {
         return l.type_of(l.returning.get(func) orelse return null);
     }
 
+    // A function named where its call is started, as it's named across the program
+    fn started_function(l: *Lowerer, node: ts.Node, written: []const u8) Allocator.Error!?[]const u8 {
+        if (l.signatures.contains(written)) return written;
+        if (try l.modules.resolve(l.arena, l.modules.of(node), written)) |f| switch (f) {
+            .function => |name| if (l.signatures.contains(name)) return name,
+            .problem => |p| {
+                try l.report(node, p);
+                return null;
+            },
+            else => {},
+        };
+        const said = try std.fmt.allocPrint(l.arena, "{x}:{s}", .{ @intFromPtr(l.modules.of(node)), written });
+        if (l.unstartable.contains(said)) return null;
+        try l.unstartable.put(l.arena, said, {});
+        try l.report(node, try std.fmt.allocPrint(
+            l.arena,
+            "`{s}` isn't a function declared at the top of a file, so its call can't be started on its own yet",
+            .{written},
+        ));
+        return null;
+    }
+
+    // The same, where it's been reported already
+    fn started_function_quietly(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
+        const written = l.modules.text(node);
+        if (l.signatures.contains(written)) return written;
+        const found = try l.modules.resolve(l.arena, l.modules.of(node), written) orelse return null;
+        if (found != .function or !l.signatures.contains(found.function)) return null;
+        return found.function;
+    }
+
+    // What `io.async(f, ...)` gives: an owned handle to the call, which `await` or `cancel` consumes,
+    // giving what `f` returns. The call runs with nothing lent to it, so it borrows nothing while it runs.
+    fn future_of(l: *Lowerer, node: ts.Node, f: []const u8) Allocator.Error![]const u8 {
+        const name = try std.fmt.allocPrint(l.arena, "{s}({s})", .{ future_type, f });
+        if (l.types.contains(name)) return name;
+        const sig = l.signatures.get(f).?;
+        // Reported once, and the future is still made so its uses aren't reported too
+        lent: for (sig.params) |p| for (p.effects) |e| {
+            // Static data is there for the whole run, so it can be lent to anything
+            if (eql(e.name, "ref") or eql(e.name, "refmut") or eql(e.name, "keeps")) {
+                try l.report(node, try std.fmt.allocPrint(
+                    l.arena,
+                    "`{s}` is lent `{s}`, and a call that runs on its own can't be lent anything yet",
+                    .{ f, p.name },
+                ));
+                break :lent;
+            }
+        };
+        if (sig.is_irrevocable()) {
+            try l.report(node, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` is irrevocable, and a call that runs on its own can't be yet",
+                .{f},
+            ));
+        }
+        try l.types.put(l.arena, name, {});
+        try l.always_owned.put(l.arena, name, {});
+        try l.futures.append(l.arena, .{
+            .name = name,
+            .fields = try l.arena.dupe(syntax.StructField, &.{.{
+                .name = "handle",
+                .effects = try l.arena.dupe(Effect, &.{.{ .name = "[*c]u8" }}),
+                .private = true,
+            }}),
+            .effects = try l.arena.dupe(Effect, &.{.{ .name = "own" }}),
+            .module = "std.io",
+        });
+        const self: Param = .{ .name = "self", .effects = try l.arena.dupe(Effect, &.{
+            .{ .name = "own", .args = try l.arena.dupe([]const u8, &.{name}) },
+            .{ .name = "frees" },
+        }) };
+        var effects: std.ArrayList(Effect) = .empty;
+        try effects.append(l.arena, .{ .name = "suspends" });
+        if (sig.can_fail()) try effects.append(l.arena, .{ .name = "fails" });
+        for ([_][]const u8{ "await", "cancel" }) |m| {
+            const method = try l.qualified(name, m);
+            try l.receivers.put(l.arena, method, .{ .type = name, .kind = .value });
+            try l.returning.put(l.arena, method, sig.returns);
+            try l.builtin(.{
+                .name = method,
+                .params = try l.arena.dupe(Param, &.{self}),
+                .returns = sig.returns,
+                .effects = effects.items,
+                .builtin = if (eql(m, "await")) .{ .await_call = f } else .{ .cancel = f },
+            });
+        }
+        return name;
+    }
+
+    // `io.async(fetch, io, "a")`: `fetch` starts on its own, given the rest, and what it does to the
+    // outside world is done by starting it. `io.concurrent` fails when the `Io` can't run it alongside.
+    fn start_call(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, object: ts.Node, method: []const u8) Allocator.Error!?Call {
+        const arguments = node.childByFieldName("arguments").?;
+        var i: u32 = 0;
+        while (arguments.namedChild(i)) |a| : (i += 1) if (kind(a) != .comment) break;
+        const first = arguments.namedChild(i) orelse {
+            try l.report(arguments, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` takes the function to run, then what it's given",
+                .{method},
+            ));
+            return null;
+        };
+        const f = try l.started_function(first, l.modules.text(first)) orelse return null;
+        const future = try l.future_of(first, f);
+        const sig = l.signatures.get(f).?;
+        const concurrent = eql(method, "concurrent");
+        const name = try std.fmt.allocPrint(l.arena, "{s}.{s}({s})", .{ io_type, method, f });
+        var effects: std.ArrayList(Effect) = .empty;
+        if (concurrent) try effects.append(l.arena, .{ .name = "fails" });
+        for (sig.effects) |e| {
+            if (eql_any(e.name, &.{ "fails", "irrevocable", "suspends", "snapshot", "undo", "effect" })) continue;
+            try effects.append(l.arena, e);
+        }
+        const io_param: Param = .{ .name = "io", .effects = try l.arena.dupe(Effect, &.{.{ .name = io_type }}) };
+        try l.builtin(.{
+            .name = name,
+            .params = try std.mem.concat(l.arena, Param, &.{ &.{io_param}, sig.params }),
+            .returns = try l.arena.dupe(Effect, &.{.{
+                .name = "own",
+                .args = try l.arena.dupe([]const u8, &.{future}),
+            }}),
+            .effects = effects.items,
+            .builtin = if (concurrent) .{ .concurrent = f } else .{ .start = f },
+        });
+        var args: std.ArrayList(Arg) = .empty;
+        try args.append(l.arena, .{ .value = try l.reached(
+            out,
+            object,
+            "methods are called on names, fields, items and what calls give",
+        ) orelse return null });
+        i += 1;
+        while (arguments.namedChild(i)) |a| : (i += 1) {
+            if (kind(a) == .comment) continue;
+            try args.append(l.arena, try l.operand(out, a) orelse return null);
+        }
+        return .{ .func = name, .args = args.items };
+    }
+
+    fn warn(l: *Lowerer, node: ts.Node, message: []const u8) Allocator.Error!void {
+        const p = node.startPoint();
+        try l.warnings.append(l.arena, .{
+            .path = l.modules.of(node).path,
+            .line = p.row + 1,
+            .column = p.column + 1,
+            .message = message,
+            .warning = true,
+        });
+    }
+
+    // `f: ~std.io.Future(g) = io.async(g, ...);` with `f` awaited by the next statement: a plain call says
+    // the same
+    fn check_started(l: *Lowerer, node: ts.Node, next: ts.Node) Allocator.Error!void {
+        if (kind(node) != .declaration) return;
+        const value = node.childByFieldName("value") orelse return;
+        if (kind(value) != .call_expression) return;
+        const callee = value.childByFieldName("function").?;
+        if (kind(callee) != .field_expression or !eql(l.modules.text(callee.childByFieldName("field").?), "async")) return;
+        const name = l.modules.text(node.childByFieldName("name").?);
+        if (!awaits(l.modules, next, name)) return;
+        try l.warn(next, try std.fmt.allocPrint(
+            l.arena,
+            "`{s}` is awaited as soon as it's started, so nothing runs alongside it: a plain call says the same",
+            .{name},
+        ));
+    }
+
     fn builtin(l: *Lowerer, f: FnDecl) Allocator.Error!void {
         if (l.builtins.contains(f.name)) return;
         var extern_fn = f;
@@ -2957,6 +3184,14 @@ const Lowerer = struct {
                     object.* = try l.expr(callee.childByFieldName("value").?);
                     receiver = object;
                     const v = l.var_of(callee.childByFieldName("value").?);
+                    const method = l.modules.text(callee.childByFieldName("field").?);
+                    // `io.async(fetch, ...)` is the call made for `fetch`, which isn't given itself
+                    if (v != null and eql(v.?.type, io_type) and (eql(method, "async") or eql(method, "concurrent")) and nodes.items.len > 0) {
+                        if (try l.started_function_quietly(nodes.items[0])) |f| {
+                            func = try std.fmt.allocPrint(l.arena, "{s}.{s}({s})", .{ io_type, method, f });
+                            args.items = args.items[1..];
+                        }
+                    }
                     if (v != null and eql(v.?.type, syntax.allocator_type)) {
                         if (try l.allocator_fn(l.text(callee.childByFieldName("field").?), nodes.items)) |f| {
                             func = f.name;
@@ -3582,4 +3817,26 @@ fn smallest(low: i128, high: i128) syntax.Int {
     bits = 2;
     while (bits < 127 and (-(@as(i128, 1) << @intCast(bits - 1)) > low or (@as(i128, 1) << @intCast(bits - 1)) - 1 < high)) bits += 1;
     return .{ .bits = bits, .signed = true };
+}
+
+const io_type = "std.io.Io";
+const future_type = "std.io.Future";
+
+fn eql_any(x: []const u8, options: []const []const u8) bool {
+    for (options) |o| if (eql(x, o)) return true;
+    return false;
+}
+
+// Whether `node` calls `name.await()` anywhere in it
+fn awaits(ms: *const modules.Modules, node: ts.Node, name: []const u8) bool {
+    if (kind(node) == .call_expression) {
+        const callee = node.childByFieldName("function").?;
+        if (kind(callee) == .field_expression) {
+            const object = callee.childByFieldName("value").?;
+            if (eql(ms.text(callee.childByFieldName("field").?), "await") and eql(ms.text(object), name)) return true;
+        }
+    }
+    var i: u32 = 0;
+    while (node.namedChild(i)) |child| : (i += 1) if (awaits(ms, child, name)) return true;
+    return false;
 }

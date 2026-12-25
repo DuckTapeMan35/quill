@@ -1,0 +1,13 @@
+// error: this returns a future, which can't be returned yet
+std = @import("std");
+Io = std.io.Io;
+
+fn slow(io: Io) -> i64: suspends {
+    std.io.sleep(io, 1);
+    return 1;
+}
+
+fn started(io: Io) -> ~std.io.Future(slow) {
+    f: ~std.io.Future(slow) = io.async(slow, io);
+    return f;
+}
