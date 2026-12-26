@@ -1,0 +1,50 @@
+// exit: 0
+// The words of a text, counted in a map whose keys are parts of it
+std = @import("std");
+
+Words = struct {
+    pub fn hash(key: &[]u8) -> i64 {
+        h: i64 = 7;
+        for (key) |c| {
+            h = h * 31 + @intCast(c);
+        }
+        return h;
+    }
+
+    pub fn eql(a: &[]u8, b: &[]u8) -> bool {
+        if (a.len != b.len) {
+            return false;
+        }
+        for (a, 0..) |x, i| {
+            if (x != b[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    m: std.hash_map.HashMap(&[]u8, i64, Words) = try std.hash_map.HashMap(&[]u8, i64, Words).init(gpa);
+    text: ~[]u8 = try gpa.dupe(u8, "a rose is a rose is a rose");
+    start: i64 = 0;
+    for (0..text.len + 1) |i| {
+        if (i == text.len || text[i] == ' ') {
+            word: &[]u8 = &text[start..i];
+            n: i64 = m.get(word) orelse 0;
+            try m.put(gpa, word, n + 1);
+            start = i + 1;
+        }
+    }
+    found: i64 = (m.get("rose") orelse 0) * 100 + (m.get("a") orelse 0) * 10 + (m.get("is") orelse 0);
+    longest: &[]u8 = "";
+    for (m.keys_in_order()) |k| {
+        if (k.len > longest.len) {
+            longest = k;
+        }
+    }
+    m.deinit(gpa);
+    length: i64 = longest.len;
+    gpa.free(text);
+    return found + length - 336;
+}

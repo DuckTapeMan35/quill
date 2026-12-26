@@ -1,0 +1,16 @@
+// error: `make` returns `l`, which borrows `a`, but doesn't say so
+// What the list has references to ends with the call
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+fn make(gpa: Allocator) -> !List(&Node): std.heap.allocates {
+    a: Node = .{ .value = 1 };
+    l: List(&Node) = try List(&Node).init(gpa);
+    try l.append(gpa, &a);
+    return l;
+}

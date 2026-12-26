@@ -1,0 +1,22 @@
+// error: can't replace `items` while `it.items` borrows it
+Each = struct {
+    items: &[]i64,
+    at: i64 = 0,
+
+    pub fn next(self: &mut Each) -> ?i64 {
+        if (self.at == self.items.len) {
+            return null;
+        }
+        self.at += 1;
+        return self.items[self.at - 1];
+    }
+};
+
+fn main() -> i64 {
+    items: [2]i64 = .{ 1, 2 };
+    it: Each = .{ .items = &items };
+    while (it.next()) |x| {
+        items[0] = x;
+    }
+    return 0;
+}

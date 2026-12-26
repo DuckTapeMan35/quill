@@ -1,0 +1,75 @@
+// exit: 0
+// An iterator over a tree of pointers keeps the nodes it still has to come back to, which the tree owns
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64 = 0,
+    left: ?~*Node = null,
+    right: ?~*Node = null,
+};
+
+// In order: everything to the left of a node, the node, then everything to its right
+Walk = struct {
+    waiting: List(&Node),
+    gpa: Allocator,
+
+    pub fn next(self: &mut Walk) -> !?i64: std.heap.allocates {
+        n: &Node = self.waiting.pop() orelse return null;
+        if (n.right) |&r| {
+            try self.go_down(r);
+        }
+        return n.value;
+    }
+
+    fn go_down(self: &mut Walk, from: [&Node, into<self>]) -> !void: std.heap.allocates {
+        at: &Node = from;
+        while (true) {
+            try self.waiting.append(self.gpa, at);
+            if (at.left) |&l| {
+                at = l;
+            } else {
+                return;
+            }
+        }
+    }
+
+    pub fn deinit(self: [~Walk, frees]) -> void {
+        self.waiting.deinit(self.gpa);
+    }
+};
+
+fn walk(gpa: Allocator, tree: &Node) -> !Walk from<tree, gpa>: std.heap.allocates {
+    w: Walk = .{ .waiting = try List(&Node).init(gpa), .gpa = gpa };
+    try w.go_down(tree);
+    return w;
+}
+
+fn node(gpa: Allocator, left: [?~*Node, moves], value: i64, right: [?~*Node, moves]) -> !~*Node: std.heap.allocates {
+    n: ~*Node = try gpa.create(Node);
+    n.* = .{ .value = value, .left = left, .right = right };
+    return n;
+}
+
+fn free(gpa: Allocator, n: [~*Node, frees]) -> void {
+    if (n.left) |l| {
+        free(gpa, l);
+    }
+    if (n.right) |r| {
+        free(gpa, r);
+    }
+    gpa.destroy(n);
+}
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    left: ~*Node = try node(gpa, try node(gpa, null, 1, null), 2, try node(gpa, null, 3, null));
+    tree: ~*Node = try node(gpa, left, 4, try node(gpa, null, 5, null));
+    joined: i64 = 0;
+    all: Walk = try walk(gpa, &tree);
+    while (try all.next()) |x| {
+        joined = joined * 10 + x;
+    }
+    all.deinit();
+    free(gpa, tree);
+    return joined - 12345;
+}

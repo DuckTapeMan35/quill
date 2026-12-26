@@ -1,0 +1,25 @@
+// error: can't write `a` while `m` borrows it
+// `first` lends something `r` holds, whose `next` isn't `r`'s
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+Ring = struct {
+    next: ?&Node = null,
+    first: &Node,
+};
+
+fn first(r: &Ring) -> &Node from<r> {
+    return r.first;
+}
+
+fn main() -> i64 {
+    a: Node = .{ .value = 1 };
+    b: Node = .{ .value = 2, .next = &a };
+    r: Ring = .{ .first = &b };
+    n: &Node = first(&r);
+    m: &Node = n.next orelse return 0;
+    a.value = 5;
+    return m.value;
+}

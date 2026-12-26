@@ -1,0 +1,100 @@
+// exit: 0
+// An iterator is a struct whose `next` gives the next value, or null at the end, and a loop asks it until
+// it's done
+Evens = struct {
+    items: &[]i64,
+    at: i64 = 0,
+
+    pub fn next(self: &mut Evens) -> ?i64 {
+        while (self.at < self.items.len) {
+            x: i64 = self.items[self.at];
+            self.at += 1;
+            if (x % 2 == 0) {
+                return x;
+            }
+        }
+        return null;
+    }
+};
+
+fn evens(items: &[]i64) -> Evens from<items> {
+    return .{ .items = items };
+}
+
+Down = struct {
+    from: i64,
+
+    pub fn next(self: &mut Down) -> !?i64 {
+        if (self.from == 13) {
+            return error.Unlucky;
+        }
+        if (self.from == 0) {
+            return null;
+        }
+        self.from -= 1;
+        return self.from;
+    }
+};
+
+fn down_from(n: i64) -> !i64 {
+    down: Down = .{ .from = n };
+    total: i64 = 0;
+    while (try down.next()) |x| {
+        total += x;
+    }
+    return total;
+}
+
+fn small(n: i64) -> ?i64 {
+    if (n > 3) {
+        return null;
+    }
+    return n;
+}
+
+fn sum_to(limit: i64) -> i64 {
+    total: i64 = 0;
+    i: i64 = 0;
+    while (true) : (i += 1) {
+        x: i64 = small(i) orelse break;
+        if (i == limit) {
+            return total;
+        }
+        total += x;
+    }
+    for (0..6) |j| {
+        x: i64 = small(j) orelse continue;
+        total += x * 10;
+    }
+    y: i64 = small(limit) orelse return total;
+    return 0 - y;
+}
+
+fn main() -> i64 {
+    items: [7]i64 = .{ 1, 2, 3, 4, 5, 6, 8 };
+    it: Evens = evens(&items);
+    joined: i64 = 0;
+    passes: i64 = 0;
+    while (it.next()) |x| : (passes += 1) {
+        if (x == 4) {
+            continue;
+        }
+        if (x == 8) {
+            break;
+        }
+        joined = joined * 10 + x;
+    }
+    if (joined != 26 || passes != 3) {
+        return 1;
+    }
+    items[0] = 2;
+    if (sum_to(3) != 3 || sum_to(9) != 66) {
+        return 2;
+    }
+    a: i64 = down_from(5) catch return 3;
+    b: i64 = down_from(20) catch 7;
+    if (a != 10 || b != 7) {
+        return 4;
+    }
+    return 0;
+}

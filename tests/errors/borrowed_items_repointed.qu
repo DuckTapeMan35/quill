@@ -1,4 +1,4 @@
-// error: the items of `items` are references it borrows, so they can't be pointed somewhere else
+// error: `items[]` would borrow `other`, but it's reached through `items`, whose owner wouldn't know
 // The caller holds the array, and wouldn't know its item now points at `other`
 Bar = struct {
     x: i64 = 0,

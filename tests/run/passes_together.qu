@@ -1,0 +1,95 @@
+// exit: 0
+// The passes of a loop whose body is one suspending call run at the same time when each only changes its
+// own item: one after another, the first loop would take 30 seconds, past what a run test is allowed
+std = @import("std");
+Io = std.io.Io;
+
+fn doubled(io: Io, x: &mut i64, extra: i64) -> void: suspends {
+    std.io.sleep(io, 100000000);
+    x.* = x.* * 2 + extra;
+}
+
+fn checked(io: Io, x: &mut i64, limit: i64) -> !void: suspends {
+    was: i64 = x.*;
+    x.* = 0;
+    std.io.sleep(io, 1000000);
+    if (was == limit) {
+        return error.Limit;
+    }
+    if (was > limit) {
+        return error.PastLimit;
+    }
+}
+
+fn check_all(io: Io, items: &mut []i64, limit: i64) -> !void: suspends {
+    for (items) |&mut x| {
+        try checked(io, x, limit);
+    }
+}
+
+// Each pass adds to the same value, so they run in order
+fn appended(io: Io, total: &mut i64, digit: i64) -> void: suspends {
+    was: i64 = total.*;
+    std.io.sleep(io, 1000000);
+    total.* = was * 10 + digit;
+}
+
+fn main(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    items: ~[]i64 = try gpa.alloc(i64, 300);
+    for (items, 0..) |&mut x, i| {
+        x.* = i;
+    }
+    for (items, 0..) |&mut x, i| {
+        doubled(io, x, i);
+    }
+    wrong: i64 = 0;
+    for (items, 0..) |x, i| {
+        if (x != i * 3) {
+            wrong += 1;
+        }
+    }
+
+    // Item 100 is 300, and the ones after it are past it: the error of the first is what's passed on, and
+    // what the others did is undone
+    check_all(io, &mut items, 300) catch |e| switch (e) {
+        error.Limit => {},
+        error.PastLimit => {
+            wrong += 1000;
+        },
+    };
+    for (items, 0..) |x, i| {
+        if (x != i * 3) {
+            wrong += 1;
+        }
+    }
+    try check_all(io, &mut items, 1000);
+    for (items) |x| {
+        if (x != 0) {
+            wrong += 1;
+        }
+    }
+    gpa.free(items);
+
+    total: i64 = 0;
+    for (1..5) |digit| {
+        appended(io, &mut total, digit);
+    }
+    if (total != 1234) {
+        wrong += 1;
+    }
+
+    // More passes than run at once
+    many: ~[]i64 = try gpa.alloc(i64, 5000);
+    for (many) |&mut x| {
+        x.* = 1;
+    }
+    try check_all(io, &mut many, 2);
+    for (many) |x| {
+        wrong += x;
+    }
+    gpa.free(many);
+    for (3..3) |digit| {
+        appended(io, &mut total, digit);
+    }
+    return wrong;
+}

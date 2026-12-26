@@ -1,0 +1,21 @@
+// error: the next pass gives `x` a new value while `kept` borrows it
+// `x` is each popped item in turn, in the same memory
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64 = 0,
+};
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    l: List(Node) = try List(Node).init(gpa);
+    try l.append(gpa, .{ .value = 1 });
+    try l.append(gpa, .{ .value = 2 });
+    none: Node = .{};
+    kept: &Node = &none;
+    while (l.pop()) |x| {
+        kept = &x;
+    }
+    l.deinit(gpa);
+    return kept.value;
+}

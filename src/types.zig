@@ -11,7 +11,7 @@ const StructDecl = syntax.StructDecl;
 const primitives = [_][]const u8{ "f64", "f32", "bool", "void" };
 
 // Effects the other systems claim. Anything that is neither one of these nor a type is unknown.
-const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from", "arena" };
+const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from", "out", "into", "arena" };
 const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot", "undo", "staged", "suspends", "effect" };
 
 // `name` is "Bar", "*Bar", "i64", or "[4]Bar" and "[]Bar" for arrays and slices; `null` is the type of the
@@ -135,7 +135,10 @@ pub fn check(
         }
         for (st.fields) |field| {
             const t = try s.value(try s.print("`{s}`", .{field.name}), field.effects) orelse continue;
-            if (s.holds_refs(t)) try s.report(try s.print("`{s}` holds references, and fields that do aren't built yet", .{field.name}), null);
+            if (t.wrapper != .own and s.holds_refs(t)) try s.report(
+                try s.print("`{s}` holds references, and fields that do aren't built yet", .{field.name}),
+                null,
+            );
         }
     }
     for (fns) |*f| {
@@ -155,7 +158,7 @@ pub fn check(
                 try s.print("borrow it: `&[]{s}`", .{array_parts(t.name).?.element}),
             );
         }
-        if (try s.value("the return value", f.returns)) |t| if (s.holds_refs(t)) {
+        if (try s.value("the return value", f.returns)) |t| if (t.wrapper == .none and s.holds_refs(t)) {
             try s.report("the return value holds references, and returning arrays of references isn't built yet", null);
         };
         if (try s.value("the return value", f.returns)) |t| if (is_future(t) and f.builtin == null) {
@@ -493,8 +496,11 @@ const System = struct {
                 try s.print("write `&{s}`, or `[N]{s}` for an array in place", .{ t.name, parts.element }),
             );
         }
-        if (t.wrapper == .own and (item.wrapper == .ref or item.wrapper == .refmut)) {
-            try s.report(try s.print("{s} is an owned slice of references, which isn't built yet", .{what}), null);
+        if (t.wrapper == .own and item.wrapper == .refmut) {
+            try s.report(
+                try s.print("{s} is an owned slice of `&mut` references, and only `&` ones can be kept in one yet", .{what}),
+                null,
+            );
         }
         if (item.wrapper == .none) if (s.find_struct(item.name)) |st| if (st.is_owned()) {
             try s.report(
@@ -913,11 +919,16 @@ const System = struct {
             try s.print("the part ends at {d}, past the end: the array has {d} items", .{ b, n }),
             null,
         );
-        // Part of an owned slice of `~File`s lends `~File`s
-        const owned = if (items.wrapper == .own) "~" else "";
+        // Part of an owned slice of `~File`s lends `~File`s, and of `&File`s lends `&File`s
+        const wrapper = switch (items.wrapper) {
+            .none => "",
+            .own => "~",
+            .ref => "&",
+            .refmut => "&mut ",
+        };
         return .{
             .wrapper = if (exclusive) .refmut else .ref,
-            .name = try s.print("[]{s}{s}", .{ owned, items.name }),
+            .name = try s.print("[]{s}{s}", .{ wrapper, items.name }),
             .static = of.static and !exclusive,
         };
     }

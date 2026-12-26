@@ -1,0 +1,10 @@
+// error: `&a` doesn't borrow from `l`, but `f` returns a reference from `l`
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+fn f(l: &Node) -> &Node from<l> {
+    a: Node = .{};
+    return &a;
+}

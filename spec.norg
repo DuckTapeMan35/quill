@@ -79,7 +79,9 @@
   - `~T`: shorthand for `own<T>`
   - A single call effect needs no brackets: `-> !void: io` is `-> void: [io, fails]`.
 
-  Effects that relate two values name the other one, e.g. a returned reference: `-> &Item from<list>`.
+  Effects that relate two values name the other one: `-> &Item from<list>` borrows `list`,
+  `-> &Item out<list>` is something `list` holds, and `item: [&Item, into<list>]` may be kept in `list`.
+  Each can name several: `from<nodes, gpa>`.
 
 * Files and imports
   - As in Zig, each file is a namespace. `shapes = @import("shapes.qu");` names another file, by
@@ -202,6 +204,9 @@
     and `take` and `take_values` hand over what's left; `deinit` with such items left is an error. Inside
     std they're built on `xs.take(i)` and `xs.put(i, item)`, which only std can use, since the checker
     doesn't follow which items they touch.
+  - Both can hold `&` references: `List(&Node)`, `HashMap(&[]u8, i64, Words)`. What's put in is
+    `into<self>`, so the list borrows it, and what's taken or copied out is `out<self>`, so it borrows
+    what it points at and not the list.
 
 * Body syntax
   - Source files use the `.qu` extension.
@@ -212,6 +217,7 @@
     means the same. Every path must give it a whole value before anything reads it, lends it out or
     writes part of it; a loop's body may not run, and a `catch` handler starts before the call gave
     it anything.
+  - A name must be declared, and still in scope, where it's used.
   - No shadowing, as in Zig: declaring a name that is already in scope, including a parameter or a
     top-level function or struct, is an error. A name ends with its block, so separate blocks can each
     declare it, and each declaration is a value of its own, with its own type: `for (xs) |x|` and
@@ -228,6 +234,8 @@
   - Struct effects go after `struct`: `File = struct: own { fd: i64 };`.
   - Construction and cleanup are ordinary methods: `Bar.init()` and `bar.deinit()`.
   - `if` and `while` take a parenthesised condition. `try f(x);` and `f(x) catch { ... };` are expressions.
+  - What gives a value can leave instead, with `return`, `break` or `continue`: `x: i64 = maybe orelse
+    break;`, `f() catch return 1`, and an arm of a `switch`, `else => continue,`.
   - `switch` is on an integer, a byte, a `bool`, an enum or a tagged union, as a statement or anywhere
     a value goes. Each value is named by one arm, and `else` takes the rest; it's needed unless the
     arms name every value, as `true` and `false` do. An arm gives a value, assigns (`'a', 'e' => vowels += 1,`), returns, or is a
@@ -264,6 +272,10 @@
     at a `break` or `continue`, as at the end of the body.
   - `if` also gives a value, as in Zig: `return if (n < 0) -n else n;`, `if (maybe) |p| p.x else 0`.
   - `while (i < n) : (i += 1) { ... }` runs its step after each pass and on `continue`.
+  - `while (maybe) |x| { ... }` unwraps as `if (maybe) |x|` does, and ends when it's null, so afterwards
+    `maybe` is Null. It takes `|&x|`, `|&mut x|` and a step too: `while (it.next()) |x| : (n += 1)`.
+  - An iterator is a struct whose `next` gives a `?T`, and needs nothing from the language. What it
+    borrows and owns are its fields, so the usual rules cover them. One that recurses keeps a stack.
   - A method can be called on any value, `make(3).sum()` or `pts[0].grow()`, a loop can go over what a call
     gives, and any value can replace a failed call: `load() catch fallback`. What a call gives is
     owned like any temporary, so a method that only borrows it leaves it to leak.
@@ -465,10 +477,12 @@
     was there, since another item may still point at it.
   - A write through a path needs every reference on the way to be `&mut`, as with Rust's `&&mut T`.
     Through a `&`, items that are `&mut` can only be read through.
-  - A borrowed array's items can't be pointed elsewhere: its owner wouldn't see where they now point.
+  - A borrowed array's items can be pointed only at what `into<...>` says is kept there, so its owner
+    knows: `fn point(items: &mut []&Bar, other: [&Bar, into<items>])`.
+  - An owned slice can hold `&` references, `own<[]&Bar>`. One of `&mut` references is an error: copying
+    one out would leave two ways to change what it points at.
   - `for (pair) |r|` copies each item's reference, loans included. `|&r|` and `|&mut r|` are errors.
-  - Not built yet: struct fields holding arrays of references, passing one by value, returning one,
-    and owned slices of references.
+  - Not built yet: struct fields holding arrays of references, passing one by value, and returning one.
 
 * Variants
   - A tagged union is also its own states, one for each variant. The checker tracks the set of variants
@@ -565,6 +579,19 @@
      The returned reference has the kind of the return, not of the argument: `peek_mut(m)` gives a `&mut` loan,
      `peek(&bar)` a `&` one. What an arena's allocator makes is the one exception: it's new memory,
      so it can be `&mut` while the arena is only borrowed.
+   - `from<nodes, gpa>` borrows from both. A struct that also keeps the allocator it's given says so.
+   - `out<list>` is for what `list` holds references to: `fn pop(self: &mut Self) -> ?T out<self>`. The
+     result borrows what those references point at, so `list` can change or be freed while it's used.
+     Returning part of `list`'s own memory this way is an error.
+   - `into<list>` on a parameter lets the call keep it: `item: [&Item, into<list>]`. From then on, what the
+     caller passed as `list` borrows `item` and what `item` holds. Keeping it anywhere else that's reached
+     through a reference is an error, and so is keeping it without `into<...>`.
+   - Neither says anything about a type that holds no references, so `List(i64)` borrows nothing.
+   - A list that borrows nothing but static data can be returned without `from<...>`. One that borrows a
+     local can't be returned.
+   - After an `if`, `orelse` or `catch`, a reference borrows what either path gave it.
+   - What a loop's body declares or captures by value is given a new value each pass, so nothing used after
+     the pass can borrow it. `|&x|` borrows the item itself.
    - A `static<&T>` borrows nothing, since what it points at outlives everything and never changes. A
      function can return one without `from<...>`, and the caller's result carries no loan. A struct
      field that's `static<...>` adds no loan to its struct.
@@ -580,6 +607,9 @@
    - Inside a branch or a loop, only some paths may point it elsewhere, so afterwards it may point at
      either target, and its loans stay on both. At the top of the body, the new target replaces the old one.
    - A reference parameter can't be pointed elsewhere; declare a local reference and point that instead.
+   - A reference can't be stored in what's reached through another reference, `h.node = n;` with
+     `h: &mut Holder`, since `h`'s owner wouldn't know what it borrows from then on. Static data can,
+     and so can what came from the same place: `self.at = self.at.next;`.
    - Reading never conflicts with a loan: statements run one at a time, so a value read or copied
      now is read before anything writes. Taking a `&` or passing `&x` to a call is a read.
    - Changing a value (writing, freeing, taking `&mut`, giving it away) conflicts with every other
@@ -590,17 +620,17 @@
    - Calls that run at the same time are kept apart by these same rules (see Async): two run together
      only where neither changes what the other uses.
    - Lifetimes are expressed as these relations, not as a separate kind of annotation.
-   - A reference returned by name must have the declared kind and borrow from the parameter its
-     `from<...>` names, directly or through local references.
-   - A reference read from a field, as in `return list.head;`, carries the loan of the reference it was
-     read through, and is checked against `from<...>` like a named one. Through a `&`, a `&mut` field
-     can only be read as a `&`, and an owned field read through any reference can't be given away.
+   - A reference returned by name must have the declared kind and borrow from a parameter its `from<...>`
+     or `out<...>` names, directly or through local references.
+   - A copy of a `&` read from a field, as in `n = list.head;`, borrows what the field points at, not
+     `list`. Through a `&`, a `&mut` field can only be read as a `&`, and an owned field read through any
+     reference can't be given away.
 
 ** Reference fields
    - A struct field can be a reference: `Cursor = struct { list: &mut List, at: i64 = 0 };`.
      Each value carries the loan: `c: Cursor = .{ .list = &mut list };` borrows `list` as
      `r: &mut List = &mut list;` would, until the last use of `c` or `c.list`.
-   - Returning a struct that holds a reference needs `from<...>`, like a returned reference:
+   - Returning a struct that holds a reference needs `from<...>` or `out<...>`, like a returned reference:
      `-> Cursor from<list>`. The caller's result borrows the argument passed as `list`.
    - Copying a struct reborrows its references: after `d: Cursor = c;`, `d.list` borrows `c.list`,
      so `c` is locked while `d` is still used. A `&` field copies freely; a `&mut` one is taken
@@ -772,10 +802,6 @@
     everything else apart. A lock taken in a call is held until the call commits or rolls back, as in
     a database, so no call sees a change that may still be undone. A deadlock fails one of the calls
     with `error.Deadlock`, which rolls back. (Not before something needs them.)
-
-** Generators
-  - `yields<T>` is a second kind of state machine, resumed by its caller instead of an `Io`:
-    `for (numbers(10)) |n| { ... }`. Kinds a program defines come with meta-programming.
 
 ** The `Io`
   - `std.io.Io` is an interface, as `Allocator` is: today the standard library's own, and later any

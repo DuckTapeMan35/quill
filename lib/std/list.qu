@@ -23,7 +23,7 @@ pub fn List(T: type) -> type {
         }
 
         // The items, in an owned slice exactly as long as the list
-        pub fn take(self: [Self, moves], gpa: Allocator) -> !own<[]T> {
+        pub fn take(self: [Self, moves], gpa: Allocator) -> !own<[]T> out<self> {
             try gpa.realloc(self.buffer, self.len);
             return self.buffer;
         }
@@ -32,17 +32,17 @@ pub fn List(T: type) -> type {
             return &self.buffer[0..self.len];
         }
 
-        pub fn get(self: &Self, i: i64) -> T {
+        pub fn get(self: &Self, i: i64) -> T out<self> {
             return self.items()[i];
         }
 
-        pub fn set(self: &mut Self, i: i64, item: T) -> void {
-            slots: &mut []T = &mut self.buffer[0..self.len];
-            slots[i] = item;
+        pub fn set(self: &mut Self, i: i64, item: [T, into<self>]) -> void {
+            self.check(i);
+            self.buffer[i] = item;
         }
 
         // Puts `item` at `i`, and gives back what was there
-        pub fn replace(self: &mut Self, i: i64, item: [T, moves]) -> T {
+        pub fn replace(self: &mut Self, i: i64, item: [T, moves, into<self>]) -> T out<self> {
             self.check(i);
             old: T = self.buffer.take(i);
             self.buffer.put(i, item);
@@ -58,13 +58,13 @@ pub fn List(T: type) -> type {
             try gpa.realloc(self.buffer, if (grown > n) grown else n);
         }
 
-        pub fn append(self: &mut Self, gpa: Allocator, item: [T, moves]) -> !void {
+        pub fn append(self: &mut Self, gpa: Allocator, item: [T, moves, into<self>]) -> !void {
             try self.ensure_capacity(gpa, self.len + 1);
             self.buffer.put(self.len, item);
             self.len += 1;
         }
 
-        pub fn append_slice(self: &mut Self, gpa: Allocator, more: &[]T) -> !void {
+        pub fn append_slice(self: &mut Self, gpa: Allocator, more: [&[]T, into<self>]) -> !void {
             try self.ensure_capacity(gpa, self.len + more.len);
             for (more) |x| {
                 self.buffer.put(self.len, x);
@@ -73,7 +73,7 @@ pub fn List(T: type) -> type {
         }
 
         // Puts `item` at `i`, moving the ones after it along
-        pub fn insert(self: &mut Self, gpa: Allocator, i: i64, item: [T, moves]) -> !void {
+        pub fn insert(self: &mut Self, gpa: Allocator, i: i64, item: [T, moves, into<self>]) -> !void {
             if (i != self.len) {
                 self.check(i);
             }
@@ -87,7 +87,7 @@ pub fn List(T: type) -> type {
             self.len += 1;
         }
 
-        pub fn pop(self: &mut Self) -> ?T {
+        pub fn pop(self: &mut Self) -> ?T out<self> {
             if (self.len == 0) {
                 return null;
             }
@@ -96,7 +96,7 @@ pub fn List(T: type) -> type {
         }
 
         // Takes out the item at `i`, moving the ones after it back
-        pub fn ordered_remove(self: &mut Self, i: i64) -> T {
+        pub fn ordered_remove(self: &mut Self, i: i64) -> T out<self> {
             self.check(i);
             item: T = self.buffer.take(i);
             j: i64 = i;
@@ -109,7 +109,7 @@ pub fn List(T: type) -> type {
         }
 
         // Takes out the item at `i`, putting the last one in its place
-        pub fn swap_remove(self: &mut Self, i: i64) -> T {
+        pub fn swap_remove(self: &mut Self, i: i64) -> T out<self> {
             self.check(i);
             item: T = self.buffer.take(i);
             self.len -= 1;

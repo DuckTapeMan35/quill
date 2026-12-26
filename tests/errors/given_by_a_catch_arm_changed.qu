@@ -1,0 +1,26 @@
+// error: can't write `a` while `r` borrows it
+// `r` is what `find` gave, unless one of the arms gave something else
+Bar = struct {
+    x: i64 = 0,
+};
+
+fn find(a: &Bar) -> !&Bar from<a> {
+    if (a.x == 0) {
+        return error.NotFound;
+    }
+    return a;
+}
+
+fn other(b: &Bar) -> &Bar from<b> {
+    return b;
+}
+
+fn main() -> i64 {
+    a: Bar = .{};
+    b: Bar = .{ .x = 2 };
+    r: &Bar = find(&a) catch |e| switch (e) {
+        error.NotFound => other(&b),
+    };
+    a.x = 3;
+    return r.x;
+}

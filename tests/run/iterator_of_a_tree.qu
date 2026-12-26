@@ -1,0 +1,72 @@
+// exit: 0
+// An iterator over a tree recurses with a stack of its own, of the nodes it still has to come back to.
+// The nodes are kept in one list and named by where they are in it.
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64,
+    left: ?i64 = null,
+    right: ?i64 = null,
+};
+
+Walk = struct {
+    nodes: &List(Node),
+    waiting: List(i64),
+    gpa: Allocator,
+
+    pub fn deinit(self: [~Walk, frees]) -> void {
+        self.waiting.deinit(self.gpa);
+    }
+
+    // In order: everything to the left of a node, the node, then everything to its right
+    pub fn next(self: &mut Walk) -> !?i64: std.heap.allocates {
+        at: i64 = self.waiting.pop() orelse return null;
+        n: Node = self.nodes.get(at);
+        try self.go_down(n.right);
+        return n.value;
+    }
+
+    fn go_down(self: &mut Walk, from: ?i64) -> !void: std.heap.allocates {
+        at: ?i64 = from;
+        while (at) |i| {
+            try self.waiting.append(self.gpa, i);
+            n: Node = self.nodes.get(i);
+            at = n.left;
+        }
+    }
+};
+
+fn walk(gpa: Allocator, nodes: &List(Node), root: i64) -> !Walk from<nodes, gpa>: std.heap.allocates {
+    waiting: List(i64) = try List(i64).init(gpa);
+    w: Walk = .{ .nodes = nodes, .waiting = waiting, .gpa = gpa };
+    try w.go_down(root);
+    return w;
+}
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    nodes: List(Node) = try List(Node).init(gpa);
+    try nodes.append(gpa, .{ .value = 4, .left = 1, .right = 2 });
+    try nodes.append(gpa, .{ .value = 2, .left = 3, .right = 4 });
+    try nodes.append(gpa, .{ .value = 5 });
+    try nodes.append(gpa, .{ .value = 1 });
+    try nodes.append(gpa, .{ .value = 3 });
+
+    joined: i64 = 0;
+    all: Walk = try walk(gpa, &nodes, 0);
+    while (try all.next()) |x| {
+        joined = joined * 10 + x;
+    }
+    all.deinit();
+
+    some: Walk = try walk(gpa, &nodes, 0);
+    while (try some.next()) |x| {
+        joined = joined * 10 + x;
+        if (x == 3) {
+            break;
+        }
+    }
+    some.deinit();
+    nodes.deinit(gpa);
+    return joined - 12345123;
+}

@@ -108,7 +108,6 @@ fn collect(arena: Allocator, src: []const u8, node: ts.Node, out: *std.ArrayList
 // Whether there's a space between two tokens on the same line
 fn spaced(a: Token, b: Token) bool {
     if (eql(b.kind, "comment")) return true;
-    // `while (i < n) : (i += 1)`
     if (b.is(":") and eql(b.parent, "while_statement")) return true;
     if (b.in(&.{ ",", ";", ")", "]", ":" })) return false;
     if (a.in(&.{ "(", "[", ".", ".." }) or b.is("..")) return false;
@@ -118,11 +117,9 @@ fn spaced(a: Token, b: Token) bool {
     if (b.is("}")) return !a.is("{");
     if (b.is("{")) return true;
     if (a.angle() and a.is("<") or b.angle()) return false;
-    // `f(x)`, `a[0]`, `enum(u8)`, but `if (x)`
     if (b.is("(")) return !(a.ends_value() or a.in(&.{ "enum", "union" }));
     if (b.is("[")) return !a.ends_value();
-    // `[4]u8` and `[]u8`, where a type follows
-    if (a.is("]") and eql(a.parent, "effect")) return false;
+    if (a.is("]") and (eql(a.parent, "effect") or eql(a.parent, "slice_type"))) return false;
     return true;
 }
 

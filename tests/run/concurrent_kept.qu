@@ -1,0 +1,31 @@
+// exit: 0
+// A call that reads what a list keeps references to has finished before the next one changes it
+std = @import("std");
+List = std.list.List;
+Io = std.io.Io;
+
+Node = struct {
+    value: i64 = 0,
+};
+
+fn read_later(io: Io, gpa: Allocator, l: [List(&Node), frees]) -> i64: suspends {
+    std.io.sleep(io, 50000000);
+    value: i64 = l.get(0).value;
+    l.deinit(gpa);
+    return value;
+}
+
+fn change(io: Io, n: &mut Node) -> i64: suspends {
+    std.io.sleep(io, 1000000);
+    n.value = 5;
+    return 1;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    a: Node = .{ .value = 2 };
+    l: List(&Node) = try List(&Node).init(gpa);
+    try l.append(gpa, &a);
+    seen: i64 = read_later(io, gpa, l);
+    done: i64 = change(io, &mut a);
+    return seen * 10 + done - 21;
+}

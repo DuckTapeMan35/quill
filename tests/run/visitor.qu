@@ -1,0 +1,58 @@
+// exit: 0
+// Recursion that needs no iterator: the function goes over the tree itself, and calls `visit` of whatever
+// it's given
+std = @import("std");
+
+Node = struct {
+    value: i64 = 0,
+    left: ?~*Node = null,
+    right: ?~*Node = null,
+};
+
+fn grow(gpa: Allocator, low: i64, high: i64) -> !?~*Node: std.heap.allocates {
+    if (low > high) {
+        return null;
+    }
+    middle: i64 = (low + high) / 2;
+    n: ~*Node = try gpa.create(Node);
+    n.value = middle;
+    n.left = try grow(gpa, low, middle - 1);
+    n.right = try grow(gpa, middle + 1, high);
+    return n;
+}
+
+fn cut_down(gpa: Allocator, n: [~*Node, frees]) -> void {
+    if (n.left) |l| {
+        cut_down(gpa, l);
+    }
+    if (n.right) |r| {
+        cut_down(gpa, r);
+    }
+    gpa.destroy(n);
+}
+
+fn each(V: type, n: &Node, v: &mut V) -> void {
+    if (n.left) |&l| {
+        each(V, l, v);
+    }
+    v.visit(n.value);
+    if (n.right) |&r| {
+        each(V, r, v);
+    }
+}
+
+Joined = struct {
+    digits: i64 = 0,
+
+    pub fn visit(self: &mut Joined, x: i64) -> void {
+        self.digits = self.digits * 10 + x;
+    }
+};
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    tree: ~*Node = try grow(gpa, 1, 5) orelse return 1;
+    j: Joined = .{};
+    each(Joined, &tree, &mut j);
+    cut_down(gpa, tree);
+    return j.digits - 12345;
+}

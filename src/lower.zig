@@ -281,6 +281,8 @@ const Kind = enum {
     offset,
     undefined,
     arm_return,
+    arm_break,
+    arm_continue,
     range,
     effect,
     nullable_marker,
@@ -323,6 +325,7 @@ const Lowerer = struct {
     warnings: std.ArrayList(Diagnostic) = .empty,
     fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
     kinds: std.array_hash_map.String(syntax.StructDecl) = .empty, // enums and unions, as they're declared
+    undeclared: std.array_hash_map.String(void) = .empty, // where each name that isn't declared was reported
     in_scope: std.array_hash_map.String([]const u8) = .empty, // as written -> as the compiler names it
     declared: std.array_hash_map.String(u32) = .empty, // how many declarations of each name the function has
     renamed: std.AutoArrayHashMapUnmanaged(u32, []const u8) = .empty, // where a name is declared -> its name
@@ -1139,6 +1142,7 @@ const Lowerer = struct {
                 } });
             },
             .while_statement => {
+                if (node.childByFieldName("capture")) |capture| return l.while_unwrap(out, node, capture);
                 var condition: std.ArrayList(Stmt) = .empty;
                 try l.uses.append(l.arena, .{ .condition = try l.expr(node.childByFieldName("condition").?) });
                 try condition.append(l.arena, .{ .evaluate = .{ .value = try l.expr(node.childByFieldName("condition").?) } });
@@ -1157,16 +1161,16 @@ const Lowerer = struct {
                 try out.append(l.arena, .{ .loop = .{ .condition = condition.items, .body = body.items } });
             },
             .for_statement => return l.for_statement(out, node),
-            .break_statement => {
+            .break_statement, .arm_break => {
                 if (l.loop_depth == 0) return l.report(node, "`break` outside a loop");
                 try out.append(l.arena, .loop_break);
             },
-            .continue_statement => {
+            .continue_statement, .arm_continue => {
                 if (l.loop_depth == 0) return l.report(node, "`continue` outside a loop");
                 if (l.step) |s| try out.appendSlice(l.arena, s);
                 try out.append(l.arena, .loop_continue);
             },
-            .return_statement => return l.return_statement(out, node),
+            .return_statement, .arm_return => return l.return_statement(out, node),
             .block => try out.appendSlice(l.arena, try l.block(node)),
             .switch_statement => return l.choose(out, node.namedChild(0).?, null, null),
             else => {},
@@ -1515,6 +1519,8 @@ const Lowerer = struct {
     // it borrows it with `|&r|` and `|&mut r|`. It's in scope until the caller shrinks `in_scope`.
     fn arm_capture(l: *Lowerer, out: *std.ArrayList(Stmt), subject: ts.Node, arm: ts.Node) Allocator.Error!void {
         const capture = arm.childByFieldName("capture") orelse return;
+        const name_node = capture.childByFieldName("name").?;
+        try l.introduce(name_node);
         var pattern: ?ts.Node = null;
         var count: usize = 0;
         var i: u32 = 0;
@@ -1537,8 +1543,6 @@ const Lowerer = struct {
         const inner = if (kind(subject) == .dereference_expression) subject.childByFieldName("value").? else subject;
         const named = is_path(inner) or kind(inner) == .self;
         if (!named) return l.report(subject, "to capture what a variant holds, `switch` on a name: give the value one first");
-        const name_node = capture.childByFieldName("name").?;
-        try l.introduce(name_node);
         const name = l.text(name_node);
         const read = try l.arena.create(Expr.Field);
         read.* = .{ .value = try l.expr(subject), .name = variant };
@@ -1629,7 +1633,7 @@ const Lowerer = struct {
         while (node.namedChild(i)) |arm| : (i += 1) {
             if (kind(arm) != .switch_arm) continue;
             const body = arm.childByFieldName("body").?;
-            const giving = gives and kind(body) != .block and kind(body) != .arm_return;
+            const giving = gives and kind(body) != .block and !leaves(body);
             // A capture is named as it is in the arm
             const outer = l.in_scope.count();
             if (arm.childByFieldName("capture")) |c| try l.introduce(c.childByFieldName("name").?);
@@ -1650,7 +1654,7 @@ const Lowerer = struct {
                 if (!leaves(body)) try l.report(body, "this arm gives no value, so it must leave with `return`, `break` or `continue`");
                 return l.block(body);
             },
-            .arm_return => try l.return_statement(&out, body),
+            .arm_return, .arm_break, .arm_continue => try l.statement(&out, body),
             .bare_assignment => try l.report(body, "this arm gives no value, so it can't be an assignment"),
             else => {
                 try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(body), .into = x } });
@@ -1658,6 +1662,21 @@ const Lowerer = struct {
             },
         }
         return out.items;
+    }
+
+    // `while (it.next()) |x| { ... }` is `if (it.next()) |x| { ...; continue; }`, over and over until it falls
+    // through, so all of it is the loop's condition
+    fn while_unwrap(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, capture: ts.Node) Allocator.Error!void {
+        var step: std.ArrayList(Stmt) = .empty;
+        if (node.childByFieldName("step")) |s| try l.step_of(&step, s);
+        l.loop_depth += 1;
+        defer l.loop_depth -= 1;
+        const outer = l.step;
+        l.step = step.items;
+        defer l.step = outer;
+        var condition: std.ArrayList(Stmt) = .empty;
+        try l.if_unwrap(&condition, node, capture);
+        try out.append(l.arena, .{ .loop = .{ .condition = condition.items, .body = &.{} } });
     }
 
     fn if_unwrap(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, capture: ts.Node) Allocator.Error!void {
@@ -1684,7 +1703,11 @@ const Lowerer = struct {
             .source = source,
             .kind = role,
         } });
-        try then_body.appendSlice(l.arena, try l.block(node.childByFieldName("consequence").?));
+        if (kind(node) == .while_statement) {
+            try then_body.appendSlice(l.arena, try l.block(node.childByFieldName("body").?));
+            if (l.step) |s| try then_body.appendSlice(l.arena, s);
+            try then_body.append(l.arena, .loop_continue);
+        } else try then_body.appendSlice(l.arena, try l.block(node.childByFieldName("consequence").?));
         l.in_scope.shrinkRetainingCapacity(outer);
         var else_body: std.ArrayList(Stmt) = .empty;
         try else_body.append(l.arena, .{ .none = source });
@@ -1711,7 +1734,9 @@ const Lowerer = struct {
         var else_body: std.ArrayList(Stmt) = .empty;
         try else_body.append(l.arena, .{ .none = source });
         const other = node.childByFieldName("handler").?;
-        if (!try l.given(&else_body, x, other, null)) try l.reads(&else_body, other);
+        if (leaves(other)) {
+            try l.statement(&else_body, other);
+        } else if (!try l.given(&else_body, x, other, null)) try l.reads(&else_body, other);
         try out.append(l.arena, .{ .if_else = .{
             .then_body = try l.arena.dupe(
                 Stmt,
@@ -2032,6 +2057,16 @@ const Lowerer = struct {
                 try l.literal_fields(out, l.text(value), value);
                 return out.append(l.arena, .{ .ret_value = l.text(value) });
             },
+            // `return &list.head;` borrows it under its own text
+            .borrow_expression => if (try l.path_of(value.childByFieldName("value").?)) |x| {
+                try l.index_reads(out, value.childByFieldName("value").?);
+                try out.append(l.arena, .{ .borrow = .{
+                    .ref = l.text(value),
+                    .target = x,
+                    .exclusive = kind(value.namedChild(0).?) == .mutable,
+                } });
+                return out.append(l.arena, .{ .ret_value = l.text(value) });
+            },
             .orelse_expression => {
                 try l.fallback(out, l.text(value), value, null);
                 return out.append(l.arena, .{ .ret_value = l.text(value) });
@@ -2082,7 +2117,7 @@ const Lowerer = struct {
                     return c;
                 }
                 switch (kind(handler)) {
-                    .block => c.on_error = .{ .handle = try l.block(handler) },
+                    .block, .arm_return, .arm_break, .arm_continue => c.on_error = .{ .handle = try l.arm_body(handler, null) },
                     .call_expression => {
                         var temporaries: std.ArrayList(Stmt) = .empty;
                         const replacement = try l.arena.create(Call);
@@ -2154,7 +2189,7 @@ const Lowerer = struct {
             try out.append(l.arena, .{
                 .errors = errors,
                 .body = try l.arm_body(body, target),
-                .gives = kind(body) != .block and kind(body) != .arm_return and kind(body) != .bare_assignment,
+                .gives = kind(body) != .block and !leaves(body) and kind(body) != .bare_assignment,
             });
         }
         return out.items;
@@ -2178,7 +2213,7 @@ const Lowerer = struct {
         var out: std.ArrayList(Stmt) = .empty;
         switch (kind(body)) {
             .block => return l.block(body),
-            .arm_return => try l.return_statement(&out, body),
+            .arm_return, .arm_break, .arm_continue => try l.statement(&out, body),
             .bare_assignment => try l.assignment(&out, body),
             else => {
                 try l.uses.append(l.arena, .{ .statement = try l.expr(body) });
@@ -2235,6 +2270,7 @@ const Lowerer = struct {
                 const method = l.text(callee.childByFieldName("field").?);
                 const name = l.text(object);
                 const v = try l.value_var(object) orelse {
+                    if (kind(object) == .identifier and !try l.check_declared(object)) return null;
                     try l.report(object, try std.fmt.allocPrint(l.arena, "can't tell the type of `{s}`", .{name}));
                     return null;
                 };
@@ -2526,16 +2562,24 @@ const Lowerer = struct {
         if (!l.builtins.contains(name)) try l.builtin(if (taking) .{
             .name = name,
             .params = try l.arena.dupe(Param, &.{ items, index }),
-            .returns = value,
+            .returns = try std.mem.concat(
+                l.arena,
+                Effect,
+                &.{ value, try l.effect_list(&.{.{
+                    .name = "out",
+                    .args = &.{"items"},
+                }}) },
+            ),
             .builtin = .{ .take = item },
         } else .{
             .name = name,
             .params = try l.arena.dupe(Param, &.{ items, index, .{
                 .name = "item",
-                .effects = if (l.cleaned_up(item)) try std.mem.concat(l.arena, Effect, &.{
+                .effects = try std.mem.concat(l.arena, Effect, &.{
                     value,
-                    &.{.{ .name = "moves" }},
-                }) else value,
+                    try l.effect_list(&.{.{ .name = "into", .args = &.{"items"} }}),
+                    if (l.cleaned_up(item)) &.{.{ .name = "moves" }} else &.{},
+                }),
             } }),
             .builtin = .{ .put = item },
         });
@@ -3092,9 +3136,26 @@ const Lowerer = struct {
         }
     }
 
+    fn check_declared(l: *Lowerer, node: ts.Node) Allocator.Error!bool {
+        const name = l.modules.text(node);
+        const m = l.modules.of(node);
+        if (l.in_scope.contains(name) or l.subst.contains(name)) return true;
+        if (m.decls.contains(name) or m.imports.contains(name) or l.types.contains(name)) return true;
+        // A type can be given too: `gpa.create(i64)`
+        if (syntax.int_types.has(name) or eql_any(name, &.{ "f64", "f32", "bool", "void", syntax.allocator_type })) return true;
+        // What's looked at more than once is said once
+        const said = try std.fmt.allocPrint(l.arena, "{x}:{d}", .{ @intFromPtr(m), node.startByte() });
+        if ((try l.undeclared.getOrPut(l.arena, said)).found_existing) return false;
+        try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` isn't declared", .{name}));
+        return false;
+    }
+
     fn expr(l: *Lowerer, node: ts.Node) Allocator.Error!Expr {
         switch (kind(node)) {
-            .identifier, .self => return .{ .name = l.text(node) },
+            .identifier, .self => {
+                _ = try l.check_declared(node);
+                return .{ .name = l.text(node) };
+            },
             .integer => return .{ .literal = .{ .integer = l.text(node) } },
             .float => return .{ .literal = .{ .float = l.text(node) } },
             .builtin_call => {
@@ -3138,6 +3199,7 @@ const Lowerer = struct {
                 return .{ .unary = negated };
             },
             .null => return .{ .literal = .null },
+            .error_value => return .{ .other = &.{} },
             .enum_literal => return .{ .literal = .{ .tag = .{ .name = l.text(node.childByFieldName("name").?) } } },
             .parenthesized_expression => return l.expr(node.namedChild(0).?),
             .field_expression => {
@@ -3222,12 +3284,16 @@ const Lowerer = struct {
             .switch_expression => return l.choice(node, true),
             .if_expression => {
                 const yes = try l.arena.dupe(Expr, &.{.{ .literal = .{ .boolean = true } }});
+                const outer = l.in_scope.count();
+                if (node.childByFieldName("capture")) |held| try l.introduce(held.childByFieldName("name").?);
+                const given_then = try l.expr(node.childByFieldName("consequence").?);
+                l.in_scope.shrinkRetainingCapacity(outer);
                 const c = try l.arena.create(Expr.Choice);
                 c.* = .{
                     .value = try l.expr(node.childByFieldName("condition").?),
                     .from_if = true,
                     .arms = try l.arena.dupe(Expr.Choice.Arm, &.{
-                        .{ .patterns = yes, .gives = try l.expr(node.childByFieldName("consequence").?) },
+                        .{ .patterns = yes, .gives = given_then },
                         .{ .patterns = &.{}, .gives = try l.expr(node.childByFieldName("alternative").?) },
                     }),
                 };
@@ -3235,9 +3301,11 @@ const Lowerer = struct {
             },
             .orelse_expression => {
                 const either = try l.arena.create(Expr.Fallback);
+                const other = node.childByFieldName("handler").?;
                 either.* = .{
                     .value = try l.expr(node.childByFieldName("value").?),
-                    .other = try l.expr(node.childByFieldName("handler").?),
+                    // One that leaves gives nothing, and is lowered as a statement of its own
+                    .other = if (leaves(other)) .{ .other = &.{} } else try l.expr(other),
                 };
                 return .{ .fallback = either };
             },
@@ -3443,13 +3511,14 @@ const Lowerer = struct {
         return if (found == .bundle) found.bundle else null;
     }
 
-    // `T` given `~File` is `own<File>`
+    // `T` given `~File` is `own<File>`, and given `&File` it's `ref<File>`
     fn effect(l: *Lowerer, node: ts.Node) Allocator.Error!Effect {
         const e = try l.written_effect(node);
         if (e.args.len == 0 and std.mem.startsWith(u8, e.name, "~")) return .{
             .name = "own",
             .args = try l.arena.dupe([]const u8, &.{e.name[1..]}),
         };
+        if (e.args.len == 0 and std.mem.startsWith(u8, e.name, "&")) return (try l.item_effects(e.name))[0];
         return e;
     }
 
@@ -3517,7 +3586,7 @@ const Lowerer = struct {
                     continue;
                 };
                 const written = l.text(arg);
-                try args.append(l.arena, if (eql(name, "from") or kind(arg) != .effect)
+                try args.append(l.arena, if (eql_any(name, &.{ "from", "out", "into" }) or kind(arg) != .effect)
                     written
                 else if (eql(name, "undo"))
                     try l.undo_named(arg)
@@ -3666,7 +3735,7 @@ fn is_path(node: ts.Node) bool {
 
 fn breaks(node: ts.Node) bool {
     switch (kind(node)) {
-        .break_statement => return true,
+        .break_statement, .arm_break => return true,
         .while_statement, .for_statement => return false,
         else => {},
     }
@@ -3680,7 +3749,13 @@ fn breaks(node: ts.Node) bool {
 // Whether a block always ends by leaving, with `return`, `break` or `continue`, or branches that all do
 fn leaves(node: ts.Node) bool {
     switch (kind(node)) {
-        .return_statement, .break_statement, .continue_statement, .arm_return => return true,
+        .return_statement,
+        .break_statement,
+        .continue_statement,
+        .arm_return,
+        .arm_break,
+        .arm_continue,
+        => return true,
         .block => {
             var last: ?ts.Node = null;
             var i: u32 = 0;

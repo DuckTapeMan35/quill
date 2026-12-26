@@ -1,0 +1,28 @@
+// error: can't write `a` while `l` borrows it
+// What `add` keeps goes to the list `w` has a reference to
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+Adder = struct {
+    list: &mut List(&Node),
+};
+
+fn add(w: &mut Adder, gpa: Allocator, n: [&Node, into<w>]) -> !void: std.heap.allocates {
+    try w.list.append(gpa, n);
+}
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    a: Node = .{ .value = 1 };
+    l: List(&Node) = try List(&Node).init(gpa);
+    w: Adder = .{ .list = &mut l };
+    try add(&mut w, gpa, &a);
+    a.value = 2;
+    n: i64 = l.get(0).value;
+    l.deinit(gpa);
+    return n;
+}

@@ -1,0 +1,18 @@
+// error: `h.node` would borrow `b`, but it's reached through `h`, whose owner wouldn't know
+// errors: 2
+Node = struct {
+    value: i64 = 0,
+};
+
+Holder = struct {
+    node: &Node,
+};
+
+fn fill(h: &mut Holder) -> void {
+    b: Node = .{ .value = 77 };
+    h.node = &b;
+}
+
+fn fill_with(h: &mut Holder, n: &Node) -> void {
+    h.node = n;
+}

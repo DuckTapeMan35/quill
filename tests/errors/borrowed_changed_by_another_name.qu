@@ -1,0 +1,17 @@
+// error: can't write `u` while `r` borrows it
+// `u` and `t` are one value
+std = @import("std");
+
+Tree = struct {
+    value: i64 = 0,
+};
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    t: ~*Tree = try gpa.create(Tree);
+    r: &Tree = &t;
+    u: ~*Tree = t;
+    u.value = 5;
+    n: i64 = r.value;
+    gpa.destroy(u);
+    return n;
+}

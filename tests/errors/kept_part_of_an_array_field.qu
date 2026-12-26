@@ -1,0 +1,22 @@
+// error: can't write `n` while `l` borrows it
+// A `&[]u8` can point into `n`, whose `text` is an array
+std = @import("std");
+List = std.list.List;
+
+Name = struct {
+    text: [4]u8,
+};
+
+fn add(l: &mut List(&[]u8), gpa: Allocator, n: [&Name, into<l>]) -> !void: std.heap.allocates {
+    try l.append(gpa, &n.text[0..2]);
+}
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    n: Name = .{ .text = .{ 'a', 'b', 'c', 'd' } };
+    l: List(&[]u8) = try List(&[]u8).init(gpa);
+    try add(&mut l, gpa, &n);
+    n.text[0] = 'x';
+    c: u8 = l.get(0)[0];
+    l.deinit(gpa);
+    return @intCast(c);
+}

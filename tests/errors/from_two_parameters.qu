@@ -1,0 +1,28 @@
+// error: can't pass `arena` to `std.heap.Arena.deinit` while `b.gpa` borrows it
+// The bag borrows from everything `from` names
+std = @import("std");
+
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+Bag = struct {
+    of: &Node,
+    gpa: Allocator,
+};
+
+fn bag(gpa: Allocator, n: &Node) -> Bag from<n, gpa> {
+    return .{ .of = n, .gpa = gpa };
+}
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    n: Node = .{};
+    arena: std.heap.Arena = try std.heap.Arena.init(gpa);
+    b: Bag = bag(arena.allocator(), &n);
+    arena.deinit();
+    m: ~*Node = try b.gpa.create(Node);
+    v: i64 = m.value;
+    b.gpa.destroy(m);
+    return v;
+}

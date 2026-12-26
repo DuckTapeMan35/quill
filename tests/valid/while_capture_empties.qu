@@ -1,0 +1,77 @@
+// After `while (maybe) |x|`, what it looked at is null, so there's nothing left of it to free
+std = @import("std");
+List = std.list.List;
+
+fn free_all(gpa: Allocator, all: &mut List(~[]u8)) -> void {
+    while (all.pop()) |p| {
+        gpa.free(p);
+    }
+}
+
+// A stop halfway leaves the rest to free
+fn free_until(gpa: Allocator, first: [?~[]u8, frees], other: ?i64) -> void {
+    left: ?i64 = other;
+    while (left) |n| : (left = null) {
+        if (n == 3) {
+            break;
+        }
+    }
+    if (first) |p| {
+        gpa.free(p);
+    }
+}
+
+Cursor = struct {
+    at: ?&Item,
+};
+
+Item = struct {
+    value: i64,
+    next: ?&Item = null,
+};
+
+fn total(first: &Item) -> i64 {
+    sum: i64 = first.value;
+    c: Cursor = .{ .at = first };
+    while (c.at) |item| {
+        sum += item.value;
+        c.at = item.next;
+    }
+    return sum;
+}
+
+// What a loop borrows can be freed on the way out of the function, where the loop doesn't go on
+fn has(gpa: Allocator, wanted: i64) -> !bool: std.heap.allocates {
+    items: ~[]i64 = try gpa.alloc(i64, 2);
+    for (items) |&mut x| {
+        x.* = 1;
+    }
+    view: &[]i64 = &items;
+    i: i64 = 0;
+    while (i < 2) : (i += 1) {
+        if (view[i] == wanted) {
+            gpa.free(items);
+            return true;
+        }
+    }
+    gpa.free(items);
+    return false;
+}
+
+// `r` is new in each pass, so what it borrowed in the one before doesn't matter
+fn borrowed_each_pass(first: ?i64) -> i64 {
+    left: ?i64 = first;
+    n: i64 = 0;
+    seen: i64 = 0;
+    while (left) |x| {
+        if (x > 0) {
+            r: &i64 = &n;
+            seen += r.*;
+        }
+        if (x > 1) {
+            n = 2;
+        }
+        left = null;
+    }
+    return seen;
+}

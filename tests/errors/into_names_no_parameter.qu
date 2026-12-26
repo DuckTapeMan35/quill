@@ -1,0 +1,7 @@
+// error: `into<m>` names no parameter of `f`
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+fn f(n: [&Node, into<m>]) -> void {}

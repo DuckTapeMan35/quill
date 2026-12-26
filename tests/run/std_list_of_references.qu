@@ -1,0 +1,132 @@
+// exit: 0
+// A list of references: what goes in and out borrows the nodes, so the list can go before them
+std = @import("std");
+List = std.list.List;
+AutoHashMap = std.hash_map.AutoHashMap;
+
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+Cursor = struct {
+    at: &Node,
+    steps: i64 = 0,
+};
+
+fn add_both(l: &mut List(&Node), gpa: Allocator, n: [&Node, into<l>]) -> !void: std.heap.allocates {
+    try l.append(gpa, n);
+    if (n.next) |m| {
+        try l.append(gpa, m);
+    }
+}
+
+fn add_all(l: &mut List(&Node), gpa: Allocator, all: [&[]Node, into<l>]) -> !void: std.heap.allocates {
+    for (all) |&n| {
+        try l.append(gpa, n);
+    }
+}
+
+fn move_last(a: &mut List(&Node), b: [&mut List(&Node), into<a>], gpa: Allocator) -> !void: std.heap.allocates {
+    if (b.pop()) |n| {
+        try a.append(gpa, n);
+    }
+}
+
+fn first(l: &List(Cursor)) -> Cursor out<l> {
+    return l.get(0);
+}
+
+fn point(c: &mut Cursor, n: [&Node, into<c>]) -> void {
+    c.at = n;
+    c.steps += 1;
+}
+
+fn lists(gpa: Allocator) -> !i64: std.heap.allocates {
+    a: Node = .{ .value = 1 };
+    b: Node = .{ .value = 2, .next = &a };
+    c: Node = .{ .value = 3 };
+    l: List(&Node) = try List(&Node).init_capacity(gpa, 1);
+    try add_both(&mut l, gpa, &b);
+    try l.insert(gpa, 1, &c);
+    l.set(0, &c);
+    old: &Node = l.replace(0, &b);
+    second: &Node = l.get(1);
+    removed: &Node = l.ordered_remove(0);
+    swapped: &Node = l.swap_remove(0);
+    last: &Node = l.pop() orelse &b;
+    l.deinit(gpa);
+    // The list is gone, and the nodes aren't
+    seen: i64 = old.value * 10000 + second.value * 1000 + removed.value * 100 + swapped.value * 10 + last.value;
+    a.value = 9;
+    return seen - 33231;
+}
+
+fn many(gpa: Allocator) -> !i64: std.heap.allocates {
+    all: [3]Node = .{ .{ .value = 1 }, .{ .value = 2 }, .{ .value = 3 } };
+    l: List(&Node) = try List(&Node).init(gpa);
+    try add_all(&mut l, gpa, &all);
+    more: List(&Node) = try List(&Node).init(gpa);
+    try more.append_slice(gpa, l.items());
+    try move_last(&mut more, &mut l, gpa);
+    l.deinit(gpa);
+    total: i64 = 0;
+    kept: ~[]&Node = try more.take(gpa);
+    for (kept) |n| {
+        total = total * 10 + n.value;
+    }
+    gpa.free(kept);
+    return total - 1233;
+}
+
+fn structs(gpa: Allocator) -> !i64: std.heap.allocates {
+    a: Node = .{ .value = 4 };
+    b: Node = .{ .value = 5 };
+    l: List(Cursor) = try List(Cursor).init(gpa);
+    try l.append(gpa, .{ .at = &a, .steps = 3 });
+    c: Cursor = first(&l);
+    l.deinit(gpa);
+    seen: i64 = c.at.value;
+    point(&mut c, &b);
+    return seen * 100 + c.at.value * 10 + c.steps - 454;
+}
+
+fn maps(gpa: Allocator) -> !i64: std.heap.allocates {
+    a: Node = .{ .value = 6 };
+    b: Node = .{ .value = 7 };
+    m: AutoHashMap(i64, &Node) = try AutoHashMap(i64, &Node).init(gpa);
+    try m.put(gpa, 1, &a);
+    old: ?&Node = try m.fetch_put(gpa, 1, &b);
+    got: &Node = m.get(1) orelse &a;
+    gone: &Node = m.fetch_remove(1) orelse &a;
+    m.deinit(gpa);
+    was: &Node = old orelse &b;
+    return was.value * 100 + got.value * 10 + gone.value - 677;
+}
+
+// References to static text last as long as the program, so this borrows nothing
+fn words(gpa: Allocator) -> !List(&[]u8): std.heap.allocates {
+    l: List(&[]u8) = try List(&[]u8).init(gpa);
+    try l.append(gpa, "one");
+    try l.append(gpa, "three");
+    return l;
+}
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    w: List(&[]u8) = try words(gpa);
+    length: i64 = w.get(0).len + w.get(1).len;
+    w.deinit(gpa);
+    if (try lists(gpa) != 0) {
+        return 1;
+    }
+    if (try many(gpa) != 0) {
+        return 2;
+    }
+    if (try structs(gpa) != 0) {
+        return 3;
+    }
+    if (try maps(gpa) != 0) {
+        return 4;
+    }
+    return length - 8;
+}

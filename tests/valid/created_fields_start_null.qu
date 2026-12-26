@@ -1,0 +1,22 @@
+// What `create` makes starts with its fields' defaults, so a `?` one that's owned can be given a value
+std = @import("std");
+
+One = struct {
+    x: i64 = 0,
+};
+
+Two = struct {
+    a: ?~*One = null,
+    b: ?~*One = null,
+};
+
+fn fine(gpa: Allocator) -> !void: std.heap.allocates {
+    t: ~*Two = try gpa.create(Two);
+    gpa.destroy(t);
+}
+
+fn filled(gpa: Allocator) -> !~*Two: std.heap.allocates {
+    t: ~*Two = try gpa.create(Two);
+    t.a = try gpa.create(One);
+    return t;
+}

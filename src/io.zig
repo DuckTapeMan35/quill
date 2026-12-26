@@ -119,8 +119,12 @@ const System = struct {
             .if_else => |b| return merge(try s.block(b.then_body, path), try s.block(b.else_body, path)),
             // Every pass but the first may run after `io` done by the one before
             .loop => |l| {
-                const inside: Path = .{ .done = path.done orelse s.first_io(l.body, FnDecl.does_io) };
-                _ = try s.block(l.body, inside);
+                const lasting = s.lasting_in(l.condition, s.fns.len) or s.lasting_in(l.body, s.fns.len);
+                const inside: Path = .{ .done = path.done orelse if (lasting)
+                    s.first_io(l.condition, FnDecl.does_io) orelse s.first_io(l.body, FnDecl.does_io)
+                else
+                    null };
+                if (try s.block(l.condition, inside)) |tested| _ = try s.block(l.body, tested);
                 return inside;
             },
             .ret_error, .ret_caught => {
@@ -190,7 +194,7 @@ const System = struct {
                 .call => |c| s.lasting_call(c, depth),
                 .let_call => |let| s.lasting_call(let.call, depth),
                 .if_else => |b| s.lasting_in(b.then_body, depth) or s.lasting_in(b.else_body, depth),
-                .loop => |l| s.lasting_in(l.body, depth),
+                .loop => |l| s.lasting_in(l.condition, depth) or s.lasting_in(l.body, depth),
                 else => false,
             };
             if (lasting) return true;
@@ -217,7 +221,7 @@ const System = struct {
                 .call => |c| s.call_io(c, does),
                 .let_call => |let| s.call_io(let.call, does),
                 .if_else => |b| s.first_io(b.then_body, does) orelse s.first_io(b.else_body, does),
-                .loop => |l| s.first_io(l.body, does),
+                .loop => |l| s.first_io(l.condition, does) orelse s.first_io(l.body, does),
                 else => null,
             };
             if (found) |name| return name;

@@ -1,0 +1,21 @@
+// error: `w.list` would borrow `n`, but it's reached through `w`, whose owner wouldn't know
+// errors: 2
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+Adder = struct {
+    list: &mut List(&Node),
+};
+
+fn add(w: &mut Adder, gpa: Allocator, n: [&Node, into<w>]) -> !void: std.heap.allocates {
+    try w.list.append(gpa, n);
+}
+
+fn outer(w: &mut Adder, gpa: Allocator, n: &Node) -> !void: std.heap.allocates {
+    try add(w, gpa, n);
+}

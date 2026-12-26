@@ -1,0 +1,22 @@
+// exit: 69
+// A pass can't lend its own copy of an item or a counter to a call that runs alongside the next pass,
+// which has a copy in the same place, so these run in order
+std = @import("std");
+Io = std.io.Io;
+
+fn add(io: Io, x: &mut i64, n: &i64) -> void: suspends {
+    std.io.sleep(io, 1000000);
+    x.* += n.*;
+}
+
+fn main(io: Io) -> i64: suspends {
+    a: [3]i64 = .{ 1, 2, 3 };
+    for (a, 0..) |&mut x, i| {
+        add(io, x, &i);
+    }
+    b: [3]i64 = .{ 10, 20, 30 };
+    for (a, b) |&mut x, y| {
+        add(io, x, &y);
+    }
+    return a[0] + a[1] + a[2];
+}

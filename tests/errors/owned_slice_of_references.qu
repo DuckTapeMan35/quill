@@ -1,9 +1,9 @@
-// error: `items` is an owned slice of references, which isn't built yet
+// error: `items` is an owned slice of `&mut` references, and only `&` ones can be kept in one yet
 // errors: 2
 Bar = struct {
     x: i64 = 0,
 };
 
-fn close(alloc: Allocator, items: [own<[]&Bar>, frees]) -> void {
+fn close(alloc: Allocator, items: [own<[]&mut Bar>, frees]) -> void {
     alloc.free(items);
 }

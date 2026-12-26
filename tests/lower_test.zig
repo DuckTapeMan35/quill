@@ -356,7 +356,7 @@ test "both forms of catch" {
 
 test "local references, reads and writes" {
     try expect_body(
-        \\fn f() -> void {
+        \\fn f(bar: &mut Bar) -> void {
         \\    m: &mut Bar = &mut bar;
         \\    m.x = bar.y + 1;
         \\}
@@ -489,7 +489,7 @@ test "fields of a literal are given their values one by one" {
 
 test "assigning a call replaces the value with the call's" {
     try expect_body(
-        \\fn f() -> !void {
+        \\fn f(b: own<*Bar>, n: i64) -> !void {
         \\    b = try alloc(n);
         \\}
     , &.{
@@ -520,7 +520,7 @@ test "~T is own<T>, and a struct can have effects" {
 }
 
 test "a borrow given to a field makes the field a reference" {
-    try expect_body("fn f() -> void { c: Cursor = .{ .list = &mut list.head, .at = 1 }; }", &.{
+    try expect_body("fn f(list: &mut List) -> void { c: Cursor = .{ .list = &mut list.head, .at = 1 }; }", &.{
         .{ .build = "c" },
         .{ .borrow = .{ .ref = "c.list", .target = "list", .exclusive = true } },
     });
@@ -639,8 +639,8 @@ test "a reference receiver is passed on as it is" {
     });
 }
 
-test "a method call needs the receiver's type" {
-    try expect_lowering_error("fn f() -> void { bar.deinit(); }", "test.qu:1:18: can't tell the type of `bar`");
+test "a method call needs a receiver that's declared" {
+    try expect_lowering_error("fn f() -> void { bar.deinit(); }", "test.qu:1:18: `bar` isn't declared");
 }
 
 test "a method must exist" {

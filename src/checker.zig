@@ -197,12 +197,21 @@ fn return_kind(f: *const FnDecl) ?Arg.Kind {
     return null;
 }
 
-fn from_index(f: *const FnDecl) ?usize {
-    const from = find_effect(f.returns, "from") orelse return null;
-    for (f.params, 0..) |p, i| {
-        if (std.mem.eql(u8, p.name, from.args[0])) return i;
-    }
-    return null;
+// What a returned reference may borrow from: `from<list>` is `list`, and `out<list>` what it holds
+const Lender = struct { param: usize, held: bool };
+
+fn lenders(arena: Allocator, f: *const FnDecl) Allocator.Error![]const Lender {
+    var out: std.ArrayList(Lender) = .empty;
+    for (f.returns) |e| if (lends(e)) for (e.args) |name| {
+        for (f.params, 0..) |p, i| {
+            if (std.mem.eql(u8, p.name, name)) try out.append(arena, .{ .param = i, .held = std.mem.eql(u8, e.name, "out") });
+        }
+    };
+    return out.items;
+}
+
+fn lends(e: Effect) bool {
+    return std.mem.eql(u8, e.name, "from") or std.mem.eql(u8, e.name, "out");
 }
 
 fn ref_text(kind: Arg.Kind) []const u8 {
@@ -231,6 +240,7 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, machines: []
             .diagnostics = &diagnostics,
         };
         try c.check_signature();
+        try c.check_into();
         try io.check_staged(arena, f, &diagnostics);
         try io.check_waits(arena, f, &diagnostics);
         if (f.body != null) {
@@ -254,6 +264,7 @@ const Checker = struct {
     self: *const FnDecl,
     diagnostics: *std.ArrayList(Diagnostic),
     local_refs: std.array_hash_map.String(LocalRef) = .empty,
+    unwritten: std.array_hash_map.String([]const Effect) = .empty, // what captures and calls give, by name
     here: Paths = &.{}, // every path reaching the statement being checked
     remaining: std.ArrayList([]const Stmt) = .empty, // per enclosing block, from the statement being checked on
     muted: bool = false, // while a loop's passes are repeated to find its fixpoint
@@ -295,20 +306,47 @@ const Checker = struct {
             }
             try c.require_live(env, x, "returning it");
             if (owned and !try c.one_item(x)) try c.consume(&env, x, .moved);
-            if (from_index(f)) |i| for (try c.refs_under(x)) |k| {
-                const from = f.params[i].name;
-                if (c.lends_from(k, from)) continue;
-                const what = k[x.len + 1 ..];
-                try c.report(
-                    if (std.mem.eql(u8, what, syntax.allocator_state))
-                        try c.print("the returned allocator doesn't borrow from `{s}`, but `{s}` returns one from `{s}`", .{ from, f.name, from })
-                    else
-                        try c.print("the returned `{s}` doesn't borrow from `{s}`, but `{s}` returns a reference from `{s}`", .{ what, from, f.name, from }),
-                    null,
-                );
-            };
+            try c.check_returned_refs(x);
         }
         try c.check_success_exit(env);
+    }
+
+    // What's in a returned value may be borrowed only from what the return names
+    fn check_returned_refs(c: *Checker, x: []const u8) Allocator.Error!void {
+        const f = c.self;
+        const from = try lenders(c.arena, f);
+        // The signature already says so when there's always one
+        if (from.len == 0 and try c.returns_ref()) return;
+        for (try c.refs_under(x)) |k| {
+            const held = try c.held_by(k);
+            if (held.len == 0 or c.lasts(k) or try c.is_lent(k)) continue;
+            const place = short_name(k);
+            const names = try c.lender_names();
+            if (std.mem.eql(u8, k[@min(x.len + 1, k.len)..], syntax.allocator_state)) {
+                try c.report(
+                    try c.print("the returned allocator doesn't borrow from {s}, but `{s}` returns one from {s}", .{ names, f.name, names }),
+                    null,
+                );
+            } else if (from.len > 0) {
+                const what = if (place.len > x.len) place[x.len + 1 ..] else x;
+                try c.report(try c.print(
+                    "the returned `{s}` doesn't borrow from {s}, but `{s}` returns a reference from {s}",
+                    .{ what, names, f.name, names },
+                ), null);
+            } else {
+                const lender = short_name(held[0]);
+                try c.report(
+                    if (place.len > x.len)
+                        try c.print("`{s}` returns `{s}`, where `{s}` borrows `{s}`, but doesn't say so", .{ f.name, x, place, lender })
+                    else
+                        try c.print("`{s}` returns `{s}`, which borrows `{s}`, but doesn't say so", .{ f.name, x, lender }),
+                    if (is_param(f, root(lender)))
+                        "name the parameter it borrows from: `from<list>`, or `out<list>` for what `list` holds"
+                    else
+                        try c.print("`{s}` is gone once `{s}` returns, so nothing returned can borrow it", .{ root(lender), f.name }),
+                );
+            }
+        }
     }
 
     fn check_returned_ref(c: *Checker, x: []const u8, held: Arg.Kind) Allocator.Error!void {
@@ -337,18 +375,43 @@ const Checker = struct {
             try c.print("`{s}` is a `&mut` read through `{s}`, which is only `&`", .{ field.path, r }),
             try c.make_mut_help(r),
         );
-        if (fields.len > 0) try c.check_borrows_from(x, r);
+        for (fields) |field| try c.check_borrows_from(field.path, r);
     }
 
     fn check_borrows_from(c: *Checker, x: []const u8, r: []const u8) Allocator.Error!void {
         const f = c.self;
-        const from = f.params[from_index(f) orelse return].name;
-        if (c.lasts(r)) return;
-        if (std.mem.eql(u8, r, from) or (c.local_refs.contains(r) and c.lends_from(r, from))) return;
+        const from = try lenders(c.arena, f);
+        if (from.len == 0 or c.lasts(r) or try c.is_lent(x)) return;
+        const names = try c.lender_names();
+        const only_held = for (from) |l| {
+            if (!l.held) break false;
+        } else true;
         try c.report(
-            try c.print("`{s}` doesn't borrow from `{s}`, but `{s}` returns a reference from `{s}`", .{ x, from, f.name, from }),
+            if (only_held)
+                try c.print("`{s}` isn't something {s} holds, but `{s}` returns what {s} holds", .{ x, names, f.name, names })
+            else
+                try c.print("`{s}` doesn't borrow from {s}, but `{s}` returns a reference from {s}", .{ x, names, f.name, names }),
             null,
         );
+    }
+
+    // Whether everything the reference at `x` may point at is lent by a parameter the return names
+    fn is_lent(c: *Checker, x: []const u8) Allocator.Error!bool {
+        const from = try lenders(c.arena, c.self);
+        for (try c.held_by(x)) |t| {
+            for (from) |l| {
+                if (try c.traced(&.{t}, c.self.params[l.param].name, l.held)) break;
+            } else return false;
+        }
+        return true;
+    }
+
+    fn lender_names(c: *Checker) Allocator.Error![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (try lenders(c.arena, c.self), 0..) |l, i| {
+            try out.print(c.arena, "{s}`{s}`", .{ if (i > 0) " or " else "", c.self.params[l.param].name });
+        }
+        return out.items;
     }
 
     fn check_signature(c: *Checker) Allocator.Error!void {
@@ -360,29 +423,55 @@ const Checker = struct {
             if (r.kind == .ref_mut) kind = .ref_mut;
         }
         const help = "name the reference parameter it borrows from, e.g. `-> &Item from<list>`";
-        const from = find_effect(f.returns, "from") orelse {
+        for (f.returns) |e| {
+            if (lends(e)) break;
+        } else {
+            // What a list's items or a pointer that may be null borrow, if anything, is seen where it's returned
+            if (f.builtin != null or (f.body != null and !try c.returns_ref())) return;
             if (has_effect(f.returns, syntax.allocator_type)) return c.report(
                 try c.print("`{s}` returns an allocator, which refers to what allocates, but doesn't say what it borrows from", .{f.name}),
                 "name the reference parameter it borrows from, or return `static<Allocator>` for one that's there for the whole run",
             );
             const what = if (return_kind(f) != null) "a reference" else "a struct holding a reference";
             return c.report(try c.print("`{s}` returns {s} but doesn't say what it borrows from", .{ f.name, what }), help);
+        }
+        for (f.returns) |e| if (lends(e)) for (e.args) |name| {
+            if (!is_param(f, name)) return c.report(
+                try c.print("`{s}<{s}>` names no parameter of `{s}`", .{ e.name, name, f.name }),
+                help,
+            );
         };
-        const i = from_index(f) orelse {
-            return c.report(try c.print("`from<{s}>` names no parameter of `{s}`", .{ from.args[0], f.name }), help);
+        for (try lenders(c.arena, f)) |lender| if (!lender.held) {
+            const p = f.params[lender.param];
+            switch (param_kind(p)) {
+                // A value that holds references, like an allocator, lends what they borrow
+                .value => if ((try c.ref_fields(p.effects, p.name)).len == 0) try c.report(
+                    try c.print("`from<{s}>` must name a reference parameter, but `{s}` is passed by value", .{ p.name, p.name }),
+                    "a returned reference can only borrow from what the caller lent",
+                ),
+                .ref => if (kind == .ref_mut) try c.report(
+                    try c.print("`{s}` returns `&mut` from `{s}`, which is only borrowed with `&`", .{ f.name, p.name }),
+                    try c.print("make `{s}` a `&mut` parameter, or return `&`", .{p.name}),
+                ),
+                .ref_mut => {},
+            }
         };
-        const p = f.params[i];
-        switch (param_kind(p)) {
-            // A value that holds references, like an allocator, lends what they borrow
-            .value => if ((try c.ref_fields(p.effects, p.name)).len == 0) try c.report(
-                try c.print("`from<{s}>` must name a reference parameter, but `{s}` is passed by value", .{ p.name, p.name }),
-                "a returned reference can only borrow from what the caller lent",
-            ),
-            .ref => if (kind == .ref_mut) try c.report(
-                try c.print("`{s}` returns `&mut` from `{s}`, which is only borrowed with `&`", .{ f.name, p.name }),
-                try c.print("make `{s}` a `&mut` parameter, or return `&`", .{p.name}),
-            ),
-            .ref_mut => {},
+    }
+
+    // Whether what this returns always has a reference in it: a list may be empty, and a `?&Node` null
+    fn returns_ref(c: *Checker) Allocator.Error!bool {
+        for (try c.ref_fields(c.self.returns, "result")) |r| if (!r.maybe) return true;
+        return false;
+    }
+
+    fn check_into(c: *Checker) Allocator.Error!void {
+        const f = c.self;
+        for (f.params) |p| {
+            const into = find_effect(p.effects, "into") orelse continue;
+            for (into.args) |name| if (!is_param(f, name)) try c.report(
+                try c.print("`into<{s}>` names no parameter of `{s}`", .{ name, f.name }),
+                "name the parameter it's kept in, e.g. `item: [&Item, into<list>]`",
+            );
         }
     }
 
@@ -442,7 +531,8 @@ const Checker = struct {
                 } else env.drop(items);
             },
             // For the effects system; what an expression reads is in the statements around it
-            .evaluate, .choose => {},
+            .choose => {},
+            .evaluate => |e| if (e.declares) if (e.into) |x| try c.check_given_again(x),
             // The assigned system makes sure it's given a value before it's used
             .undefined => {},
             .share => |sh| try c.check_share(&env, sh, "reading it"),
@@ -459,7 +549,11 @@ const Checker = struct {
                 }
                 if (u.kind == .value) {
                     try c.check_share(&env, .{ .name = u.name, .source = u.source }, "unwrapping it");
-                } else try c.check_borrow(&env, .{ .ref = u.name, .target = u.source, .exclusive = u.kind == .ref_mut });
+                    try c.check_given_again(u.name);
+                } else {
+                    try c.name_type(u.name, try c.lent_type(try c.effects_of(u.source), u.kind));
+                    try c.check_borrow(&env, .{ .ref = u.name, .target = u.source, .exclusive = u.kind == .ref_mut });
+                }
             },
             // On the path where `x` is null, nothing in it needs consuming
             .none => |x| {
@@ -493,6 +587,11 @@ const Checker = struct {
                 const keeps = c.remaining.items.len > 1;
                 // A borrowed array's references are its owner's, who doesn't see what they're pointed at here
                 if (std.mem.endsWith(u8, x, "[]") and c.kind_at(x) != null and !c.local_refs.contains(x)) {
+                    if (is_param(c.self, root(x))) {
+                        try c.check_write(&env, x[0 .. x.len - 2]);
+                        env.rebinding = .{ .name = x, .keeps = true };
+                        return c.one(env);
+                    }
                     try c.report(
                         try c.print("the items of `{s}` are references it borrows, so they can't be pointed somewhere else", .{x[0 .. x.len - 2]}),
                         "only an array of references declared here can have its items pointed elsewhere",
@@ -534,7 +633,13 @@ const Checker = struct {
             .let_call => |let| return c.check_call(env, let.call, let.name),
             .if_else => |branches| {
                 const start = try c.one(env);
-                return c.merge(try c.check_block(start, branches.then_body), try c.check_block(start, branches.else_body));
+                const before_either = try c.local_refs.clone(c.arena);
+                const then = try c.check_block(start, branches.then_body);
+                const after_then = c.local_refs;
+                c.local_refs = before_either;
+                const otherwise = try c.check_block(start, branches.else_body);
+                try c.join_refs(after_then);
+                return c.merge(then, otherwise);
             },
             .ret => {
                 if (try c.returns_value(c.self)) {
@@ -606,10 +711,8 @@ const Checker = struct {
         const refs = try c.refs_under(sh.source);
         const exclusive = try c.holds_mut(sh.source);
         try c.check_loans(sh.source, exclusive, try c.print("{s} `{s}`", .{ if (exclusive) "reborrow" else "read", root(sh.source) }));
-        for (refs) |k| {
-            const to = try c.print("{s}{s}", .{ sh.name, k[sh.source.len..] });
-            try c.bind(env.*, to, c.ref_kind(k).?, k);
-        }
+        for (refs) |k| try c.copy_ref(env.*, sh.name, sh.source, k);
+        try c.name_type(sh.name, try c.effects_of(sh.source));
         defer env.rebinding = null;
         if (c.ref_kind(sh.source) != null) {
             // What a reference reaches stays its owner's: `d: own<*Bytes> = h.data;` can't take it
@@ -640,18 +743,62 @@ const Checker = struct {
         }
     }
 
+    // A loop's next pass gives what it declares a new value, where a reference may still point at the last
+    fn check_given_again(c: *Checker, x: []const u8) Allocator.Error!void {
+        if (c.kind_at(x) != null) return;
+        for (c.local_refs.keys()) |r| {
+            if (is_under(r, x) or !try c.borrows_from(r, x) or !c.used_from_here(r)) continue;
+            return c.report(
+                try c.print("the next pass gives `{s}` a new value while `{s}` borrows it", .{ x, short_name(r) }),
+                try c.print("`{s}` is used after the pass `{s}` is made in, so it must borrow something that lasts as long", .{ short_name(r), x }),
+            );
+        }
+    }
+
+    // `d: Cursor = c;` gives `d.list` what `k`, `c.list`, borrows
+    fn copy_ref(c: *Checker, env: Env, to: []const u8, from: []const u8, k: []const u8) Allocator.Error!void {
+        const kind = c.kind_of_ref(k).?;
+        try c.bind_all(env, try c.print("{s}{s}", .{ to, k[from.len..] }), kind, if (kind == .ref) try c.held_by(k) else &.{k});
+    }
+
+    // What a capture or a call gives has no declaration to say what it is
+    fn name_type(c: *Checker, name: []const u8, effects: ?[]const Effect) Allocator.Error!void {
+        if (effects) |e| try c.unwritten.put(c.arena, name, e);
+    }
+
+    // What `|&item|` is, from what the item is
+    fn lent_type(c: *Checker, of: ?[]const Effect, kind: Arg.Kind) Allocator.Error!?[]const Effect {
+        const effects = of orelse return null;
+        for (effects) |e| {
+            const owned = std.mem.eql(u8, e.name, "own") and e.args.len == 1;
+            if (!owned and !std.mem.startsWith(u8, e.name, "[") and !std.mem.startsWith(u8, e.name, "*")) {
+                for (c.structs) |st| {
+                    if (std.mem.eql(u8, st.name, e.name)) break;
+                } else continue;
+            }
+            return try c.arena.dupe(Effect, &.{.{
+                .name = if (kind == .ref_mut) "refmut" else "ref",
+                .args = try c.arena.dupe([]const u8, &.{if (owned) e.args[0] else e.name}),
+            }});
+        }
+        return null;
+    }
+
     // Each pass, `|file|` takes the next item, and `|&item|` or `|&mut item|` lends it. Which item is
     // never known, so lending one lends all of them, and the items not taken yet wait for later passes.
     fn check_capture(c: *Checker, env: *Env, cp: Stmt.Capture) Allocator.Error!void {
         c.forget_refs(env.*, cp.name);
         const items = try c.print("{s}[]", .{cp.source});
+        const of = try c.effects_of(items);
+        try c.name_type(cp.name, if (cp.kind == .value) of else try c.lent_type(of, cp.kind));
         // `|r|` copies a reference, which points where the item does
         if (c.kind_at(items) != null) {
             if (cp.kind != .value) return c.report(
                 try c.print("the items of `{s}` are references, so they're taken as they are", .{cp.source}),
                 try c.print("write `|{s}|`", .{cp.name}),
             );
-            return c.bind(env.*, cp.name, c.ref_kind(items).?, items);
+            const kind = c.ref_kind(items).?;
+            return c.bind_all(env.*, cp.name, kind, if (kind == .ref) try c.held_by(items) else &.{items});
         }
         if (cp.kind == .value) {
             try c.require_live(env.*, items, try c.print("taking an item of `{s}`", .{cp.source}));
@@ -663,7 +810,8 @@ const Checker = struct {
                 );
             };
             for (owned) |k| try env.put(c.arena, try c.print("{s}{s}", .{ cp.name, k[items.len..] }), .just(.live));
-            return;
+            for (try c.refs_under(items)) |k| try c.copy_ref(env.*, cp.name, items, k);
+            return c.check_given_again(cp.name);
         }
         const exclusive = cp.kind == .ref_mut;
         if (exclusive and c.ref_kind(cp.source) == .ref) {
@@ -691,17 +839,275 @@ const Checker = struct {
         }
     }
 
+    // What's reached through a reference belongs to someone who doesn't see what's put there, so a
+    // reference put there could outlive what it points at, unless it was held there already, or the
+    // parameter it came with says `into<...>`
+    fn check_kept_here(c: *Checker, name: []const u8, targets: []const []const u8) Allocator.Error!void {
+        const owner = root(name);
+        // What an expression gives is named by its text, and is nobody's yet
+        if (owner.len == name.len) return;
+        const end = std.mem.lastIndexOfAny(u8, name, ".[") orelse return;
+        const kept = is_param(c.self, owner) and has_effect(try c.effects_of(owner) orelse &.{}, "keeps");
+        const lent = c.ref_name(name[0..end]) orelse if (kept) owner else return;
+        for (targets) |t| {
+            if (try c.traced(&.{t}, owner, true)) continue;
+            const given = for (c.self.params) |p| {
+                const into = find_effect(p.effects, "into") orelse continue;
+                if (contains(into.args, owner) and try c.traced(&.{t}, p.name, false)) break true;
+            } else false;
+            if (given) continue;
+            const place = short_name(name);
+            return c.report(
+                if (std.mem.eql(u8, place, lent))
+                    try c.print("`{s}` would keep `{s}`, but whoever lent `{s}` wouldn't know", .{ place, short_name(t), place })
+                else
+                    try c.print("`{s}` would borrow `{s}`, but it's reached through `{s}`, whose owner wouldn't know", .{ place, short_name(t), lent }),
+                if (is_param(c.self, root(t)) and is_param(c.self, owner))
+                    try c.print("say that `{s}` is kept there, with `into<{s}>` after its type", .{ root(t), owner })
+                else
+                    "return the reference, or what holds it, with `from<...>` instead",
+            );
+        }
+    }
+
     fn bind(c: *Checker, env: Env, name: []const u8, kind: Arg.Kind, target: []const u8) Allocator.Error!void {
+        return c.bind_all(env, name, kind, &.{target});
+    }
+
+    fn bind_all(c: *Checker, env: Env, name: []const u8, kind: Arg.Kind, targets: []const []const u8) Allocator.Error!void {
+        try c.check_kept_here(name, targets);
         const adds = std.mem.endsWith(u8, name, "[]") or if (rebinds(env, name)) |r| r.keeps else false;
-        if (adds) if (c.local_refs.getPtr(name)) |old| {
-            if (!contains(old.targets, target)) old.targets = try std.mem.concat(c.arena, []const u8, &.{ old.targets, &.{target} });
-            if (kind == .ref_mut) old.kind = .ref_mut;
-            return;
-        };
+        if (adds and c.local_refs.contains(name)) return c.add_targets(name, kind, targets);
         try c.local_refs.put(c.arena, name, .{
             .kind = kind,
-            .targets = try c.arena.dupe([]const u8, &.{target}),
+            .targets = try c.arena.dupe([]const u8, targets),
         });
+    }
+
+    // After either of two paths, a reference may point at what it does after one or the other
+    fn join_refs(c: *Checker, other: std.array_hash_map.String(LocalRef)) Allocator.Error!void {
+        var it = other.iterator();
+        while (it.next()) |e| {
+            const entry = try c.local_refs.getOrPut(c.arena, e.key_ptr.*);
+            if (!entry.found_existing) entry.value_ptr.* = e.value_ptr.* else try c.add_targets(
+                e.key_ptr.*,
+                e.value_ptr.kind,
+                e.value_ptr.targets,
+            );
+        }
+    }
+
+    fn add_targets(c: *Checker, name: []const u8, kind: Arg.Kind, targets: []const []const u8) Allocator.Error!void {
+        const entry = try c.local_refs.getOrPut(c.arena, name);
+        if (!entry.found_existing) entry.value_ptr.* = .{ .kind = kind, .targets = &.{} };
+        entry.value_ptr.targets = try joined(c.arena, entry.value_ptr.targets, targets);
+        if (kind == .ref_mut) entry.value_ptr.kind = .ref_mut;
+    }
+
+    // `into<holder>`: from here on, any reference `holder` has may be one of what's given. What a local
+    // reference reaches is kept by what it borrows.
+    fn keep_in(c: *Checker, holder: []const u8, x: Given, depth: usize) Allocator.Error!void {
+        if (depth > c.local_refs.count() + 1) return;
+        if (try c.behind(holder)) |places| {
+            for (places) |p| try c.keep_in(p.path orelse p.within, x, depth + 1);
+            return;
+        }
+        for (try c.refs_behind(holder)) |r| {
+            const all = try joined(c.arena, x.itself, x.held);
+            if (r.kind == .ref_mut and all.len > 0) {
+                try c.check_kept_here(r.path, all);
+                if (c.local_refs.contains(r.path)) try c.keep_in(r.path, x, depth + 1);
+            }
+            const kept = if (try c.may_point_into(r.path, x.type)) all else x.held;
+            if (kept.len == 0) continue;
+            try c.check_kept_here(r.path, kept);
+            try c.add_targets(r.path, r.kind, kept);
+        }
+    }
+
+    // A place read through a local reference: with `r` borrowing `list`, `r.head` is `list.head`. What a call
+    // lent has no path when it isn't `list` itself, but something `within` it.
+    const Place = struct { path: ?[]const u8, within: []const u8 };
+
+    fn behind(c: *Checker, x: []const u8) Allocator.Error!?[]const Place {
+        const k = c.name_around(x) orelse return null;
+        const rest = if (std.mem.startsWith(u8, x[k.len..], ".*")) x[k.len + 2 ..] else x[k.len..];
+        const to = try pointee(c.arena, try c.effects_of(k) orelse &.{});
+        const targets = c.local_refs.get(k).?.targets;
+        const out = try c.arena.alloc(Place, targets.len);
+        for (out, targets) |*place, t| place.* = .{
+            .path = if (to != null and try c.is_a(t, to.?[0].name)) try c.print("{s}{s}", .{ t, rest }) else null,
+            .within = t,
+        };
+        return out;
+    }
+
+    fn is_a(c: *Checker, x: []const u8, name: []const u8) Allocator.Error!bool {
+        const effects = try c.effects_of(x) orelse return false;
+        for (try pointee(c.arena, effects) orelse effects) |e| {
+            if (same_items(
+                std.mem.trimStart(u8, if (std.mem.eql(u8, e.name, "own") and e.args.len == 1) e.args[0] else e.name, "*"),
+                name,
+            )) return true;
+        }
+        return false;
+    }
+
+    // What an argument lets the call keep: what it points at, and what's held there
+    const Given = struct { itself: []const []const u8, held: []const []const u8, type: []const Effect };
+
+    fn may_be_kept(c: *Checker, a: Arg, p: Param) Allocator.Error!Given {
+        const x = a.name();
+        return .{
+            .itself = if (c.kind_of_ref(x) == .ref) try c.held_by(x) else if (param_kind(p) == .value) &.{} else try c.arena.dupe(
+                []const u8,
+                &.{x},
+            ),
+            .held = try c.all_held(x, 0),
+            .type = p.effects,
+        };
+    }
+
+    // Whether the reference at `slot` could point at what's given as `of`, or into it: a `&Node` can't point
+    // into a list of `&Node`s, only at what they do
+    fn may_point_into(c: *Checker, slot: []const u8, of: []const Effect) Allocator.Error!bool {
+        const at = try pointee(c.arena, try c.effects_of(slot) orelse return true) orelse return true;
+        const from = try pointee(c.arena, of) orelse of;
+        return c.has_inside(from, at[0], &.{});
+    }
+
+    fn has_inside(c: *Checker, effects: []const Effect, want: Effect, inside: []const []const u8) Allocator.Error!bool {
+        for (effects) |e| {
+            if (std.mem.eql(u8, e.name, "ref") or std.mem.eql(u8, e.name, "refmut") or std.mem.eql(u8, e.name, "static")) continue;
+            const name = std.mem.trimStart(
+                u8,
+                if (std.mem.eql(u8, e.name, "own") and e.args.len == 1) e.args[0] else e.name,
+                "*",
+            );
+            if (same_items(name, std.mem.trimStart(u8, want.name, "*"))) return true;
+            if (contains(inside, name)) continue;
+            const deeper = try std.mem.concat(c.arena, []const u8, &.{ inside, &.{name} });
+            if (try c.element_effects(
+                &.{.{ .name = name }},
+            )) |items| if (try c.has_inside(
+                items,
+                want,
+                deeper,
+            )) return true;
+            for (c.structs) |st| {
+                if (!std.mem.eql(u8, st.name, name)) continue;
+                for (st.fields) |f| if (try c.has_inside(f.effects, want, deeper)) return true;
+            }
+        }
+        return false;
+    }
+
+    // The references in `x`, by its type
+    fn refs_in(c: *Checker, x: []const u8) Allocator.Error![]const RefField {
+        return c.ref_fields(try c.effects_of(x) orelse return &.{}, x);
+    }
+
+    // The references in what `x` points at
+    fn refs_behind(c: *Checker, x: []const u8) Allocator.Error![]const RefField {
+        const effects = try c.effects_of(x) orelse return &.{};
+        return c.ref_fields(try pointee(c.arena, effects) orelse effects, x);
+    }
+
+    // Everything the references in `x`, or in what it points at, borrow
+    fn all_held(c: *Checker, x: []const u8, depth: usize) Allocator.Error![]const []const u8 {
+        var out: []const []const u8 = &.{};
+        if (depth > c.local_refs.count() + 1) return out;
+        for (c.local_refs.keys()) |k| {
+            if (!std.mem.eql(u8, k, x) and is_under(k, x)) out = try joined(c.arena, out, try c.held_by(k));
+        }
+        if (try c.behind(x)) |places| {
+            for (places) |p| out = try joined(c.arena, out, try c.all_held(p.path orelse p.within, depth + 1));
+        } else if (is_param(c.self, root(x))) for (try c.refs_behind(x)) |r| {
+            if (!c.local_refs.contains(r.path)) out = try joined(c.arena, out, &.{r.path});
+        };
+        return out;
+    }
+
+    // What the `&` at `x` borrows. A copy of it borrows the same, not the place it was copied from; what a
+    // parameter holds is named by where it is.
+    fn held_by(c: *Checker, x: []const u8) Allocator.Error![]const []const u8 {
+        return c.held_within(x, c.local_refs.count() + 1);
+    }
+
+    fn held_within(c: *Checker, x: []const u8, depth: usize) Allocator.Error![]const []const u8 {
+        const itself = try c.arena.dupe([]const u8, &.{x});
+        if (c.local_refs.get(x)) |r| return if (r.kind == .ref) r.targets else itself;
+        if (is_param(c.self, root(x)) or depth == 0 or try c.effects_of(x) == null) return itself;
+        var out: []const []const u8 = &.{};
+        for (try c.behind(x) orelse return out) |p| {
+            const held = if (p.path) |path| try c.held_within(path, depth - 1) else try c.all_held(p.within, 0);
+            const known = p.path != null or held.len > 0 or try c.effects_of(p.within) != null;
+            out = try joined(c.arena, out, if (known) held else itself);
+        }
+        return out;
+    }
+
+    // The nearest local reference `x` is read through
+    fn name_around(c: *Checker, x: []const u8) ?[]const u8 {
+        var nearest: ?[]const u8 = null;
+        for (c.local_refs.keys()) |k| {
+            if (is_under(x, k) and (nearest == null or k.len > nearest.?.len)) nearest = k;
+        }
+        return nearest;
+    }
+
+    fn ref_around(c: *Checker, x: []const u8) ?LocalRef {
+        return c.local_refs.get(c.name_around(x) orelse return null);
+    }
+
+    fn kind_of_ref(c: *Checker, x: []const u8) ?Arg.Kind {
+        return c.kind_at(x) orelse c.kind_held(x);
+    }
+
+    // `self.at`, a reference held by a parameter or by what a local reference reaches, known by its type
+    fn kind_held(c: *Checker, x: []const u8) ?Arg.Kind {
+        if (is_param(c.self, x) or !c.known_by_type(x)) return null;
+        const effects = (c.effects_of(x) catch return null) orelse return null;
+        if (has_effect(effects, "refmut")) return .ref_mut;
+        return if (has_effect(effects, "ref")) .ref else null;
+    }
+
+    fn known_by_type(c: *Checker, x: []const u8) bool {
+        if (is_param(c.self, root(x))) return true;
+        const k = c.name_around(x) orelse return false;
+        return k.len < x.len;
+    }
+
+    // Whether `x` is reached through a reference its root holds, so it lasts however the root changes
+    fn lies_in_held(c: *Checker, x: []const u8) bool {
+        for (c.refs_along(x)[1..]) |p| {
+            const effects = (c.effects_of(p) catch return false) orelse return false;
+            if (has_effect(effects, "ref") or has_effect(effects, "static")) return true;
+        }
+        return false;
+    }
+
+    // Whether everything `targets` are comes from the parameter `from`, or only from what it holds
+    fn traced(c: *Checker, targets: []const []const u8, from: []const u8, only_held: bool) Allocator.Error!bool {
+        // `at` moves along to `at.next`, so what it borrows may come round again
+        var seen: std.ArrayList([]const u8) = .empty;
+        try seen.appendSlice(c.arena, targets);
+        var i: usize = 0;
+        while (i < seen.items.len) : (i += 1) {
+            const t = seen.items[i];
+            if (is_string(t) or c.is_static(t)) continue;
+            if (std.mem.eql(u8, root(t), from)) {
+                // A parameter's own memory lasts only if it was lent
+                const was_lent = for (c.self.params) |p| {
+                    if (std.mem.eql(u8, p.name, from)) break param_kind(p) != .value;
+                } else false;
+                if ((was_lent and !only_held) or c.lies_in_held(t) or c.kind_held(t) != null) continue;
+                return false;
+            }
+            const r = c.ref_around(t) orelse return false;
+            for (r.targets) |of| if (!contains(seen.items, of)) try seen.append(c.arena, of);
+        }
+        return true;
     }
 
     // Giving away `files[i]` would leave the checker unable to tell which items are left
@@ -721,7 +1127,9 @@ const Checker = struct {
     }
 
     fn check_write(c: *Checker, env: *Env, x: []const u8) Allocator.Error!void {
-        try c.check_loans(x, true, try c.print("write `{s}`", .{root(x)}));
+        const op = try c.print("write `{s}`", .{root(x)});
+        try c.check_loans(x, true, op);
+        try c.check_sharers(env.*, x, op);
         if (c.ref_kind(x) == .ref) {
             const r = c.shared_ref(x).?;
             if (c.lasts(r)) return c.report(try c.print("`{s}` points at static data, which never changes", .{r}), null);
@@ -754,7 +1162,7 @@ const Checker = struct {
         c.muted = was_muted;
         const pass = try c.loop_pass(top, l, entry);
         // The loop ends when the condition is false, or at a `break`
-        const exits = try c.merge(try c.check_block(top, l.condition), pass.broken);
+        const exits = try c.merge(pass.tested, pass.broken);
         var out: std.ArrayList(Env) = .empty;
         for (exits) |e| {
             var exit = e;
@@ -765,14 +1173,16 @@ const Checker = struct {
         return out.items;
     }
 
-    const Pass = struct { next: Paths, broken: Paths };
+    const Pass = struct { tested: Paths, next: Paths, broken: Paths };
 
     // `continue` goes on to the next pass like the end of the body does
     fn loop_pass(c: *Checker, top: Paths, l: Stmt.Loop, entry: Env) Allocator.Error!Pass {
         try c.loops.append(c.arena, .{ .takes = l.takes });
-        const end = try c.check_block(try c.check_block(top, l.condition), l.body);
+        const tested = try c.check_block(top, l.condition);
+        const end = try c.check_block(tested, l.body);
         const exits = c.loops.pop().?;
         return .{
+            .tested = tested,
             .next = try c.leave_body(try c.merge(end, exits.continues), entry),
             .broken = try c.leave_body(exits.breaks, entry),
         };
@@ -822,6 +1232,7 @@ const Checker = struct {
             try c.consume(&before, call.args[0].name(), .freed);
         };
         const owned = try c.gives(callee);
+        if (declares) |x| if (callee) |f| if (try c.effects_of(x) == null) try c.name_type(x, f.returns);
         if (declares == null and owned) {
             try c.report(
                 try c.print("`{s}` returns an owned value, but it's dropped here, so it leaks", .{call.func}),
@@ -832,21 +1243,43 @@ const Checker = struct {
             // What's given to a place reached through a reference becomes that place's, like an item in `f.* = try open();`
             const through_ref = if (c.ref_name(x)) |r| !std.mem.eql(u8, r, x) else false;
             if (callee) |f| if (!through_ref) {
-                for (try c.leaves(f.returns, x)) |k| try env.put(c.arena, k, .just(.live));
+                const made = if (f.builtin) |b| b == .create else false;
+                var starts_null: ?[]const u8 = null;
+                for (try c.leaves(f.returns, x)) |k| {
+                    // What `create` makes starts with its fields' defaults, and null is the only one that
+                    // something owned that may be null can have
+                    if (made and !std.mem.eql(u8, k, x) and has_effect(try c.effects_of(k) orelse &.{}, "nullable")) starts_null = k;
+                    const nothing = if (starts_null) |n| is_under(k, n) else false;
+                    try env.put(c.arena, k, .just(if (nothing) .null else .live));
+                }
                 try c.not_held(&env, f.returns, x);
             };
             if (callee) |f| if (f.builtin) |b| if (b == .alloc and !std.mem.eql(u8, call.args[1].name(), "0")) {
                 try env.put(c.arena, try c.print("{s}[]", .{x}), .just(.undefined));
             };
-            if (callee) |f| if (from_index(f)) |i| if (i < call.args.len) {
-                for (try c.ref_fields(f.returns, x)) |r| {
-                    try c.bind(env, r.path, r.kind, call.args[i].name());
+            if (callee) |f| if (f.params.len == call.args.len) {
+                const from = try lenders(c.arena, f);
+                var targets: []const []const u8 = &.{};
+                for (from) |l| {
+                    const a = call.args[l.param].name();
+                    // A value given for `from<gpa>` lends what it holds
+                    const held = if (l.held or param_kind(f.params[l.param]) == .value) try c.all_held(a, 0) else &.{};
+                    targets = try joined(c.arena, targets, if (l.held or held.len > 0) held else &.{a});
+                }
+                if (from.len > 0) for (try c.ref_fields(f.returns, x)) |r| {
+                    try c.bind_all(env, r.path, r.kind, targets);
                     // Only an arena's allocator makes a `&mut`, and what it points to is new
                     if (f.builtin != null and r.kind == .ref_mut) c.local_refs.getPtr(r.path).?.fresh = true;
-                }
+                };
             };
         }
         env.rebinding = null;
+        if (callee) |f| if (f.params.len == call.args.len) for (f.params, call.args) |p, a| {
+            const into = find_effect(p.effects, "into") orelse continue;
+            for (f.params, call.args) |q, holder| {
+                if (contains(into.args, q.name)) try c.keep_in(holder.name(), try c.may_be_kept(a, p), 0);
+            }
+        };
         switch (call.on_error) {
             // On error this function exits and is rolled back too, which a call still running can't be
             .cannot_fail => return c.one(env),
@@ -875,13 +1308,18 @@ const Checker = struct {
                     return c.merge(try c.one(env), try c.one(before));
                 };
                 if (declares) |x| try c.check_same_ownership(x, call, owned, try c.gives(c.find_fn(r.func)));
-                return c.merge(try c.one(env), try c.check_call(before, r.*, declares));
+                const given = try c.local_refs.clone(c.arena);
+                const replaced = try c.check_call(before, r.*, declares);
+                try c.join_refs(given);
+                return c.merge(try c.one(env), replaced);
             },
             // Each arm starts from the state before the call, like a `catch` block
             .cases => |cases| {
                 var out = try c.one(env);
                 for (cases) |case| {
+                    const given = try c.local_refs.clone(c.arena);
                     const after = try c.check_block(try c.one(before), case.body);
+                    try c.join_refs(given);
                     if (declares) |x| if (after.len > 0) {
                         if (!case.gives) {
                             try c.report(
@@ -999,7 +1437,9 @@ const Checker = struct {
                 },
             }
             const exclusive = try c.exclusive_use(env.*, a);
-            try c.check_loans(x, exclusive, try c.print("pass `{f}` to `{s}`", .{ a, callee.name }));
+            const op = try c.print("pass `{f}` to `{s}`", .{ a, callee.name });
+            try c.check_loans(x, exclusive, op);
+            if (exclusive) try c.check_sharers(env.*, x, op);
         }
         return callee;
     }
@@ -1008,7 +1448,7 @@ const Checker = struct {
     fn check_aliasing(c: *Checker, env: Env, callee: *const FnDecl, args: []const Arg) Allocator.Error!void {
         for (args, 0..) |a, i| {
             for (args[i + 1 ..]) |b| {
-                if (!c.same_value(a.name(), b.name()) or computed(a.name()) or computed(b.name())) continue;
+                if (!try c.same_value(a.name(), b.name()) or computed(a.name()) or computed(b.name())) continue;
                 if (!try c.exclusive_use(env, a) and !try c.exclusive_use(env, b)) continue;
                 try c.report(
                     try c.print("`{s}` is passed to `{s}` twice, as `{f}` and `{f}`", .{ a.name(), callee.name, a, b }),
@@ -1019,10 +1459,10 @@ const Checker = struct {
     }
 
     // `list` and what `list.at(1)` gave, which points into it
-    fn same_value(c: *Checker, a: []const u8, b: []const u8) bool {
+    fn same_value(c: *Checker, a: []const u8, b: []const u8) Allocator.Error!bool {
         if (overlaps(a, b)) return true;
         for ([_][2][]const u8{ .{ a, b }, .{ b, a } }) |pair| {
-            if (c.local_refs.contains(pair[0]) and c.borrows_from(pair[0], root(pair[1]))) return true;
+            if (c.local_refs.contains(pair[0]) and try c.borrows_from(pair[0], root(pair[1]))) return true;
         }
         return false;
     }
@@ -1067,13 +1507,27 @@ const Checker = struct {
         var it = c.local_refs.iterator();
         while (it.next()) |entry| {
             const r = entry.key_ptr.*;
-            if (!c.borrows_from(r, x) or !c.used_from_here(r)) continue;
+            if (!try c.borrows_from(r, x) or !c.used_from_here(r)) continue;
             try c.report(
-                try c.print("can't {s} while `{s}` borrows it{s}", .{ op, r, if (entry.value_ptr.kind == .ref_mut) " with `&mut`" else "" }),
-                try c.print("`{s}` is used later; this is allowed after its last use", .{r}),
+                try c.print(
+                    "can't {s} while `{s}` borrows it{s}",
+                    .{ op, short_name(r), if (entry.value_ptr.kind == .ref_mut) " with `&mut`" else "" },
+                ),
+                try c.print("`{s}` is used later; this is allowed after its last use", .{short_name(r)}),
             );
         }
         try c.check_through(path, op);
+    }
+
+    // `u: ~File = t;` makes `u` and `t` the same file, so what borrows `t` borrows `u`
+    fn check_sharers(c: *Checker, env: Env, x: []const u8, op: []const u8) Allocator.Error!void {
+        var checked: []const []const u8 = &.{root(x)};
+        const around: []const []const u8 = if (owned_around(env, x)) |k| &.{k} else &.{};
+        for (try joined(c.arena, try c.keys(env, x, false), around)) |k| for (try c.group(env, k)) |m| {
+            if (contains(checked, root(m))) continue;
+            checked = try joined(c.arena, checked, &.{root(m)});
+            try c.check_loans(m, true, op);
+        };
     }
 
     // Changing `c` can change what its `&mut` fields point to, and changing through `r = &mut c` changes `c`.
@@ -1100,53 +1554,33 @@ const Checker = struct {
             while (it.next()) |e| {
                 const r = e.key_ptr.*;
                 // Reborrows of `path` were checked against it already, and the chain itself is what's in use
-                if (contains(via.items, r) or is_under(r, x) or c.borrows_from(r, x)) continue;
-                if (!c.borrows_from(r, target) or !c.used_from_here(r)) continue;
+                if (contains(via.items, r) or is_under(r, x) or try c.borrows_from(r, x)) continue;
+                if (!try c.borrows_from(r, target) or !c.used_from_here(r)) continue;
                 try c.report(
-                    try c.print("can't {s} while `{s}` borrows `{s}`", .{ op, r, root(target) }),
-                    try c.print("`{s}` is used later, and this can change `{s}` through `{s}`", .{ r, root(target), through }),
+                    try c.print("can't {s} while `{s}` borrows `{s}`", .{ op, short_name(r), root(target) }),
+                    try c.print("`{s}` is used later, and this can change `{s}` through `{s}`", .{ short_name(r), root(target), through }),
                 );
             }
         }
     }
 
-    // What's returned must borrow `x` through references alone: through a local value holding one, like an
-    // allocator of a buffer declared here, it would point into this call's frame
-    fn lends_from(c: *Checker, r: []const u8, x: []const u8) bool {
-        for (c.local_refs.get(r).?.targets) |target| {
-            if (c.reaches_through_refs(target, x, c.local_refs.count())) return true;
-        }
-        return false;
+    fn borrows_from(c: *Checker, r: []const u8, x: []const u8) Allocator.Error!bool {
+        return c.reaches(c.local_refs.get(r).?.targets, x);
     }
 
-    fn reaches_through_refs(c: *Checker, target: []const u8, x: []const u8, depth: usize) bool {
-        if (is_under(target, x)) return true;
-        if (depth == 0) return false;
-        var it = c.local_refs.iterator();
-        while (it.next()) |e| {
-            if (!is_under(target, e.key_ptr.*)) continue;
-            for (e.value_ptr.targets) |t| {
-                if (c.reaches_through_refs(t, x, depth - 1)) return true;
-            }
-        }
-        return false;
-    }
-
-    fn borrows_from(c: *Checker, r: []const u8, x: []const u8) bool {
-        for (c.local_refs.get(r).?.targets) |target| {
-            if (c.reaches(target, x, c.local_refs.count())) return true;
-        }
-        return false;
-    }
-
-    fn reaches(c: *Checker, target: []const u8, x: []const u8, depth: usize) bool {
-        if (is_under(target, x)) return true;
-        if (depth == 0) return false;
-        var it = c.local_refs.iterator();
-        while (it.next()) |e| {
-            if (!overlaps(e.key_ptr.*, target)) continue;
-            for (e.value_ptr.targets) |t| {
-                if (c.reaches(t, x, depth - 1)) return true;
+    fn reaches(c: *Checker, targets: []const []const u8, x: []const u8) Allocator.Error!bool {
+        var seen: std.ArrayList([]const u8) = .empty;
+        try seen.appendSlice(c.arena, targets);
+        var i: usize = 0;
+        while (i < seen.items.len) : (i += 1) {
+            const target = seen.items[i];
+            // What a parameter holds is its caller's, and stays when where it's held changes
+            if (is_param(c.self, root(target)) and c.lies_in_held(target)) continue;
+            if (is_under(target, x)) return true;
+            var it = c.local_refs.iterator();
+            while (it.next()) |e| {
+                if (!overlaps(e.key_ptr.*, target)) continue;
+                for (e.value_ptr.targets) |of| if (!contains(seen.items, of)) try seen.append(c.arena, of);
             }
         }
         return false;
@@ -1155,16 +1589,25 @@ const Checker = struct {
     // In outer blocks the first statement is the one containing this point, so it only counts in the innermost
     fn used_from_here(c: *Checker, r: []const u8) bool {
         const blocks = c.remaining.items;
-        for (blocks, 0..) |stmts, depth| {
+        var depth = blocks.len;
+        while (depth > 0) {
+            depth -= 1;
+            const stmts = blocks[depth];
             const innermost = depth + 1 == blocks.len;
             // A loop around this point runs again, so everything in it is later too,
             // unless `r` is declared afresh in each pass
             if (!innermost and stmts[0] == .loop) {
-                if (!block_declares(stmts[0].loop.body, r) and mentions(stmts[0], r)) return true;
+                const l = stmts[0].loop;
+                if (!block_declares(l.condition, r) and !block_declares(l.body, r) and mentions(stmts[0], r)) return true;
             }
             const from: usize = if (innermost) 0 else 1;
             for (stmts[from..]) |s| {
                 if (mentions(s, r)) return true;
+                // Nothing after it runs
+                switch (s) {
+                    .ret, .ret_value, .ret_computed, .ret_error, .ret_caught => return false,
+                    else => {},
+                }
             }
         }
         return false;
@@ -1295,7 +1738,14 @@ const Checker = struct {
             if (to) |v| {
                 if (!std.mem.eql(u8, f.name, v)) state = .just(.null);
             } else state.set.insert(.null);
-            for (try c.leaves(f.effects, try c.print("{s}.{s}", .{ x, f.name }))) |k| try env.put(c.arena, k, state);
+            for (try c.leaves(
+                f.effects,
+                try c.print("{s}.{s}", .{ x, f.name }),
+            )) |k| try env.put(
+                c.arena,
+                k,
+                state,
+            );
         }
     }
 
@@ -1344,10 +1794,14 @@ const Checker = struct {
     }
 
     fn effects_of(c: *Checker, x: []const u8) Allocator.Error!?[]const Effect {
-        var parts = std.mem.splitScalar(u8, x, '.');
+        // `l.pop()` is named by its text, which has dots of its own
+        const named = for (c.unwritten.keys()) |k| {
+            if (is_under(x, k)) break k;
+        } else null;
+        var parts = std.mem.splitScalar(u8, if (named) |k| x[k.len..] else x, '.');
         const first = parts.first();
-        const name = root(first);
-        var effects: []const Effect = for (c.self.params) |p| {
+        const name = if (named != null) "" else root(first);
+        var effects: []const Effect = if (named) |k| c.unwritten.get(k).? else for (c.self.params) |p| {
             if (std.mem.eql(u8, p.name, name)) break p.effects;
         } else for (c.self.locals) |l| {
             if (std.mem.eql(u8, l.name, name)) break l.effects;
@@ -1498,34 +1952,70 @@ const Checker = struct {
         for (c.local_refs.keys()) |k| {
             if (!std.mem.eql(u8, k, x) and is_under(k, x)) try out.append(c.arena, k);
         }
+        if (c.known_by_type(x)) if (c.kind_held(x) != null) {
+            if (!contains(out.items, x)) try out.append(c.arena, x);
+        } else for (try c.refs_in(x)) |r| {
+            if (!contains(out.items, r.path)) try out.append(c.arena, r.path);
+        };
         return out.items;
     }
 
-    const RefField = struct { path: []const u8, kind: Arg.Kind };
+    // `maybe`: there may be none, since it can be null or an item of an empty slice
+    const RefField = struct { path: []const u8, kind: Arg.Kind, maybe: bool };
 
     fn ref_fields(c: *Checker, effects: []const Effect, x: []const u8) Allocator.Error![]const RefField {
         var out: std.ArrayList(RefField) = .empty;
-        try c.collect_ref_fields(&out, effects, x);
+        try c.collect_ref_fields(&out, effects, x, false, &.{});
         return out.items;
     }
 
-    fn collect_ref_fields(c: *Checker, out: *std.ArrayList(RefField), effects: []const Effect, x: []const u8) Allocator.Error!void {
-        if (has_effect(effects, "ref")) return out.append(
-            c.arena,
-            .{ .path = x, .kind = .ref },
-        );
-        if (has_effect(effects, "refmut")) return out.append(
-            c.arena,
-            .{ .path = x, .kind = .ref_mut },
-        );
-        if (has_effect(effects, "own")) return;
+    fn collect_ref_fields(
+        c: *Checker,
+        out: *std.ArrayList(RefField),
+        effects: []const Effect,
+        x: []const u8,
+        may_miss: bool,
+        inside: []const []const u8,
+    ) Allocator.Error!void {
+        const maybe = may_miss or has_effect(effects, "nullable");
+        if (has_effect(effects, "ref")) return out.append(c.arena, .{
+            .path = x,
+            .kind = .ref,
+            .maybe = maybe,
+        });
+        if (has_effect(effects, "refmut")) return out.append(c.arena, .{
+            .path = x,
+            .kind = .ref_mut,
+            .maybe = maybe,
+        });
+        if (has_effect(effects, "static")) return;
         for (effects) |e| {
+            const name = if (!std.mem.eql(u8, e.name, "own")) e.name else if (e.args.len == 1) std.mem.trimStart(
+                u8,
+                e.args[0],
+                "*",
+            ) else continue;
+            const plain = try c.arena.dupe(Effect, &.{.{ .name = name }});
+            if (try c.element_effects(plain)) |items| {
+                try c.collect_ref_fields(
+                    out,
+                    items,
+                    try c.print("{s}[]", .{x}),
+                    maybe or std.mem.startsWith(u8, name, "[]"),
+                    inside,
+                );
+                continue;
+            }
+            if (contains(inside, name)) continue;
+            const deeper = try std.mem.concat(c.arena, []const u8, &.{ inside, &.{name} });
             for (c.structs) |st| {
-                if (!std.mem.eql(u8, st.name, e.name)) continue;
+                if (!std.mem.eql(u8, st.name, name)) continue;
                 for (st.fields) |field| try c.collect_ref_fields(
                     out,
                     field.effects,
                     try c.print("{s}.{s}", .{ x, field.name }),
+                    maybe,
+                    deeper,
                 );
             }
         }
@@ -1533,7 +2023,7 @@ const Checker = struct {
 
     fn passed_kind(c: *Checker, a: Arg) Arg.Kind {
         return switch (a) {
-            .value => |x| c.kind_at(x) orelse .value,
+            .value => |x| c.kind_of_ref(x) orelse .value,
             else => std.meta.activeTag(a),
         };
     }
@@ -1585,7 +2075,10 @@ const Checker = struct {
             }
             try c.report(
                 try c.print("{s} needs `{s}` to be Live, but it may be {f}", .{ action, k, c.on_any_path(k, s) }),
-                if (s.set.contains(.changed)) try c.print("a value sharing `{s}` was written to, and after that only it can be used", .{k}) else null,
+                if (s.set.contains(.changed)) try c.print(
+                    "a value sharing `{s}` was written to, and after that only it can be used",
+                    .{k},
+                ) else null,
             );
         }
     }
@@ -1816,4 +2309,34 @@ fn is_param(f: *const FnDecl, x: []const u8) bool {
         if (std.mem.eql(u8, p.name, x)) return true;
     }
     return false;
+}
+
+fn joined(arena: Allocator, a: []const []const u8, b: []const []const u8) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.appendSlice(arena, a);
+    for (b) |x| if (!contains(out.items, x)) try out.append(arena, x);
+    return out.items;
+}
+
+// `Node` for `&Node`
+fn pointee(arena: Allocator, effects: []const Effect) Allocator.Error!?[]const Effect {
+    for ([_][]const u8{ "ref", "refmut" }) |wrapper| if (find_effect(effects, wrapper)) |e| {
+        if (e.args.len == 1) return try arena.dupe(Effect, &.{.{ .name = std.mem.trimStart(u8, e.args[0], "*") }});
+    };
+    return null;
+}
+
+// A `&[]Point` can point at a `[4]Point`
+fn same_items(a: []const u8, b: []const u8) bool {
+    if (std.mem.eql(u8, a, b)) return true;
+    if (!std.mem.startsWith(u8, a, "[") or !std.mem.startsWith(u8, b, "[")) return false;
+    const of_a = a[std.mem.indexOfScalar(u8, a, ']') orelse return false ..];
+    return std.mem.eql(u8, of_a, b[std.mem.indexOfScalar(u8, b, ']') orelse return false ..]);
+}
+
+// `l.buffer[]` is how a list keeps its items, so it's shown as `l`
+fn short_name(x: []const u8) []const u8 {
+    const items = std.mem.indexOf(u8, x, "[]") orelse return x;
+    if (root(x).len == x.len) return x;
+    return x[0 .. std.mem.lastIndexOfScalar(u8, x[0..items], '.') orelse return x];
 }

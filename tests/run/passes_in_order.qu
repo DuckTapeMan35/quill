@@ -1,0 +1,28 @@
+// exit: 0
+// stdout: 012345ABC
+// Passes that do `io` of their own keep their order, though each waits less than the one before,
+// whether or not an effect says what the `io` is
+std = @import("std");
+Io = std.io.Io;
+
+extern fn putchar(c: c_int) -> c_int: [io];
+
+fn say(io: Io, n: i64) -> void: [suspends, std.io.stdout, io] {
+    std.io.sleep(io, @intCast((6 - n) * 5000000));
+    std.io.print_int(n);
+}
+
+fn put(io: Io, n: i64) -> void: [suspends, io] {
+    std.io.sleep(io, @intCast((3 - n) * 5000000));
+    putchar(@intCast(65 + n));
+}
+
+fn main(io: Io) -> i64: [suspends, std.io.stdout, io] {
+    for (0..6) |i| {
+        say(io, i);
+    }
+    for (0..3) |i| {
+        put(io, i);
+    }
+    return 0;
+}

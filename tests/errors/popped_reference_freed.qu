@@ -1,0 +1,20 @@
+// error: can't pass `a` to `Allocator.destroy(Node)` while `n` borrows it
+// What `pop` gives borrows the node, not the list, so the list can go first but the node can't
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    a: ~*Node = try gpa.create(Node);
+    b: Node = .{ .value = 3 };
+    l: List(&Node) = try List(&Node).init(gpa);
+    try l.append(gpa, &a);
+    n: &Node = l.pop() orelse &b;
+    l.deinit(gpa);
+    gpa.destroy(a);
+    return n.value;
+}

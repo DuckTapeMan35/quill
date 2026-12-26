@@ -1,0 +1,15 @@
+// error: `ping` suspends and can end up calling itself, so there may be no memory for its next call: it must be able to fail
+// errors: 2
+std = @import("std");
+Io = std.io.Io;
+
+fn ping(io: Io, n: i64) -> void: suspends {
+    std.io.sleep(io, 1);
+    pong(io, n);
+}
+
+fn pong(io: Io, n: i64) -> void: suspends {
+    if (n > 0) {
+        ping(io, n - 1);
+    }
+}

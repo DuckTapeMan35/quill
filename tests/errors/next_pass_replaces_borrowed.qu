@@ -1,0 +1,17 @@
+// error: the next pass gives `a` a new value while `r` borrows it
+// Every pass's `a` is the same memory, so `r` would see the last one
+Node = struct {
+    value: i64 = 0,
+};
+
+fn main() -> i64 {
+    z: Node = .{ .value = 9 };
+    r: &Node = &z;
+    for (0..3) |i| {
+        a: Node = .{ .value = i };
+        if (i == 0) {
+            r = &a;
+        }
+    }
+    return r.value;
+}

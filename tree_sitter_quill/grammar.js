@@ -310,11 +310,13 @@ module.exports = grammar({
     )),
 
     // while (i < n) : (i += 1) { ... }   the step runs after each pass, and on `continue`
+    // while (it.next()) |x| { ... }      until it gives null
     while_statement: ($) => seq(
       'while',
       '(',
       field('condition', $._expression),
       ')',
+      optional(seq('|', field('capture', $.capture), '|')),
       optional(seq(':', '(', field('step', choice($.bare_assignment, $._expression)), ')')),
       field('body', $.block),
     ),
@@ -358,6 +360,7 @@ module.exports = grammar({
       $.call_expression,
       $.builtin_call,
       $.borrow_expression,
+      $.slice_type,
       $.unary_expression,
       $.binary_expression,
       $.try_expression,
@@ -404,6 +407,9 @@ module.exports = grammar({
     // &x    &mut x
     borrow_expression: ($) => prec(PREC.unary, seq('&', optional($.mutable), field('value', $._expression))),
 
+    // `[]u8` where a type is given: `List(&[]u8)`
+    slice_type: ($) => prec(PREC.unary, seq('[', ']', field('element', $._expression))),
+
     unary_expression: ($) => prec(PREC.unary, seq(
       field('operator', choice('-', '!', '~')),
       field('value', $._expression),
@@ -435,7 +441,7 @@ module.exports = grammar({
       field('value', $._expression),
       'catch',
       optional(seq('|', field('capture', $.identifier), '|')),
-      field('handler', choice($.block, $._expression)),
+      field('handler', choice($.block, $._leave, $._expression)),
     )),
 
     // switch (e) { error.NotFound => Bar.empty(), error.Full, error.Busy => { ... }, else => return e, }
@@ -454,11 +460,14 @@ module.exports = grammar({
       '=>',
       // `.circle => |r| ...`: what the variant holds
       optional(seq('|', field('capture', $.capture), '|')),
-      field('body', choice($.block, $.arm_return, $.bare_assignment, $._expression)),
+      field('body', choice($.block, $._leave, $.bare_assignment, $._expression)),
     ),
 
-    // An arm can leave the function: `else => return e,`
-    arm_return: ($) => seq('return', optional($._expression)),
+    // What gives a value can leave instead: `else => return e,`    maybe orelse break    f() catch return 1
+    _leave: ($) => choice($.arm_return, $.arm_break, $.arm_continue),
+    arm_return: ($) => prec.right(seq('return', optional($._expression))),
+    arm_break: (_) => 'break',
+    arm_continue: (_) => 'continue',
 
     // An assignment with no `;`: a `switch` arm, `'a', 'e' => vowels += 1,`, or a loop's step
     bare_assignment: ($) => seq(
@@ -483,7 +492,7 @@ module.exports = grammar({
     orelse_expression: ($) => prec.left(seq(
       field('value', $._expression),
       'orelse',
-      field('handler', $._expression),
+      field('handler', choice($._leave, $._expression)),
     )),
 
     // return error.TooBig;

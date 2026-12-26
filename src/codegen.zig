@@ -200,6 +200,8 @@ const Kind = enum {
     switch_statement,
     switch_arm,
     arm_return,
+    arm_break,
+    arm_continue,
     bare_assignment,
     range,
     other,
@@ -318,13 +320,14 @@ const Aliases = struct {
             .borrow => |b| try a.join(arena, b.ref, b.target),
             .capture, .unwrap => |cp| try a.join(arena, cp.name, cp.source),
             .let_call => |let| {
-                const callee = for (fns) |*f| {
-                    if (eql(f.name, let.call.func)) break f;
-                } else null;
-                if (callee) |f| if (lends(f)) for (let.call.args) |arg| try a.join(arena, let.name, arg.name());
+                if (called(fns, let.call)) |f| if (lends(f)) for (let.call.args) |arg| try a.join(arena, let.name, arg.name());
+                try a.note_kept(arena, fns, let.call);
                 try a.note_handlers(arena, fns, let.call);
             },
-            .call => |c| try a.note_handlers(arena, fns, c),
+            .call => |c| {
+                try a.note_kept(arena, fns, c);
+                try a.note_handlers(arena, fns, c);
+            },
             .if_else => |b| {
                 try a.note(arena, fns, b.then_body);
                 try a.note(arena, fns, b.else_body);
@@ -334,6 +337,15 @@ const Aliases = struct {
                 try a.note(arena, fns, l.body);
             },
             else => {},
+        };
+    }
+
+    // `into<list>`: from here on, `list` holds what it's given
+    fn note_kept(a: *Aliases, arena: Allocator, fns: []const FnDecl, c: syntax.Call) Allocator.Error!void {
+        const f = called(fns, c) orelse return;
+        for (f.params) |p| for (p.effects) |e| if (eql(e.name, "into")) {
+            for (c.args[1..]) |arg| try a.join(arena, c.args[0].name(), arg.name());
+            return;
         };
     }
 
@@ -347,6 +359,13 @@ const Aliases = struct {
     }
 };
 
+fn called(fns: []const FnDecl, c: syntax.Call) ?*const FnDecl {
+    for (fns) |*f| {
+        if (eql(f.name, c.func)) return f;
+    }
+    return null;
+}
+
 // `w.inner.data`, `xs[]` and `x#1` are `w`, `xs` and `x`
 fn root_name(x: []const u8) []const u8 {
     return x[0 .. std.mem.indexOfAny(u8, x, ".[#") orelse x.len];
@@ -355,7 +374,7 @@ fn root_name(x: []const u8) []const u8 {
 // What it returns borrows from what it's given
 fn lends(f: *const FnDecl) bool {
     for (f.returns) |e| {
-        if (eql(e.name, "from") or eql(e.name, "ref") or eql(e.name, "refmut")) return true;
+        if (eql(e.name, "from") or eql(e.name, "out") or eql(e.name, "ref") or eql(e.name, "refmut")) return true;
     }
     return false;
 }
@@ -1898,9 +1917,13 @@ const Gen = struct {
                 const body = try g.fresh("do");
                 const end = try g.fresh("done");
                 try g.label(top);
-                const c = try g.expr(node.childByFieldName("condition").?, .boolean) orelse return;
-                try g.terminate("br i1 {s}, label {s}, label {s}", .{ c.text, body, end });
-                try g.label(body);
+                if (node.childByFieldName("capture")) |capture| {
+                    try g.unwrap_into(node.childByFieldName("condition").?, capture, body, end);
+                } else {
+                    const c = try g.expr(node.childByFieldName("condition").?, .boolean) orelse return;
+                    try g.terminate("br i1 {s}, label {s}, label {s}", .{ c.text, body, end });
+                    try g.label(body);
+                }
                 // With a step, the end of a pass and `continue` go through it to the top
                 const step_node = node.childByFieldName("step");
                 const next = if (step_node != null) try g.fresh("step") else top;
@@ -1915,9 +1938,9 @@ const Gen = struct {
                 try g.label(end);
             },
             .for_statement => try g.for_statement(node),
-            .break_statement => try g.terminate("br label {s}", .{g.loops.items[g.loops.items.len - 1].end}),
-            .continue_statement => try g.terminate("br label {s}", .{g.loops.items[g.loops.items.len - 1].next}),
-            .return_statement => try g.return_statement(node),
+            .break_statement, .arm_break => try g.terminate("br label {s}", .{g.loops.items[g.loops.items.len - 1].end}),
+            .continue_statement, .arm_continue => try g.terminate("br label {s}", .{g.loops.items[g.loops.items.len - 1].next}),
+            .return_statement, .arm_return => try g.return_statement(node),
             .block => try g.block_stmts(node),
             .comment => {},
             else => try g.unsupported(node, "this statement"),
@@ -3057,13 +3080,24 @@ const Gen = struct {
         const none = try g.fresh("none");
         const end = try g.fresh("either");
         try g.terminate("br i1 {s}, label {s}, label {s}", .{ try g.present(v), some, none });
+        const handler = node.childByFieldName("handler").?;
+        switch (kind(handler)) {
+            .arm_return, .arm_break, .arm_continue => {
+                try g.label(none);
+                try g.statement(handler);
+                try g.label(some);
+                const there = try g.unwrap(v);
+                return if (t == .optional) try g.wrap(there, t) else there;
+            },
+            else => {},
+        }
         try g.label(some);
         var held = try g.unwrap(v);
         if (t == .optional) held = try g.wrap(held, t);
         const from_some = g.block;
         try g.terminate("br label {s}", .{end});
         try g.label(none);
-        const other = try g.expr(node.childByFieldName("handler").?, t) orelse return null;
+        const other = try g.expr(handler, t) orelse return null;
         const from_none = g.block;
         try g.terminate("br label {s}", .{end});
         try g.label(end);
@@ -3118,7 +3152,7 @@ const Gen = struct {
             if (held) |u| if (a.node.childByFieldName("capture")) |c| try g.bind_variant(subject, u, a.node, c);
             switch (kind(a.body)) {
                 .block => try g.block_stmts(a.body),
-                .arm_return => try g.return_statement(a.body),
+                .arm_return, .arm_break, .arm_continue => try g.statement(a.body),
                 .bare_assignment => try g.assignment(a.body),
                 else => if (gives) |want| {
                     const r = try g.expr(a.body, want.*) orelse return null;
@@ -3748,7 +3782,7 @@ const Gen = struct {
     fn arm(g: *Gen, body: ts.Node, want: Ty, join: []const u8, incoming: *std.ArrayList(Incoming)) Allocator.Error!void {
         switch (kind(body)) {
             .block => try g.block_stmts(body),
-            .arm_return => try g.return_statement(body),
+            .arm_return, .arm_break, .arm_continue => try g.statement(body),
             .bare_assignment => try g.assignment(body),
             else => if (try g.expr(body, want)) |v| {
                 if (v.ty != .void and !g.ended) try incoming.append(g.arena, .{ .value = v.text, .block = g.block });

@@ -1,0 +1,16 @@
+// error: `go` can fail after `putchar` has done `io`, which can't be rolled back
+extern fn putchar(c: c_int) -> c_int: [io];
+
+fn more(n: i64) -> !bool {
+    if (n > 3) {
+        return error.Done;
+    }
+    return true;
+}
+
+fn go() -> !void: io {
+    i: i64 = 0;
+    while (try more(i)) : (i += 1) {
+        putchar(65);
+    }
+}

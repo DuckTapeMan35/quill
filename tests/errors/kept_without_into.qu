@@ -1,0 +1,13 @@
+// error: `l` would keep `n`, but whoever lent `l` wouldn't know
+// The caller has to know that its list borrows `n` from now on
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+fn add(l: &mut List(&Node), gpa: Allocator, n: &Node) -> !void: std.heap.allocates {
+    try l.append(gpa, n);
+}

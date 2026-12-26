@@ -1,0 +1,14 @@
+// error: can't write `a` while `r` borrows it
+// `r` may borrow either, so neither can change
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+fn main() -> i64 {
+    a: Node = .{ .value = 1 };
+    b: Node = .{ .value = 2 };
+    r: &Node = if (a.value == 1) &a else &b;
+    a.value = 3;
+    return r.value;
+}

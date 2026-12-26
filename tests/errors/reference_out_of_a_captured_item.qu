@@ -1,0 +1,28 @@
+// error: can't write `a` while `l` borrows it
+// errors: 2
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+Cursor = struct {
+    at: &Node,
+    n: i64 = 0,
+};
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    a: Node = .{ .value = 1 };
+    b: Node = .{ .value = 2 };
+    l: List(Cursor) = try List(Cursor).init(gpa);
+    try l.append(gpa, .{ .at = &a });
+    r: &Node = &b;
+    for (l.items()) |c| {
+        r = c.at;
+    }
+    a.value = 5;
+    l.deinit(gpa);
+    return r.value;
+}

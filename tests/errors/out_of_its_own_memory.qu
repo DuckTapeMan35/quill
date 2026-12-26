@@ -1,0 +1,15 @@
+// error: `&k.own` isn't something `k` holds, but `inner` returns what `k` holds
+// `out<k>` promises what `k` holds, which lasts when `k` doesn't
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+Kept = struct {
+    at: &Node,
+    own: Node,
+};
+
+fn inner(k: &Kept) -> &Node out<k> {
+    return &k.own;
+}

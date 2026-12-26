@@ -1,0 +1,10 @@
+// error: can't write `items` while `part` borrows it
+Bar = struct {
+    x: i64 = 0,
+};
+
+fn point(items: &mut []&Bar, other: [&Bar, into<items>]) -> i64 {
+    part: &[]&Bar = &items[0..1];
+    items[0] = other;
+    return part[0].x;
+}

@@ -1,0 +1,10 @@
+// error: `foo` isn't declared
+// errors: 3
+fn main() -> i64 {
+    x: i64 = foo;
+    if (x > 1) {
+        inner: i64 = 2;
+    }
+    bar = 3;
+    return x + inner;
+}

@@ -1,0 +1,12 @@
+// error: `b` would keep `n`, but whoever lent `b` wouldn't know
+// `n` is said to go into `a`, but goes into `b`
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64 = 0,
+};
+
+fn add(a: &mut List(&Node), b: &mut List(&Node), gpa: Allocator, n: [&Node, into<a>]) -> !void: std.heap.allocates {
+    try b.append(gpa, n);
+}

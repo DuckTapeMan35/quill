@@ -1,0 +1,8 @@
+// error: `all.pop()` is created in the loop but may still be Live at the end of a pass, so it leaks
+std = @import("std");
+
+fn drop_all(gpa: Allocator, all: &mut std.list.List(~[]u8)) -> void {
+    while (all.pop()) |p| {
+        n: i64 = p.len;
+    }
+}

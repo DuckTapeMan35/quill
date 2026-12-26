@@ -1,0 +1,15 @@
+// error: can't pass `u` to `Allocator.destroy(Tree)` while `r` borrows it
+// `u` and `t` are one value
+std = @import("std");
+
+Tree = struct {
+    value: i64 = 0,
+};
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    t: ~*Tree = try gpa.create(Tree);
+    r: &Tree = &t;
+    u: ~*Tree = t;
+    gpa.destroy(u);
+    return r.value;
+}

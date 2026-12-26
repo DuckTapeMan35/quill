@@ -1,0 +1,22 @@
+// error: the next pass gives `x` a new value while `l` borrows it
+// `x` is a copy, made again each pass; `|&x|` borrows the item itself
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    nodes: List(Node) = try List(Node).init(gpa);
+    try nodes.append(gpa, .{ .value = 1 });
+    l: List(&Node) = try List(&Node).init(gpa);
+    for (nodes.items()) |x| {
+        try l.append(gpa, &x);
+    }
+    n: i64 = l.get(0).value;
+    l.deinit(gpa);
+    nodes.deinit(gpa);
+    return n;
+}

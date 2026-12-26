@@ -1,0 +1,74 @@
+// exit: 0
+// A suspending function that can call itself gets a frame each time, so it's as deep as there's memory
+// for, however little stack there is, and fails when there's none left. The calls of `counted` run at the
+// same time: one after another they would take 25 seconds, past what a run test is allowed.
+std = @import("std");
+Io = std.io.Io;
+
+fn counted(io: Io, depth: i64) -> !i64: suspends {
+    if (depth == 0) {
+        std.io.sleep(io, 100000000);
+        return 1;
+    }
+    a: i64 = try counted(io, depth - 1);
+    b: i64 = try counted(io, depth - 1);
+    return a + b;
+}
+
+fn deep(io: Io, n: i64) -> !i64: suspends {
+    if (n == 0) {
+        std.io.sleep(io, 1000000);
+        return 0;
+    }
+    below: i64 = try deep(io, n - 1);
+    return below + 1;
+}
+
+fn is_even(io: Io, n: i64) -> !bool: suspends {
+    if (n == 0) {
+        return true;
+    }
+    return try is_odd(io, n - 1);
+}
+
+fn is_odd(io: Io, n: i64) -> !bool: suspends {
+    if (n == 0) {
+        return false;
+    }
+    return try is_even(io, n - 1);
+}
+
+fn endless(io: Io, n: &mut i64) -> !void: suspends {
+    n.* += 1;
+    try endless(io, n);
+}
+
+fn main(io: Io) -> !i64: suspends {
+    if (try counted(io, 8) != 256) {
+        return 1;
+    }
+    if (try deep(io, 100000) != 100000) {
+        return 2;
+    }
+    if (try deep(std.io.blocking(), 100000) != 100000) {
+        return 3;
+    }
+    if (try is_even(io, 7)) {
+        return 4;
+    }
+    n: i64 = 5;
+    failed: bool = false;
+    endless(io, &mut n) catch |e| switch (e) {
+        error.OutOfMemory => {
+            failed = true;
+        },
+    };
+    if (!failed || n != 5) {
+        return 5;
+    }
+    // What the calls that failed took is free again
+    if (try deep(io, 100000) != 100000) {
+        return 6;
+    }
+    return 0;
+}

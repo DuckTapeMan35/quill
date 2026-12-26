@@ -1,0 +1,16 @@
+// error: the `switch` doesn't handle `error.OutOfMemory`, which `count` can fail with
+std = @import("std");
+Io = std.io.Io;
+
+fn count(io: Io, n: i64) -> !i64: suspends {
+    if (n > 100) {
+        return error.TooDeep;
+    }
+    return try count(io, n + 1);
+}
+
+fn main(io: Io) -> i64: suspends {
+    return count(io, 0) catch |e| switch (e) {
+        error.TooDeep => 0,
+    };
+}

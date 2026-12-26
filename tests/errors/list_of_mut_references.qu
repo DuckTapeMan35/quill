@@ -1,0 +1,16 @@
+// error: `buffer` is an owned slice of `&mut` references, and only `&` ones can be kept in one yet
+// errors: 3
+// Copying a `&mut` out of the list would leave two ways to change one thing
+std = @import("std");
+List = std.list.List;
+
+Node = struct {
+    value: i64 = 0,
+    next: ?&Node = null,
+};
+
+fn main(gpa: Allocator) -> !i64: std.heap.allocates {
+    l: List(&mut Node) = try List(&mut Node).init(gpa);
+    l.deinit(gpa);
+    return 0;
+}

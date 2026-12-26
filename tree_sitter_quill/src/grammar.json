@@ -2263,6 +2263,35 @@
               "members": [
                 {
                   "type": "STRING",
+                  "value": "|"
+                },
+                {
+                  "type": "FIELD",
+                  "name": "capture",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "capture"
+                  }
+                },
+                {
+                  "type": "STRING",
+                  "value": "|"
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "STRING",
                   "value": ":"
                 },
                 {
@@ -2639,6 +2668,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "slice_type"
+        },
+        {
+          "type": "SYMBOL",
           "name": "unary_expression"
         },
         {
@@ -2920,6 +2953,31 @@
           {
             "type": "FIELD",
             "name": "value",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_expression"
+            }
+          }
+        ]
+      }
+    },
+    "slice_type": {
+      "type": "PREC",
+      "value": 8,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "["
+          },
+          {
+            "type": "STRING",
+            "value": "]"
+          },
+          {
+            "type": "FIELD",
+            "name": "element",
             "content": {
               "type": "SYMBOL",
               "name": "_expression"
@@ -3351,6 +3409,10 @@
                 },
                 {
                   "type": "SYMBOL",
+                  "name": "_leave"
+                },
+                {
+                  "type": "SYMBOL",
                   "name": "_expression"
                 }
               ]
@@ -3593,7 +3655,7 @@
               },
               {
                 "type": "SYMBOL",
-                "name": "arm_return"
+                "name": "_leave"
               },
               {
                 "type": "SYMBOL",
@@ -3608,26 +3670,55 @@
         }
       ]
     },
-    "arm_return": {
-      "type": "SEQ",
+    "_leave": {
+      "type": "CHOICE",
       "members": [
         {
-          "type": "STRING",
-          "value": "return"
+          "type": "SYMBOL",
+          "name": "arm_return"
         },
         {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "SYMBOL",
-              "name": "_expression"
-            },
-            {
-              "type": "BLANK"
-            }
-          ]
+          "type": "SYMBOL",
+          "name": "arm_break"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "arm_continue"
         }
       ]
+    },
+    "arm_return": {
+      "type": "PREC_RIGHT",
+      "value": 0,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "return"
+          },
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "_expression"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "arm_break": {
+      "type": "STRING",
+      "value": "break"
+    },
+    "arm_continue": {
+      "type": "STRING",
+      "value": "continue"
     },
     "bare_assignment": {
       "type": "SEQ",
@@ -3803,8 +3894,17 @@
             "type": "FIELD",
             "name": "handler",
             "content": {
-              "type": "SYMBOL",
-              "name": "_expression"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "_leave"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "_expression"
+                }
+              ]
             }
           }
         ]

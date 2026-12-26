@@ -1,0 +1,42 @@
+// error: destroying `t` frees only its memory, so `t.a` may leak
+// errors: 3
+std = @import("std");
+
+One = struct {
+    x: i64 = 0,
+};
+
+Two = struct {
+    a: ?~*One = null,
+    b: ?~*One = null,
+};
+
+fn leaks(gpa: Allocator) -> !void: std.heap.allocates {
+    t: ~*Two = try gpa.create(Two);
+    t.a = try gpa.create(One);
+    gpa.destroy(t);
+}
+
+fn twice(gpa: Allocator) -> !void: std.heap.allocates {
+    t: ~*Two = try gpa.create(Two);
+    t.a = try gpa.create(One);
+    t.a = try gpa.create(One);
+    if (t.a) |a| {
+        gpa.destroy(a);
+    }
+    gpa.destroy(t);
+}
+
+// Its default owns something, so it isn't null
+File = struct: own {
+    fd: i64 = 0,
+};
+
+Holder = struct {
+    file: ~File = .{},
+};
+
+fn never_closed(gpa: Allocator) -> !void: std.heap.allocates {
+    h: ~*Holder = try gpa.create(Holder);
+    gpa.destroy(h);
+}
