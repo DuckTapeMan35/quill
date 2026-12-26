@@ -238,8 +238,16 @@ fn futex_wait(word: *const u32, expected: u32, ns: ?u64) void {
     _ = linux.futex(word, .{ .cmd = .WAIT, .private = true }, expected, .{ .timeout = if (ns != null) &t else null }, null, 0);
 }
 
-fn futex_wake(word: *const u32, n: u32) void {
-    _ = linux.futex(word, .{ .cmd = .WAKE, .private = true }, n, .{ .val2 = 0 }, null, 0);
+// The kernel reads `n` as signed, so more than an `i32` holds would wake one
+fn futex_wake(word: *const u32, n: i32) void {
+    _ = linux.futex(
+        word,
+        .{ .cmd = .WAKE, .private = true },
+        @intCast(n),
+        .{ .val2 = 0 },
+        null,
+        0,
+    );
 }
 
 export fn quill_logging() bool {
@@ -864,6 +872,10 @@ var started: usize = 0;
 
 const frame_header = 16;
 
+// Where the thread's stack was when it took what it's running
+threadlocal var stack_start: usize = 0;
+const stack_use = 1 << 20;
+
 export fn quill_io_blocking() *Runtime {
     return &blocking_io;
 }
@@ -877,6 +889,7 @@ extern fn pthread_create(thread: *usize, attr: ?*const anyopaque, start: *const 
 // The other threads of the pool, which run until the program ends
 export fn quill_start(run: *const fn (Frame) callconv(.c) void) void {
     resume_frame = run;
+    stack_start = @frameAddress();
     var set: linux.cpu_set_t = @splat(0);
     const cores: usize = if (linux.sched_getaffinity(0, @sizeOf(linux.cpu_set_t), &set) == 0) linux.CPU_COUNT(set) else 1;
     for (1..@max(cores, 1)) |_| {
@@ -900,6 +913,7 @@ export fn quill_run(link: *Link) void {
 
 fn take(w: Waiting) void {
     switch_to(w.log);
+    stack_start = @frameAddress();
     resume_frame.?(w.frame);
 }
 
@@ -940,7 +954,7 @@ fn next(stop: ?*Link) ?Waiting {
     }
 }
 
-fn wake(n: u32) void {
+fn wake(n: i32) void {
     _ = @atomicRmw(u32, &wakes, .Add, 1, .release);
     futex_wake(&wakes, n);
 }
@@ -957,20 +971,35 @@ fn let_go() void {
     switch_to(&scratch);
 }
 
-// Its size is kept before it, for freeing
-export fn quill_frame(size: usize) [*]u8 {
-    const memory = gpa.alignedAlloc(u8, .fromByteUnits(frame_header), frame_header + size) catch @panic(
-        "out of memory for a suspending call",
-    );
-    std.mem.writeInt(usize, memory[0..@sizeOf(usize)], size, .little);
+// What's kept before a frame, for freeing it
+const Header = extern struct { size: usize align(frame_header), recurses: bool };
+
+// How deep a cycle of calls goes isn't known, so what its frames can take is limited: going on for ever
+// ends with an error, not with the machine out of memory
+var recursive_limit: usize = 64 << 20;
+var recursive_bytes: usize = 0;
+
+// None when a call on a cycle can't have one, which is an error it can fail with
+export fn quill_frame(size: usize, recurses: bool) ?[*]u8 {
+    if (recurses and @atomicRmw(usize, &recursive_bytes, .Add, size, .monotonic) + size > recursive_limit) {
+        _ = @atomicRmw(usize, &recursive_bytes, .Sub, size, .monotonic);
+        return null;
+    }
+    const memory = gpa.alignedAlloc(u8, .fromByteUnits(frame_header), frame_header + size) catch {
+        if (!recurses) @panic("out of memory for a suspending call");
+        _ = @atomicRmw(usize, &recursive_bytes, .Sub, size, .monotonic);
+        return null;
+    };
+    @as(*Header, @ptrCast(memory.ptr)).* = .{ .size = size, .recurses = recurses };
     if (checks) tally(&frames, .up);
     return memory[frame_header..].ptr;
 }
 
 export fn quill_unframe(memory: [*]u8) void {
     const start: [*]align(frame_header) u8 = @alignCast(memory - frame_header);
-    const size = std.mem.readInt(usize, start[0..@sizeOf(usize)], .little);
-    gpa.free(start[0 .. frame_header + size]);
+    const header = @as(*Header, @ptrCast(start)).*;
+    if (header.recurses) _ = @atomicRmw(usize, &recursive_bytes, .Sub, header.size, .monotonic);
+    gpa.free(start[0 .. frame_header + header.size]);
     if (checks) tally(&frames, .down);
 }
 
@@ -1089,6 +1118,26 @@ export fn quill_yield(frame: Frame, io: *Runtime) bool {
     let_go();
     make_ready(w);
     return true;
+}
+
+// A call starts on its caller's stack, so a deep cycle would run out of it. With little left, the call
+// waits for a thread to resume it, which does so with the stack empty.
+export fn quill_descend(frame: Frame) bool {
+    if (stack_start -| @frameAddress() < stack_use) return false;
+    const w: Waiting = .{ .frame = frame, .log = current };
+    let_go();
+    make_ready(w);
+    return true;
+}
+
+// Up to `window` passes of a loop run at the same time, each with a slot for its link, its frame and what
+// it returns
+export fn quill_passes(window: usize, size: usize) [*]align(16) u8 {
+    return (gpa.alignedAlloc(u8, .@"16", window * size) catch @panic("out of memory for the passes of a loop")).ptr;
+}
+
+export fn quill_passed(slots: [*]align(16) u8, window: usize, size: usize) void {
+    gpa.free(slots[0 .. window * size]);
 }
 
 // Whether the call must wait: on the blocking `Io` the thread sleeps instead
@@ -1357,6 +1406,61 @@ test "a call started alongside others joins its caller's transaction, or is undo
     try testing.expectEqual(2, x);
     quill_undo(mark);
     try testing.expectEqual(1, x);
+    try expect_closed();
+}
+
+test "a call started alongside others leaves nothing its caller saved already" {
+    var x: i64 = 1;
+    const mark = quill_begin();
+    save(&x);
+    x = 2;
+    var a: Link = undefined;
+    quill_start_task(&a);
+    save(&x);
+    x = 3;
+    quill_back(&a);
+    quill_join(&a);
+    try testing.expectEqual(1, entries.items.len);
+    quill_undo(mark);
+    try testing.expectEqual(1, x);
+    try expect_closed();
+}
+
+const Ender = struct {
+    var link: Link = undefined;
+    var round: u32 = 0;
+    var seen: u32 = 0;
+    const rounds = 2_000;
+
+    // Ends each round's call at a slightly different moment, and says so when `main`'s thread misses it
+    fn run(_: ?*anyopaque) callconv(.c) ?*anyopaque {
+        for (1..rounds + 1) |r| {
+            while (@atomicLoad(u32, &round, .acquire) != r) std.atomic.spinLoopHint();
+            for (0..r) |_| std.atomic.spinLoopHint();
+            quill_finished(&link);
+            const until = now() + 5 * std.time.ns_per_s;
+            while (@atomicLoad(u32, &seen, .acquire) != r) {
+                if (now() > until) @panic("`main` ended, and its thread still sleeps");
+            }
+        }
+        return null;
+    }
+};
+
+// Looking through the timers takes a while, so most rounds end during it
+test "the thread running `main` always notices that it ended" {
+    const far: Timer = .{ .at = std.math.maxInt(u64), .waiting = .{ .frame = @ptrFromInt(0x10), .log = &scratch } };
+    try timers.appendNTimes(gpa, far, 5_000);
+    defer timers.clearRetainingCapacity();
+    var thread: usize = undefined;
+    try testing.expectEqual(0, pthread_create(&thread, null, Ender.run, null));
+    for (1..Ender.rounds + 1) |r| {
+        quill_link(&Ender.link);
+        main_link = &Ender.link;
+        @atomicStore(u32, &Ender.round, @intCast(r), .release);
+        quill_run(&Ender.link);
+        @atomicStore(u32, &Ender.seen, @intCast(r), .release);
+    }
     try expect_closed();
 }
 

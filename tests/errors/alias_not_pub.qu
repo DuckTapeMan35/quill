@@ -1,4 +1,5 @@
 // error: `Hidden` isn't `pub`
+// errors: 2
 names = @import("modules/names.qu");
 
 fn main() -> i64 {

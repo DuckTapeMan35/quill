@@ -1,4 +1,5 @@
 // error: `std.io.print` takes `[]u8` as `text`, but it's given `i64`
+// errors: 2
 std = @import("std");
 
 fn main() -> void: [std.io.stdout, io] {

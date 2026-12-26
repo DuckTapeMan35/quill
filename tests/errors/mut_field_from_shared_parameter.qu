@@ -1,4 +1,5 @@
 // error: `start` returns `&mut` from `list`, which is only borrowed with `&`
+// errors: 2
 fn start(list: &List) -> Cursor from<list> {
     return .{ .list = list };
 }

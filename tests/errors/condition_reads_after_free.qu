@@ -1,4 +1,5 @@
 // error: reading it needs `bar` to be Live, but it may be {Live, Freed}
+// errors: 3
 
 extern fn alloc() -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;

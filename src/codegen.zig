@@ -105,6 +105,9 @@ const runtime_decls =
     \\declare ptr @quill_future(ptr, i64, i1)
     \\declare void @quill_unfuture(ptr)
     \\declare i1 @quill_yield(ptr, ptr)
+    \\declare i1 @quill_descend(ptr)
+    \\declare ptr @quill_passes(i64, i64)
+    \\declare void @quill_passed(ptr, i64, i64)
     \\declare ptr @quill_undo_record(ptr, i64)
     \\declare ptr @quill_keep(ptr, i64)
     \\declare i64 @quill_begin()
@@ -132,7 +135,7 @@ const runtime_decls =
     \\declare i1 @llvm.coro.done(ptr)
     \\declare void @llvm.coro.resume(ptr)
     \\declare void @llvm.coro.destroy(ptr)
-    \\declare ptr @quill_frame(i64)
+    \\declare ptr @quill_frame(i64, i1)
     \\declare void @quill_unframe(ptr)
     \\declare token @llvm.coro.save(ptr)
     \\declare void @quill_finished(ptr)
@@ -279,10 +282,17 @@ const Member = struct {
     declared: Ty,
     uses: []const []const u8,
     changes: []const []const u8,
+    given: []const ts.Node, // the argument for each parameter
 };
 
+// The passes of a loop that can run at the same time are started this many ahead of the oldest
+const passes_at_once = "1024";
+
 // A call started, not yet waited for
-const Started = struct { m: Member, p: Gen.Prepared, out: []const u8, link: []const u8, frame: []const u8 };
+const Started = struct { m: Member, p: Gen.Prepared, running: Running };
+
+// Where a call leaves what it returns, the link it ends through, and its frame
+const Running = struct { out: []const u8, link: []const u8, frame: []const u8 };
 
 // Names that may be the same memory: a reference and what it borrows, holders of one shared value, a
 // capture and what it's taken from, and a result and what its call lent it from. Each name stands for
@@ -1181,7 +1191,7 @@ const Gen = struct {
         g.ret_slot = if (eql(ret, "void")) null else "%ret";
         if (g.ret_slot) |r| try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca {s}\n", .{ r, ret }));
 
-        if (f.suspends()) try g.begin_coroutine();
+        if (f.suspends()) try g.begin_coroutine(ret);
 
         g.aliases = .{};
         try g.aliases.note(g.arena, g.program.fns, f.body orelse &.{});
@@ -1225,12 +1235,37 @@ const Gen = struct {
     // What it returns goes where its caller said, and its link says who to resume when it ends, if the
     // caller is waiting for it by then. Each place it waits is saved before the runtime hears of it, since
     // from then on another thread may resume it.
-    fn begin_coroutine(g: *Gen) Allocator.Error!void {
+    fn begin_coroutine(g: *Gen, ret: []const u8) Allocator.Error!void {
+        const recurses = g.self.?.recurses;
         g.coroutines = true;
         try g.emit("%coro.id = call token @llvm.coro.id(i32 0, ptr null, ptr null, ptr null)", .{});
         try g.emit("%coro.size = call i64 @llvm.coro.size.i64()", .{});
-        try g.emit("%coro.memory = call ptr @quill_frame(i64 %coro.size)", .{});
+        try g.emit("%coro.memory = call ptr @quill_frame(i64 %coro.size, i1 {s})", .{if (recurses) "true" else "false"});
+        if (recurses) {
+            const none = try g.fresh("t");
+            try g.emit("{s} = icmp eq ptr %coro.memory, null", .{none});
+            const framed = try g.fresh("framed");
+            const unframed = try g.fresh("unframed");
+            try g.terminate("br i1 {s}, label {s}, label {s}", .{ none, unframed, framed });
+            // It ends at once, failing
+            try g.label(unframed);
+            const code = try g.print("{d}", .{try g.error_code("OutOfMemory")});
+            var failed = code;
+            if (!eql(ret, "i16")) {
+                failed = try g.fresh("t");
+                try g.emit("{s} = insertvalue {s} zeroinitializer, i16 {s}, 1", .{ failed, ret, code });
+            }
+            try g.emit("store {s} {s}, ptr %coro.out", .{ ret, failed });
+            try g.emit("call void @quill_finished(ptr %coro.link)", .{});
+            try g.terminate("ret ptr null", .{});
+            try g.label(framed);
+        }
         try g.emit("%coro.frame = call ptr @llvm.coro.begin(token %coro.id, ptr %coro.memory)", .{});
+        if (!recurses) return;
+        const point = try g.save_here();
+        const must = try g.fresh("t");
+        try g.emit("{s} = call i1 @quill_descend(ptr %coro.frame)", .{must});
+        try g.wait(point, must, try g.fresh("run"));
     }
 
     fn end_coroutine(g: *Gen, symbol_text: []const u8, params: []const u8, ret: []const u8) Allocator.Error!void {
@@ -1354,11 +1389,7 @@ const Gen = struct {
         try g.emit("{s} = load ptr, ptr {s}", .{ frame, at });
         try g.emit("call void @llvm.coro.destroy(ptr {s})", .{frame});
         if (runs.can_fail()) {
-            const code = if (eql(ret, "i16")) r.? else blk: {
-                const e = try g.fresh("t");
-                try g.emit("{s} = extractvalue {s} {s}, 1", .{ e, ret, r.? });
-                break :blk e;
-            };
+            const code = try g.code_in(ret, r.?);
             const ok = try g.fresh("t");
             try g.emit("{s} = icmp eq i16 {s}, 0", .{ ok, code });
             const joined = try g.fresh("joined");
@@ -1392,7 +1423,7 @@ const Gen = struct {
         const ret = try g.return_llvm(f);
         g.ret_slot = if (eql(ret, "void")) null else "%ret";
         if (g.ret_slot) |r| try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca {s}\n", .{ r, ret }));
-        try g.begin_coroutine();
+        try g.begin_coroutine(ret);
         const point = try g.save_here();
         const must = try g.fresh("t");
         try g.emit("{s} = call i1 @quill_yield(ptr %coro.frame, ptr %quill.runtime)", .{must});
@@ -1488,15 +1519,33 @@ const Gen = struct {
         try g.emit("call void @quill_link(ptr {s})", .{link});
         const frame = try g.fresh("frame");
         try g.emit("{s} = call ptr {s}({s}{s}ptr {s}, ptr {s})", .{ frame, try g.symbol(f), args, if (args.len > 0) ", " else "", out, link });
+        return g.await_ended(f, ret, .{ .out = out, .link = link, .frame = frame });
+    }
+
+    // Waits for a call to end, if it hasn't, frees its frame, and gives what it returned
+    fn await_ended(g: *Gen, f: *const FnDecl, ret: []const u8, call_made: Running) Allocator.Error!?[]const u8 {
         const point = try g.save_here();
-        try g.wait(point, try g.must_wait(link), try g.fresh("resumed"));
+        try g.wait(point, try g.must_wait(call_made.link), try g.fresh("resumed"));
         var r: ?[]const u8 = null;
         if (!eql(ret, "void")) {
             const v = try g.fresh("t");
-            try g.emit("{s} = load {s}, ptr {s}", .{ v, ret, out });
+            try g.emit("{s} = load {s}, ptr {s}", .{ v, ret, call_made.out });
             r = v;
         }
-        try g.emit("call void @llvm.coro.destroy(ptr {s})", .{frame});
+        if (!f.recurses) {
+            try g.emit("call void @llvm.coro.destroy(ptr {s})", .{call_made.frame});
+            return r;
+        }
+        // It has no frame when there was no memory for one
+        const none = try g.fresh("t");
+        try g.emit("{s} = icmp eq ptr {s}, null", .{ none, call_made.frame });
+        const framed = try g.fresh("framed");
+        const freed = try g.fresh("freed");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ none, freed, framed });
+        try g.label(framed);
+        try g.emit("call void @llvm.coro.destroy(ptr {s})", .{call_made.frame});
+        try g.terminate("br label {s}", .{freed});
+        try g.label(freed);
         return r;
     }
 
@@ -1651,6 +1700,7 @@ const Gen = struct {
 
         var uses: std.ArrayList([]const u8) = .empty;
         var changes: std.ArrayList([]const u8) = .empty;
+        var given: std.ArrayList(ts.Node) = .empty;
         const arg_nodes = call_node.childByFieldName("arguments").?;
         var n: u32 = 0;
         var ordinal: usize = 0;
@@ -1667,6 +1717,7 @@ const Gen = struct {
             n += 1;
             ordinal += 1;
             if (calls_inside(a) or c_pointer_param(p)) return null;
+            try given.append(g.arena, a);
             const before = uses.items.len;
             try g.names_in(a, &uses);
             if (try g.changes_through(p)) try changes.appendSlice(g.arena, uses.items[before..]);
@@ -1680,19 +1731,26 @@ const Gen = struct {
             .declared = declared,
             .uses = uses.items,
             .changes = changes.items,
+            .given = given.items,
         };
     }
 
     // What an argument names, each as the names it may be the same memory as
     fn names_in(g: *Gen, node: ts.Node, out: *std.ArrayList([]const u8)) Allocator.Error!void {
+        const before = out.items.len;
+        try g.raw_names(node, out);
+        for (out.items[before..]) |*x| x.* = g.aliases.find(x.*);
+    }
+
+    fn raw_names(g: *Gen, node: ts.Node, out: *std.ArrayList([]const u8)) Allocator.Error!void {
         switch (kind(node)) {
-            .identifier, .self => return out.append(g.arena, g.aliases.find(g.text(node))),
-            .field_expression => return g.names_in(node.childByFieldName("value").?, out),
+            .identifier, .self => return out.append(g.arena, g.text(node)),
+            .field_expression => return g.raw_names(node.childByFieldName("value").?, out),
             .enum_literal => return,
             else => {},
         }
         var i: u32 = 0;
-        while (node.namedChild(i)) |child| : (i += 1) try g.names_in(child, out);
+        while (node.namedChild(i)) |child| : (i += 1) try g.raw_names(child, out);
     }
 
     // Whether a parameter lets the call change what it's given, or keep it: through a `&` it only reads
@@ -1751,29 +1809,36 @@ const Gen = struct {
             const link = try g.link_slot();
             try g.emit("call void @quill_start_task(ptr {s})", .{link});
             const frame = try g.fresh("frame");
-            try g.emit("{s} = call ptr {s}({s}{s}ptr {s}, ptr {s})", .{ frame, try g.symbol(p.f), p.args, if (p.args.len > 0) ", " else "", out, link });
+            try g.emit(
+                "{s} = call ptr {s}({s}{s}ptr {s}, ptr {s})",
+                .{ frame, try g.symbol(p.f), p.args, if (p.args.len > 0) ", " else "", out, link },
+            );
             try g.emit("call void @quill_back(ptr {s})", .{link});
-            try started.append(g.arena, .{ .m = m, .p = p, .out = out, .link = link, .frame = frame });
+            try started.append(g.arena, .{
+                .m = m,
+                .p = p,
+                .running = .{
+                    .out = out,
+                    .link = link,
+                    .frame = frame,
+                },
+            });
         }
         for (started.items, 0..) |st, i| {
-            const r = try g.await_started(st);
+            const r = try g.await_ended(st.p.f, st.p.ret, st.running);
             var value = r;
             if (st.p.f.can_fail()) {
-                const code = if (st.p.ret_ty == .void) r.? else blk: {
-                    const e = try g.fresh("t");
-                    try g.emit("{s} = extractvalue {s} {s}, 1", .{ e, st.p.ret, r.? });
-                    break :blk e;
-                };
+                const code = try g.code_in(st.p.ret, r.?);
                 const ok = try g.fresh("t");
                 try g.emit("{s} = icmp eq i16 {s}, 0", .{ ok, code });
                 const succeeded = try g.fresh("ok");
                 const failed = try g.fresh("failed");
                 try g.terminate("br i1 {s}, label {s}, label {s}", .{ ok, succeeded, failed });
                 try g.label(failed);
-                try g.emit("call void @quill_discard(ptr {s})", .{st.link});
+                try g.emit("call void @quill_discard(ptr {s})", .{st.running.link});
                 for (started.items[i + 1 ..]) |later| {
-                    _ = try g.await_started(later);
-                    try g.emit("call void @quill_discard(ptr {s})", .{later.link});
+                    _ = try g.await_ended(later.p.f, later.p.ret, later.running);
+                    try g.emit("call void @quill_discard(ptr {s})", .{later.running.link});
                 }
                 try g.ret_error(code);
                 try g.label(succeeded);
@@ -1784,26 +1849,12 @@ const Gen = struct {
                     value = v;
                 }
             }
-            try g.emit("call void @quill_join(ptr {s})", .{st.link});
+            try g.emit("call void @quill_join(ptr {s})", .{st.running.link});
             if (st.m.declares) |name| {
                 const local = try g.new_local(name, st.m.declared);
                 try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(st.m.declared), value.?, local });
             }
         }
-    }
-
-    // Waits for a call started earlier, if it hasn't ended, and gives what it returned
-    fn await_started(g: *Gen, st: Started) Allocator.Error!?[]const u8 {
-        const point = try g.save_here();
-        try g.wait(point, try g.must_wait(st.link), try g.fresh("resumed"));
-        var r: ?[]const u8 = null;
-        if (!eql(st.p.ret, "void")) {
-            const v = try g.fresh("t");
-            try g.emit("{s} = load {s}, ptr {s}", .{ v, st.p.ret, st.out });
-            r = v;
-        }
-        try g.emit("call void @llvm.coro.destroy(ptr {s})", .{st.frame});
-        return r;
     }
 
     fn statement(g: *Gen, node: ts.Node) Allocator.Error!void {
@@ -1951,7 +2002,12 @@ const Gen = struct {
                 len = l;
             };
         }
+
         const count = len orelse return g.unsupported(node, "a `for` with nothing that has a length");
+
+        if (try g.passes_apart(node, sources.items, captures.items)) |m| {
+            return g.run_passes(m, sources.items, captures.items, count);
+        }
 
         const index = try g.slot("index", i64_ty);
         try g.emit("store i64 0, ptr {s}", .{index});
@@ -1976,6 +2032,207 @@ const Gen = struct {
         try g.emit("store i64 {s}, ptr {s}", .{ bumped, index });
         try g.terminate("br label {s}", .{top});
         try g.label(end);
+    }
+
+    // The one call a loop's body makes, when no pass can affect another: all a pass changes is the item
+    // it borrows or takes, which nothing else it's given can reach, and it has no effect that keeps its
+    // order
+    fn passes_apart(g: *Gen, node: ts.Node, sources: []const Source, captures: []const ts.Node) Allocator.Error!?Member {
+        const body = node.childByFieldName("body").?;
+        var only: ?ts.Node = null;
+        var i: u32 = 0;
+        while (body.namedChild(i)) |s| : (i += 1) {
+            if (kind(s) == .comment) continue;
+            if (only != null) return null;
+            only = s;
+        }
+        const m = try g.member_of(only orelse return null) orelse return null;
+        if (m.declares != null or m.f.does_io()) return null;
+        for (m.f.effects) |e| if (g.commuting.get(e.name)) |commutes| if (!commutes) return null;
+
+        var named: std.ArrayList([]const u8) = .empty;
+        var changed: std.ArrayList([]const u8) = .empty;
+        for (m.f.params, m.given) |p, a| {
+            if (keeps(p) or !g.lends_nothing_of_a_pass(a, sources, captures)) return null;
+            const before = named.items.len;
+            try g.raw_names(a, &named);
+            // What counts a range is a number of the pass's own
+            for (sources, captures) |source, c| {
+                if (source == .range and kind(a) == .identifier and eql(g.text(a), g.text(c.childByFieldName("name").?))) {
+                    named.shrinkRetainingCapacity(before);
+                }
+            }
+            if (!try g.changes_through(p)) continue;
+            for (named.items[before..]) |x| {
+                const c = for (sources, captures) |source, c| {
+                    if (source == .items and eql(g.text(c.childByFieldName("name").?), x)) break c;
+                } else return null;
+                const takes = for (p.effects) |e| {
+                    if (eql(e.name, "own")) break true;
+                } else false;
+                if (c.childByFieldName("borrow") == null and !takes) return null;
+                try changed.append(g.arena, x);
+            }
+        }
+        for (changed.items) |x| {
+            var uses: usize = 0;
+            for (named.items) |y| if (eql(g.aliases.find(x), g.aliases.find(y))) {
+                uses += 1;
+            };
+            if (uses != 1) return null;
+        }
+        return m;
+    }
+
+    // A capture's own memory is the next pass's too, so a pass can't lend it to its call; what a `|&x|`
+    // points to it can. Nor can it lend a value made where it's given.
+    fn lends_nothing_of_a_pass(g: *Gen, node: ts.Node, sources: []const Source, captures: []const ts.Node) bool {
+        if (kind(node) == .borrow_expression) {
+            var root = node.childByFieldName("value").?;
+            while (kind(root) != .identifier) root = root.childByFieldName("value") orelse return false;
+            for (sources, captures) |source, c| {
+                if (!eql(g.text(c.childByFieldName("name").?), g.text(root))) continue;
+                if (source == .range or c.childByFieldName("borrow") == null) return false;
+            }
+        }
+        var i: u32 = 0;
+        while (node.namedChild(i)) |child| : (i += 1) {
+            if (!g.lends_nothing_of_a_pass(child, sources, captures)) return false;
+        }
+        return true;
+    }
+
+    // As many passes run at once as `passes_at_once` allows, and they're waited for in order: a pass past
+    // that waits for the oldest to end, and takes its slot. When one fails, the ones after it are undone
+    // once they end.
+    fn run_passes(g: *Gen, m: Member, sources: []const Source, captures: []const ts.Node, len: []const u8) Allocator.Error!void {
+        const ret = try g.return_llvm(m.f);
+        const slot_ty = try g.print(
+            "{{ {{ ptr, ptr, ptr, i32 }}, ptr{s}{s} }}",
+            .{ if (eql(ret, "void")) "" else ", ", if (eql(ret, "void")) "" else ret },
+        );
+        const size = try g.print("ptrtoint (ptr getelementptr ({s}, ptr null, i32 1) to i64)", .{slot_ty});
+        const some = try g.fresh("t");
+        try g.emit("{s} = icmp sgt i64 {s}, 0", .{ some, len });
+        const count = try g.fresh("count");
+        try g.emit("{s} = select i1 {s}, i64 {s}, i64 0", .{ count, some, len });
+        const window = try g.lesser(count, passes_at_once);
+        const slots = try g.fresh("passes");
+        try g.emit("{s} = call ptr @quill_passes(i64 {s}, i64 {s})", .{ slots, window, size });
+        const last = try g.fresh("t");
+        try g.emit("{s} = add i64 {s}, {s}", .{ last, count, window });
+        const index = try g.slot("index", i64_ty);
+        try g.emit("store i64 0, ptr {s}", .{index});
+        const top = try g.fresh("for");
+        const pass = try g.fresh("do");
+        const take_one = try g.fresh("take");
+        const taken = try g.fresh("taken");
+        const start_one = try g.fresh("start");
+        const next = try g.fresh("next");
+        const end = try g.fresh("done");
+        try g.label(top);
+        const at = try g.fresh("t");
+        try g.emit("{s} = load i64, ptr {s}", .{ at, index });
+        const more = try g.fresh("t");
+        try g.emit("{s} = icmp slt i64 {s}, {s}", .{ more, at, last });
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ more, pass, end });
+
+        try g.label(pass);
+        const oldest = try g.fresh("t");
+        try g.emit("{s} = sub i64 {s}, {s}", .{ oldest, at, window });
+        const full = try g.fresh("t");
+        try g.emit("{s} = icmp sge i64 {s}, 0", .{ full, oldest });
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ full, take_one, taken });
+        try g.label(take_one);
+        const ending = try g.pass_at(slots, slot_ty, ret, oldest, window);
+        const r = try g.await_ended(m.f, ret, ending);
+        if (m.f.can_fail()) {
+            const code = try g.code_in(ret, r.?);
+            const ok = try g.fresh("t");
+            try g.emit("{s} = icmp eq i16 {s}, 0", .{ ok, code });
+            const succeeded = try g.fresh("ok");
+            const failed = try g.fresh("failed");
+            try g.terminate("br i1 {s}, label {s}, label {s}", .{ ok, succeeded, failed });
+            try g.label(failed);
+            try g.emit("call void @quill_discard(ptr {s})", .{ending.link});
+            const begun = try g.lesser(at, count);
+            const later = try g.slot("later", i64_ty);
+            try g.emit("store i64 {s}, ptr {s}", .{ oldest, later });
+            const drop = try g.fresh("drop");
+            const dropping = try g.fresh("dropping");
+            const dropped = try g.fresh("dropped");
+            try g.label(drop);
+            const before = try g.fresh("t");
+            try g.emit("{s} = load i64, ptr {s}", .{ before, later });
+            const k = try g.fresh("t");
+            try g.emit("{s} = add i64 {s}, 1", .{ k, before });
+            try g.emit("store i64 {s}, ptr {s}", .{ k, later });
+            const left = try g.fresh("t");
+            try g.emit("{s} = icmp slt i64 {s}, {s}", .{ left, k, begun });
+            try g.terminate("br i1 {s}, label {s}, label {s}", .{ left, dropping, dropped });
+            try g.label(dropping);
+            const undone = try g.pass_at(slots, slot_ty, ret, k, window);
+            _ = try g.await_ended(m.f, ret, undone);
+            try g.emit("call void @quill_discard(ptr {s})", .{undone.link});
+            try g.terminate("br label {s}", .{drop});
+            try g.label(dropped);
+            try g.emit("call void @quill_passed(ptr {s}, i64 {s}, i64 {s})", .{ slots, window, size });
+            try g.ret_error(code);
+            try g.label(succeeded);
+        }
+        try g.emit("call void @quill_join(ptr {s})", .{ending.link});
+        try g.terminate("br label {s}", .{taken});
+
+        try g.label(taken);
+        const starts = try g.fresh("t");
+        try g.emit("{s} = icmp slt i64 {s}, {s}", .{ starts, at, count });
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ starts, start_one, next });
+        try g.label(start_one);
+        for (sources, captures) |source, capture| try g.bind(capture, source, at);
+        const p = try g.prepare(m.call) orelse return;
+        const begins = try g.pass_at(slots, slot_ty, ret, at, window);
+        try g.emit("call void @quill_start_task(ptr {s})", .{begins.link});
+        const frame = try g.fresh("frame");
+        try g.emit(
+            "{s} = call ptr {s}({s}{s}ptr {s}, ptr {s})",
+            .{ frame, try g.symbol(p.f), p.args, if (p.args.len > 0) ", " else "", begins.out, begins.link },
+        );
+        try g.emit("call void @quill_back(ptr {s})", .{begins.link});
+        const frame_at = try g.fresh("t");
+        try g.emit("{s} = getelementptr {s}, ptr {s}, i64 0, i32 1", .{ frame_at, slot_ty, begins.link });
+        try g.emit("store ptr {s}, ptr {s}", .{ frame, frame_at });
+        try g.terminate("br label {s}", .{next});
+
+        try g.label(next);
+        const bumped = try g.fresh("t");
+        try g.emit("{s} = add i64 {s}, 1", .{ bumped, at });
+        try g.emit("store i64 {s}, ptr {s}", .{ bumped, index });
+        try g.terminate("br label {s}", .{top});
+        try g.label(end);
+        try g.emit("call void @quill_passed(ptr {s}, i64 {s}, i64 {s})", .{ slots, window, size });
+    }
+
+    fn pass_at(g: *Gen, slots: []const u8, slot_ty: []const u8, ret: []const u8, pass: []const u8, window: []const u8) Allocator.Error!Running {
+        const n = try g.fresh("t");
+        try g.emit("{s} = srem i64 {s}, {s}", .{ n, pass, window });
+        const link = try g.fresh("link");
+        try g.emit("{s} = getelementptr {s}, ptr {s}, i64 {s}", .{ link, slot_ty, slots, n });
+        const frame_at = try g.fresh("t");
+        try g.emit("{s} = getelementptr {s}, ptr {s}, i64 0, i32 1", .{ frame_at, slot_ty, link });
+        const frame = try g.fresh("frame");
+        try g.emit("{s} = load ptr, ptr {s}", .{ frame, frame_at });
+        if (eql(ret, "void")) return .{ .out = "null", .link = link, .frame = frame };
+        const out = try g.fresh("out");
+        try g.emit("{s} = getelementptr {s}, ptr {s}, i64 0, i32 2", .{ out, slot_ty, link });
+        return .{ .out = out, .link = link, .frame = frame };
+    }
+
+    fn lesser(g: *Gen, a: []const u8, b: []const u8) Allocator.Error![]const u8 {
+        const less = try g.fresh("t");
+        try g.emit("{s} = icmp slt i64 {s}, {s}", .{ less, a, b });
+        const r = try g.fresh("t");
+        try g.emit("{s} = select i1 {s}, i64 {s}, i64 {s}", .{ r, less, a, b });
+        return r;
     }
 
     // `|x|` copies the item, or takes it if it's owned; `|&x|` and `|&mut x|` point to it
@@ -2029,6 +2286,14 @@ const Gen = struct {
         const r = try g.fresh("t");
         try g.emit("{s} = insertvalue {s} zeroinitializer, {s} {s}, 0", .{ r, ret, try g.llvm(t), v.text });
         try g.return_with(r);
+    }
+
+    // The error code in what a call that can fail returns
+    fn code_in(g: *Gen, ret: []const u8, r: []const u8) Allocator.Error![]const u8 {
+        if (eql(ret, "i16")) return r;
+        const code = try g.fresh("t");
+        try g.emit("{s} = extractvalue {s} {s}, 1", .{ code, ret, r });
+        return code;
     }
 
     fn ret_error(g: *Gen, code: []const u8) Allocator.Error!void {

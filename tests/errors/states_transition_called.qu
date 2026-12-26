@@ -1,4 +1,5 @@
 // error: `locking` defines a `Lock` transition, so it only exists at compile time and can't be called
+// errors: 3
 Lock = states {
     unlocked: [start, end],
     locked,

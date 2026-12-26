@@ -32,6 +32,10 @@ pub fn check(arena: Allocator, fns: []const FnDecl, f: *const FnDecl, diagnostic
         try s.print("`{s}` has an undo, so it can't be irrevocable: it must leave nothing behind when it fails itself", .{f.name}),
         "an undo only puts back what a call that succeeded did",
     );
+    if (f.recurses and !f.can_fail()) try s.report(
+        try s.print("`{s}` suspends and can end up calling itself, so there may be no memory for its next call: it must be able to fail", .{f.name}),
+        "say so in what it returns, e.g. `-> !void`; the error is `error.OutOfMemory`",
+    );
     _ = try s.block(f.body.?, .{});
 }
 

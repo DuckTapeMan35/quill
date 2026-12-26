@@ -1,4 +1,5 @@
 // error: `b` is declared `frees` but is {Moved} at exit
+// errors: 3
 fn wrap(b: [Buffer, frees]) -> Wrapper {
     return .{ .inner = b };
 }

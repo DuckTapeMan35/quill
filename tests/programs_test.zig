@@ -37,7 +37,16 @@ fn expected_error(src: []const u8) ?[]const u8 {
     return std.mem.trim(u8, src[prefix.len..line_end], " \r");
 }
 
-// Messages and helps from the first stage that reported anything, for a file and what it imports
+// `// errors: N` on the second line, for a program that reports more than the one
+fn expected_count(src: []const u8) !usize {
+    const prefix = "// errors: ";
+    const start = (std.mem.indexOfScalar(u8, src, '\n') orelse return 1) + 1;
+    if (!std.mem.startsWith(u8, src[start..], prefix)) return 1;
+    const line_end = std.mem.indexOfScalarPos(u8, src, start, '\n') orelse src.len;
+    return std.fmt.parseInt(usize, std.mem.trim(u8, src[start + prefix.len .. line_end], " \r"), 10);
+}
+
+// Each message with its help, from the first stage that reported anything, for a file and what it imports
 fn messages(alloc: std.mem.Allocator, path: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     const ms = switch (try quill.modules.load(alloc, io, path, tools)) {
@@ -49,8 +58,8 @@ fn messages(alloc: std.mem.Allocator, path: []const u8) ![]const []const u8 {
     for (program.diagnostics) |d| try out.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     if (out.items.len > 0) return out.items;
     for (try quill.checker.check_program(alloc, program.structs, program.machines, program.fns)) |d| {
-        try out.append(alloc, try shown(alloc, d.message));
-        if (d.help) |help| try out.append(alloc, try shown(alloc, help));
+        const text = if (d.help) |help| try std.fmt.allocPrint(alloc, "{s}\n    {s}", .{ d.message, help }) else d.message;
+        try out.append(alloc, try shown(alloc, text));
     }
     return out.items;
 }
@@ -85,10 +94,11 @@ fn check_dir(dir: []const u8, expect_errors: bool) !void {
             failures += 1;
             continue;
         }
-        const ok = if (want) |needle| mentions(found, needle) else found.len == 0;
-        if (ok) continue;
+        const count = if (want != null) try expected_count(file.src) else 0;
+        const mentioned = if (want) |needle| mentions(found, needle) else true;
+        if (mentioned and found.len == count) continue;
         if (want) |needle| {
-            std.debug.print("FAIL {s}/{s}: expected an error mentioning: {s}\n", .{ dir, file.name, needle });
+            std.debug.print("FAIL {s}/{s}: expected {d} error(s), got {d}, one mentioning: {s}\n", .{ dir, file.name, count, found.len, needle });
         } else {
             std.debug.print("FAIL {s}/{s}: expected no errors\n", .{ dir, file.name });
         }

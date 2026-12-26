@@ -1,4 +1,5 @@
 // error: can't give away one item of `files`
+// errors: 2
 extern fn open() -> !~File;
 extern fn close(f: [~File, frees]) -> void;
 

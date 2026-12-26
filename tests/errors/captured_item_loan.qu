@@ -1,4 +1,5 @@
 // error: can't write `a` while `pair[]` borrows it
+// errors: 2
 Bar = struct {
     x: i64 = 0,
 };

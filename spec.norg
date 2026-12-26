@@ -700,6 +700,11 @@
   - The passes of a `for` loop over items run the same way when they can't affect each other, as
     `for (items) |&mut x| try work(io, x);` does, each pass borrowing its own item. A `while` loop's
     passes always run in order, since each one's condition comes from the one before.
+  - Built so far for loops: a body that's one call, `f(...);` or `try f(...);`, that does no `io`,
+    has no effect that keeps its order, and changes nothing but the item its pass borrows with
+    `|&mut x|` or takes. Up to 1024 passes run at once, and a pass past that waits for the oldest.
+    When a pass fails, those after it are undone, and its error is the loop's. Any other loop runs
+    its passes in order.
   - Only calls to suspending functions start early. A call that doesn't suspend runs where it's
     written, however long it takes; running one elsewhere is asked for with `io.async`.
   - Built so far: calls written one after another as statements, `f(...);`, `try f(...);` or
@@ -750,6 +755,10 @@
   - A call on a cycle of suspending calls gets its frame from the `Io` each time, since how deep the
     cycle goes isn't known. Such a call can fail with `error.OutOfMemory`, so a suspending function on
     a cycle is one that can fail.
+  - The frames of calls on a cycle can take 64 MiB in all on `main`'s `Io` and on the blocking one,
+    so a cycle that never ends fails instead of using up the machine's memory. A cycle uses no more
+    stack the deeper it goes: when a thread's runs low, the next call waits to be resumed with an
+    empty one.
 
 ** Channels and locks
   - A channel carries values from one call to another, moving the owned ones. By default what's sent
@@ -771,9 +780,13 @@
 ** The `Io`
   - `std.io.Io` is an interface, as `Allocator` is: today the standard library's own, and later any
     struct with the methods an `Io` needs. The standard library has `std.io.blocking()`, which runs
-    every call where it's written, and `std.io.threads(gpa, n)`, a pool of `n` threads. `main`'s is a
+    every call where it's written, and a program can make a pool of its own. `main`'s is a
     pool with a thread for each core, and a program that wants another makes it and passes that on.
     An event loop on io_uring comes later.
+  - `std.io.threads(gpa, n)` gives an owned pool of `n` threads: `pool: ~std.io.Pool = try
+    std.io.threads(gpa, 4);`. `pool.io()` gives its `Io`, which borrows the pool, so it can't outlive
+    the threads, and `pool.deinit()` stops them. A call given that `Io` runs on the pool, and its
+    caller resumes on its own. Frames come from `gpa`. (Not built until something needs it.)
 
 * Formatting
   - `quill fmt` lays files out as the standard library is: four spaces for each bracket a line is

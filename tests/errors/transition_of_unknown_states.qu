@@ -1,4 +1,5 @@
 // error: `Nope<a -> b>` takes a value from one state to another, but `Nope` isn't declared with `states`
+// errors: 2
 Conn = states {
     closed: [start, end],
     retrying: u8,

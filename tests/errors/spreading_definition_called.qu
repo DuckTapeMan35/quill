@@ -1,4 +1,5 @@
 // error: `querying` defines the effect `db`, so it only exists at compile time and can't be called
+// errors: 2
 extern fn sqlite_exec(sql: &[]u8) -> !void: [io];
 
 fn querying(sql: symbol<&[]u8>) -> void: effect<spreads<db>> {

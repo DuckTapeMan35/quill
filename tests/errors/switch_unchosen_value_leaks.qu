@@ -1,4 +1,5 @@
 // error: `b` may still be Live at exit, so it leaks
+// errors: 2
 extern fn make() -> !own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 

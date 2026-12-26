@@ -1,4 +1,5 @@
 // error: `item` is created in the loop but may still be Live at the end of a pass, so it leaks
+// errors: 3
 std = @import("std");
 
 File = struct: own {

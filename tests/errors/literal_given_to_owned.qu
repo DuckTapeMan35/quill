@@ -1,4 +1,5 @@
 // error: `p` is declared as `own<Point>`, but it's given `Point`
+// errors: 2
 
 // A struct literal is a plain value in place; an owned one comes from an allocator
 fn f() -> void {

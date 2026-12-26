@@ -1,4 +1,5 @@
 // error: unwrapping it needs `maybe` to be Live
+// errors: 2
 extern fn find() -> ?own<Bar>;
 extern fn free(x: [own<Bar>, frees]) -> void;
 

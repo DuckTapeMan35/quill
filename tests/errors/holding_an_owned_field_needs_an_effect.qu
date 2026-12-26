@@ -1,4 +1,5 @@
 // error: owned parameter `b` has no ownership effect
+// errors: 3
 fn f(b: Buffer) -> void {
     n: i64 = b.len;
 }

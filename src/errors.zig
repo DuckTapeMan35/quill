@@ -76,7 +76,7 @@ const System = struct {
             .concurrent => .{ .names = &.{"ConcurrencyUnavailable"} },
             .destroy, .free, .allocator, .take, .put, .start, .await_call, .cancel => .{},
         };
-        return .{ .any = f.body == null };
+        return .{ .any = f.body == null, .names = if (f.recurses) &.{"OutOfMemory"} else &.{} };
     }
 
     fn set_of(s: *System, func: []const u8) Set {

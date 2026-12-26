@@ -1,4 +1,5 @@
 // error: `puts` takes `[*c]const u8` as `s`, but it's given `[]u8`
+// errors: 2
 // Only a literal is sure to have a null byte after it
 extern fn puts(s: [*c]const u8) -> c_int: [io];
 

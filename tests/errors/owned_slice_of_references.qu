@@ -1,4 +1,5 @@
 // error: `items` is an owned slice of references, which isn't built yet
+// errors: 2
 Bar = struct {
     x: i64 = 0,
 };

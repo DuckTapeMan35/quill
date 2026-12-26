@@ -1,4 +1,5 @@
 // error: `buf` is passed to `both` twice, as `buf` and `buf.data`
+// errors: 2
 extern fn create() -> !own<*Bytes>;
 extern fn destroy(x: [own<*Bytes>, frees]) -> void;
 

@@ -1,4 +1,5 @@
 // error: `fresh` is neither a type nor a known effect
+// errors: 2
 
 extern fn free(x: [own<Bar>, frees]) -> void;
 

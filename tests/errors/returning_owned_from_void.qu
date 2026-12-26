@@ -1,4 +1,5 @@
 // error: `return bar` gives away `bar`, but `f` doesn't return an owned value
+// errors: 2
 
 extern fn alloc() -> !own<Bar>;
 

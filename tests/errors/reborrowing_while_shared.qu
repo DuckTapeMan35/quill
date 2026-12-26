@@ -1,4 +1,5 @@
 // error: can't reborrow `c` while `r` borrows it
+// errors: 2
 fn advance(c: &mut Cursor) -> void {
     c.at += 1;
     c.list.len += 1;

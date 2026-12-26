@@ -1,4 +1,5 @@
 // error: `f` returns a struct holding a reference but doesn't say what it borrows from
+// errors: 2
 std = @import("std");
 
 fn f(bytes: &mut []u8) -> std.heap.Arena: [std.heap.allocates] {

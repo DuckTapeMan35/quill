@@ -1,4 +1,5 @@
 // error: `Bar` has no field `dirty`
+// errors: 2
 
 fn f(b: &Bar) -> void {
     if (b.dirty) {

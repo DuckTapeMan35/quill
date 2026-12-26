@@ -1,4 +1,5 @@
 // error: `close` has an undo, which is given a copy of `f`, so `f` must be a plain value or a reference to one
+// errors: 3
 extern fn putchar(c: u8) -> void: [io];
 
 File = struct: own {

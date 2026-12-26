@@ -1,4 +1,5 @@
 // error: both take `m` from `down` this way, so which state it's in can't be told
+// errors: 2
 Lock = states {
     unlocked: [start, end],
     locked,

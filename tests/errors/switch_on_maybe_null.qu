@@ -1,4 +1,5 @@
 // error: a `switch` is on an integer, a byte, a `bool`, an enum or a tagged union, but this one is `?i64`
+// errors: 2
 fn size(n: ?i64) -> i64 {
     return switch (n) {
         0 => 1,

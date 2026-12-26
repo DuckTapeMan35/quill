@@ -1,4 +1,5 @@
 // error: index 3 is out of bounds: the array has 3 items
+// errors: 2
 // A cast keeps the value it converts, so the index is still known
 fn main() -> i64 {
     xs: [3]i64 = .{ 1, 2, 3 };

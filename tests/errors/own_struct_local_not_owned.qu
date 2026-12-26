@@ -1,4 +1,5 @@
 // error: write `~File`
+// errors: 2
 fn f() -> void {
     b: File = .{ .fd = 3 };
 }

@@ -1,4 +1,5 @@
 // error: `b` is a reference, but `f` doesn't return one
+// errors: 2
 
 fn f(b: &Bar) -> void {
     return b;

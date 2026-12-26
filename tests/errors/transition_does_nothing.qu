@@ -1,4 +1,5 @@
 // error: `opening` does nothing to `c` from `closed`
+// errors: 2
 Conn = states {
     closed: [start, end],
     retrying: u8,

@@ -333,6 +333,7 @@ pub const FnDecl = struct {
     builtin: ?Builtin = null,
     link_name: ?[]const u8 = null, // an extern's name as C knows it, whichever file declares it
     made: bool = false, // a copy for type arguments, whose call effects are worked out
+    recurses: bool = false, // it suspends, and what it calls can call it again
     module: []const u8 = "", // the file that declares it, as `std.io`
 
     // `of`: null for a range
