@@ -1,0 +1,13 @@
+// error: `wait` returns a reference but doesn't say what it borrows from
+std = @import("std");
+Io = std.io.Io;
+
+fn same(io: Io, n: &i64) -> [&i64, from<n>]: suspends {
+    std.io.sleep(io, 1);
+    return n;
+}
+
+fn wait(f: [own<std.io.Future(same)>, frees]) -> &i64: suspends {
+    r: &i64 = f.await();
+    return r;
+}

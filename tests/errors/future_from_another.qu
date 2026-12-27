@@ -1,0 +1,21 @@
+// error: can't read `n` while `f` can change it
+// errors: 1
+std = @import("std");
+Io = std.io.Io;
+
+fn bump(io: Io, n: &mut i64) -> void: suspends {
+    std.io.sleep(io, 1);
+    n.* += 1;
+}
+
+fn begin(io: Io, n: &mut i64) -> [~std.io.Future(bump), from<n>] {
+    return io.async(bump, io, &mut n);
+}
+
+fn main(io: Io) -> i64: suspends {
+    n: i64 = 0;
+    f: ~std.io.Future(bump) = begin(io, &mut n);
+    m: i64 = n;
+    f.await();
+    return m;
+}

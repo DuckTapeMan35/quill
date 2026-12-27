@@ -1,0 +1,12 @@
+// error: `fs` would keep `n`, but whoever lent `fs` wouldn't know
+std = @import("std");
+Io = std.io.Io;
+
+fn bump(io: Io, n: &mut i64) -> void: suspends {
+    std.io.sleep(io, 1);
+    n.* += 1;
+}
+
+fn add(io: Io, gpa: Allocator, fs: &mut std.list.List(~std.io.Future(bump)), n: &mut i64) -> !void: [suspends, std.heap.allocates] {
+    try fs.append(gpa, io.async(bump, io, &mut n));
+}

@@ -105,6 +105,7 @@ const Log = struct {
     shared: usize = 0,
     canceled: bool = false,
     futures: ?*Future = null, // what it started and hasn't awaited, latest first
+    kept: std.ArrayList(Kept) = .empty, // oldest first
     verdict: Verdict = .none,
 
     fn deinit(l: *Log) void {
@@ -112,6 +113,7 @@ const Log = struct {
         l.saved.deinit(gpa);
         l.marks.deinit(gpa);
         l.latest.deinit(gpa);
+        l.kept.deinit(gpa);
     }
 };
 
@@ -164,10 +166,13 @@ fn zig_free(state: *anyopaque, memory: [*]u8, len: usize, alignment: usize) call
 
 // An allocator's own bookkeeping isn't part of the program's transactions, so it's never undone a
 // second time: while it runs, it's as if no call were open. A call it makes is a transaction of its own.
-const Outside = struct { marks: std.ArrayList(usize), base: usize, saved_base: usize };
+const Outside = struct { marks: std.ArrayList(usize), base: usize, saved_base: usize, outside: bool };
+
+threadlocal var outside: bool = false;
 
 fn step_outside() Outside {
-    const was: Outside = .{ .marks = marks, .base = base, .saved_base = saved_base };
+    const was: Outside = .{ .marks = marks, .base = base, .saved_base = saved_base, .outside = outside };
+    outside = true;
     marks = .empty;
     base = entries.items.len;
     saved_base = saved.items.len;
@@ -178,6 +183,7 @@ fn step_back(was: Outside) void {
     if (checks and (marks.items.len != 0 or entries.items.len != base)) @panic("an allocator left a call open");
     marks.deinit(gpa);
     marks = was.marks;
+    outside = was.outside;
     base = was.base;
     saved_base = was.saved_base;
 }
@@ -284,7 +290,7 @@ fn log(entry: Entry) void {
 export fn quill_save(addr: [*]u8, size: usize) void {
     if (marks.items.len == 0) return;
     const before = latest.get(@intFromPtr(addr));
-    if (saved_at(before, addr, size, marks.items[marks.items.len - 1], entries.items.len)) return;
+    if (saved_at(before, addr, size, @max(marks.items[marks.items.len - 1], kept_until()), entries.items.len)) return;
     const at = saved.items.len;
     saved.appendSlice(gpa, addr[0..size]) catch out_of_memory();
     latest.put(gpa, @intFromPtr(addr), entries.items.len) catch out_of_memory();
@@ -317,7 +323,8 @@ export fn quill_create(allocator: *const Interface, size: usize, alignment: usiz
 export fn quill_destroy(allocator: *const Interface, memory: [*]u8, size: usize, alignment: usize) void {
     const block = block_of(allocator, memory, size, alignment);
     if (marks.items.len == 0) return release(block);
-    if (created_since(block.memory, marks.items[marks.items.len - 1], entries.items.len)) |made| return cancel(made, block);
+    const since = @max(marks.items[marks.items.len - 1], kept_until());
+    if (created_since(block.memory, since, entries.items.len)) |made| return cancel(made, block);
     // An undo might still need it
     log(.{ .destroyed = block });
 }
@@ -371,6 +378,7 @@ fn release(block: Block) void {
 
 fn close_call() void {
     const mark = marks.pop().?;
+    if (!outside) settle();
     if (marks.items.len > 0) return hand_over(mark, marks.items[marks.items.len - 1]);
     // Freeing runs an allocator, which may log and drop entries of its own above these
     var i = base;
@@ -400,6 +408,11 @@ fn close_call() void {
 // saved the same bytes, its older copy is the one an undo needs, so the newer one goes, and so does any
 // write that was forgotten. A block that call made and this one freed can go now too.
 fn hand_over(child: usize, parent: usize) void {
+    // What kept futures did stays as it is, and goes with the call that ends their keeping
+    if (current.kept.items.len > 0) {
+        for (entries.items[child..]) |e| if (e == .sent) deliver(e.sent, here());
+        return;
+    }
     compact(child, HandOver{ .parent = parent, .child = child });
     var i = child;
     while (i < entries.items.len) {
@@ -476,7 +489,12 @@ export fn quill_end() void {
 export fn quill_undo(mark: usize) void {
     var undos: std.ArrayList(Undo) = .empty;
     defer undos.deinit(gpa);
-    while (entries.items.len > mark) {
+    while (true) {
+        if (!outside) if (current.kept.getLastOrNull()) |k| if (k.open >= marks.items.len and k.end == entries.items.len) {
+            give_back();
+            continue;
+        };
+        if (entries.items.len <= mark) break;
         switch (entries.pop().?) {
             .undo => |u| undos.append(gpa, u) catch out_of_memory(),
             .write => |w| {
@@ -1089,6 +1107,12 @@ export fn quill_join(link: *Link) void {
     const own = link.own.?;
     if (checks and (own.marks.items.len != 1 or own.base != 0)) @panic("a call started alongside others left a call open");
     _ = quill_begin();
+    take_entries(own);
+    close_call();
+    end_task(own);
+}
+
+fn take_entries(own: *Log) void {
     const shift = saved.items.len;
     saved.appendSlice(gpa, own.saved.items) catch out_of_memory();
     for (own.entries.items) |e| {
@@ -1101,8 +1125,6 @@ export fn quill_join(link: *Link) void {
         }
         log(entry);
     }
-    close_call();
-    end_task(own);
 }
 
 // The started call failed, or was started after one that did, so all it did is undone
@@ -1116,6 +1138,7 @@ export fn quill_discard(link: *Link) void {
 }
 
 fn end_task(own: *Log) void {
+    if (checks and own.kept.items.len > 0) @panic("a call started alongside others left what it was given");
     own.parent.?.children -= 1;
     own.deinit();
     gpa.destroy(own);
@@ -1168,6 +1191,92 @@ export fn quill_cancel_started() void {
     }
 }
 
+// The frame of a call that has ended, for freeing it. One that was given back has none left.
+export fn quill_ended_frame(future: *Future) ?Frame {
+    defer future.frame = null;
+    return future.frame;
+}
+
+export fn quill_end_started(future: *Future) void {
+    if (future.link.own != null) quill_discard(&future.link);
+    unfuture(future);
+}
+
+// `await` takes what the call did as the caller's if it succeeded, and undoes it if it failed. A future
+// given to a call that can still fail is kept until that call ends, since failing gives it back.
+export fn quill_awaited(future: *Future, code: u16) void {
+    const own = future.link.own;
+    if (future.depth >= marks.items.len) {
+        if (own != null) if (code == 0) quill_join(&future.link) else quill_discard(&future.link);
+        return unfuture(future);
+    }
+    const start = entries.items.len;
+    if (own) |l| if (code == 0) {
+        take_entries(l);
+        l.entries.clearAndFree(gpa);
+        l.saved.clearAndFree(gpa);
+        l.latest.clearAndFree(gpa);
+    } else {
+        quill_discard(&future.link);
+        future.link.own = null;
+    };
+    const k: Kept = .{ .future = future, .open = marks.items.len, .start = start, .end = entries.items.len };
+    current.kept.append(gpa, k) catch out_of_memory();
+}
+
+// A future awaited by a call it was given to: how many calls were open, and which entries it added
+const Kept = struct { future: *Future, open: usize, start: usize, end: usize };
+
+// Where the entries end that a failing call must be able to give back
+fn kept_until() usize {
+    return if (current.kept.getLastOrNull()) |k| k.end else 0;
+}
+
+// The latest future awaited by the failing call goes back to who gave it, finished, with what its call did
+fn give_back() void {
+    const k = current.kept.pop().?;
+    const own = k.future.link.own orelse return;
+    own.entries.appendSlice(gpa, entries.items[k.start..]) catch out_of_memory();
+    for (own.entries.items) |*e| if (e.* == .write) {
+        const w = &e.write;
+        const bytes = saved.items[w.at..][0..w.size];
+        w.at = own.saved.items.len;
+        own.saved.appendSlice(gpa, bytes) catch out_of_memory();
+    };
+    while (entries.items.len > k.start) if (entries.pop()) |e| if (e == .write) {
+        saved.shrinkRetainingCapacity(e.write.at);
+        relink(entries.items.len, e.write.addr, e.write.before);
+    };
+}
+
+// When a call ends, what it started and didn't await is its caller's, and no failure can give back what
+// it awaited of its caller's
+fn settle() void {
+    const open = marks.items.len;
+    {
+        scheduling.acquire();
+        defer scheduling.release();
+        var it = current.futures;
+        while (it) |f| : (it = f.previous) {
+            if (f.depth <= open) break;
+            f.depth = open;
+            if (f.link.own) |own| own.depth = open;
+        }
+    }
+    var i: usize = 0;
+    while (i < current.kept.items.len) {
+        const k = &current.kept.items[i];
+        k.open = @min(k.open, open);
+        if (k.future.depth < open) {
+            i += 1;
+            continue;
+        }
+        const future = current.kept.orderedRemove(i).future;
+        if (future.link.own) |own| end_task(own);
+        unfuture(future);
+    }
+}
+
 // The latest call the failing one started and hasn't awaited
 export fn quill_started() ?*Future {
     const f = current.futures orelse return null;
@@ -1179,14 +1288,17 @@ export fn quill_started() ?*Future {
 export fn quill_succeeded(link: *Link, code: u16) void {
     const own = link.own.?;
     if (code != 0) return;
-    for (entries.items) |e| if (e == .sent) deliver(e.sent, .{ .log = own.parent, .depth = own.depth });
+    scheduling.acquire();
+    defer scheduling.release();
+    for (entries.items) |e| if (e == .sent) move_to(e.sent, .{ .log = own.parent, .depth = own.depth });
 }
 
-export fn quill_unfuture(future: *Future) void {
+fn unfuture(future: *Future) void {
     if (future.next) |f| f.previous = future.previous else current.futures = future.previous;
     if (future.previous) |f| f.next = future.next;
-    const memory: [*]align(16) u8 = @ptrCast(@alignCast(future));
-    gpa.free(memory[0 .. future_out + future.size]);
+    const memory = @as([*]align(16) u8, @ptrCast(@alignCast(future)))[0 .. future_out + future.size];
+    if (checks) @memset(memory, 0xaa);
+    gpa.free(memory);
 }
 
 // A call started on its own hands its frame to the `Io`, which runs it on a thread of its own; the
@@ -1415,6 +1527,12 @@ fn release_stuck() bool {
 fn deliver(item: *Item, level: Level) void {
     scheduling.acquire();
     defer scheduling.release();
+    move_to(item, level);
+}
+
+fn move_to(item: *Item, level: Level) void {
+    // What a started call sent was delivered when it succeeded
+    if (item.level.log != null and item.level.log == level.log and item.level.depth <= level.depth) return;
     if (!item.queued) {
         item.level = level;
         return;
@@ -1672,7 +1790,8 @@ export fn quill_channel_wait(frame: Frame, _: *Runtime, c: *Channel, sends: bool
 export fn quill_cancel(link: *Link) void {
     scheduling.acquire();
     defer scheduling.release();
-    link.own.?.canceled = true;
+    const own = link.own orelse return;
+    own.canceled = true;
     var it = channels;
     while (it) |c| : (it = c.next) {
         var i: usize = 0;

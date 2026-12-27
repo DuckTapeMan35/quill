@@ -78,7 +78,7 @@ fn in_std(name: []const u8) bool {
 // out error sets, its `io` and the effects calls can do are worked out from its body, until nothing more
 // is found, and its callers are held to them. The standard library can't say an effect a program
 // defines, so what its functions do of one is worked out the same way.
-pub fn work_out(arena: Allocator, written: []const FnDecl) Allocator.Error![]const FnDecl {
+pub fn work_out(arena: Allocator, structs: []const StructDecl, written: []const FnDecl) Allocator.Error![]const FnDecl {
     const fns = try arena.dupe(FnDecl, written);
     // What's wrong with a definition is reported once, by `check`
     var unread: std.ArrayList(Diagnostic) = .empty;
@@ -121,8 +121,31 @@ pub fn work_out(arena: Allocator, written: []const FnDecl) Allocator.Error![]con
             changed = true;
         }
     }
+    for (fns) |*f| {
+        f.futures = try holds_future(arena, structs, f.returns, &.{});
+        for (f.params) |p| f.futures = f.futures or try holds_future(arena, structs, p.effects, &.{});
+    }
     try s.mark_callees(fns);
     return fns;
+}
+
+const future_type = "std.io.Future(";
+
+fn holds_future(arena: Allocator, structs: []const StructDecl, given: []const Effect, inside: []const []const u8) Allocator.Error!bool {
+    for (given) |e| {
+        const written = if (e.args.len == 1) e.args[0] else e.name;
+        if (std.mem.find(u8, written, future_type) != null) return true;
+        const items = if (std.mem.findScalarLast(u8, written, ']')) |i| written[i + 1 ..] else written;
+        const name = std.mem.trimStart(u8, items, "*~&");
+        for (inside) |x| {
+            if (std.mem.eql(u8, x, name)) break;
+        } else for (structs) |st| {
+            if (!std.mem.eql(u8, st.name, name)) continue;
+            const deeper = try std.mem.concat(arena, []const u8, &.{ inside, &.{name} });
+            for (st.fields) |field| if (try holds_future(arena, structs, field.effects, deeper)) return true;
+        }
+    }
+    return false;
 }
 
 const Kind = enum {
@@ -200,7 +223,6 @@ const System = struct {
     completed: bool = false,
     loops: std.ArrayList(LoopExits) = .empty,
     self: *const FnDecl = undefined,
-    starting: bool = false, // the body walked for what it calls starts one with `io.async`
     // While one body is walked for one promise
     promise: Effect = undefined,
     ways: []const Way = &.{},
@@ -500,9 +522,7 @@ const System = struct {
         const calls = try s.arena.alloc([]const usize, fns.len);
         for (fns, calls) |*f, *to| {
             var found: Callees = .empty;
-            s.starting = false;
-            if (!f.compile_time()) try s.callees(f.body orelse &.{}, &found);
-            f.starts = s.starting;
+            if (!f.compile_time()) try s.callees(f.body orelse &.{}, &found, f);
             to.* = found.keys();
         }
         for (fns, 0..) |*f, i| {
@@ -521,9 +541,12 @@ const System = struct {
         while (grew) {
             grew = false;
             for (fns, calls) |*f, to| for (to) |i| {
-                if ((!fns[i].sends or f.sends) and (!fns[i].receives or f.receives)) continue;
+                // What a call started is its caller's once it ends, if it could give it back
+                const starts = fns[i].starts and fns[i].futures;
+                if ((!fns[i].sends or f.sends) and (!fns[i].receives or f.receives) and (!starts or f.starts)) continue;
                 f.sends = f.sends or fns[i].sends;
                 f.receives = f.receives or fns[i].receives;
+                f.starts = f.starts or starts;
                 grew = true;
             };
         }
@@ -536,7 +559,7 @@ const System = struct {
     }
 
     // The functions a body calls or starts, as where they are in the program
-    fn callees(s: *System, stmts: []const Stmt, out: *Callees) Allocator.Error!void {
+    fn callees(s: *System, stmts: []const Stmt, out: *Callees, from: *FnDecl) Allocator.Error!void {
         for (stmts) |stmt| switch (stmt) {
             .evaluate => |e| {
                 var parts: std.ArrayList(Expr) = .empty;
@@ -546,7 +569,7 @@ const System = struct {
                     const called = s.index_of(part.call.func orelse continue) orelse continue;
                     const i = if (s.fns[called].builtin) |b| switch (b) {
                         .start, .concurrent => |name| blk: {
-                            s.starting = true;
+                            from.starts = true;
                             break :blk s.index_of(name) orelse continue;
                         },
                         else => continue,
@@ -555,23 +578,23 @@ const System = struct {
                 }
             },
             .if_else => |b| {
-                try s.callees(b.then_body, out);
-                try s.callees(b.else_body, out);
+                try s.callees(b.then_body, out, from);
+                try s.callees(b.else_body, out, from);
             },
             .loop => |l| {
-                try s.callees(l.condition, out);
-                try s.callees(l.body, out);
+                try s.callees(l.condition, out, from);
+                try s.callees(l.body, out, from);
             },
-            .call => |c| try s.handler_callees(c, out),
-            .let_call => |c| try s.handler_callees(c.call, out),
+            .call => |c| try s.handler_callees(c, out, from),
+            .let_call => |c| try s.handler_callees(c.call, out, from),
             else => {},
         };
     }
 
-    fn handler_callees(s: *System, c: syntax.Call, out: *Callees) Allocator.Error!void {
+    fn handler_callees(s: *System, c: syntax.Call, out: *Callees, from: *FnDecl) Allocator.Error!void {
         switch (c.on_error) {
-            .handle => |body| try s.callees(body, out),
-            .cases => |cases| for (cases) |case| try s.callees(case.body, out),
+            .handle => |body| try s.callees(body, out, from),
+            .cases => |cases| for (cases) |case| try s.callees(case.body, out, from),
             else => {},
         }
     }

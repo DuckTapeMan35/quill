@@ -23,9 +23,17 @@ const StateSet = states.StateSet;
 const future_type = "std.io.Future(";
 // What a started call is given for `n`, and what that holds, is borrowed by its future as if by fields
 // with these names, which can't be written
-const lent_field = ".lent as ";
-const held_field = ".held by ";
-const changed_field = ".changed as "; // either, with `&mut`
+const lent_field = ".lent#";
+const held_field = ".held#";
+const changed_field = ".changed#"; // either, with `&mut`
+
+// The part of `x` that names one of those fields
+fn future_field(x: []const u8) ?[]const u8 {
+    for ([_][]const u8{ lent_field, held_field, changed_field }) |field| {
+        if (std.mem.find(u8, x, field)) |i| return x[i..];
+    }
+    return null;
+}
 
 pub const Diagnostic = struct {
     where: []const u8, // "fn caller", "struct Bar"
@@ -245,7 +253,7 @@ fn fitting_effect(s: StateSet) ?[]const u8 {
 
 pub fn check_program(arena: Allocator, structs: []const StructDecl, machines: []const syntax.Machine, written: []const FnDecl) Allocator.Error![]Diagnostic {
     var diagnostics: std.ArrayList(Diagnostic) = .empty;
-    const fns = try defined_calls.work_out(arena, written);
+    const fns = try defined_calls.work_out(arena, structs, written);
     try types.check(arena, structs, machines, fns, &diagnostics);
     for (fns) |*f| {
         // A definition never runs; the effects and states systems read it
@@ -685,7 +693,6 @@ const Checker = struct {
                 return &.{};
             },
             .ret_error => |name| {
-                try c.check_running(env, try c.print("`return error.{s}`", .{name}), null);
                 if (!c.self.can_fail()) {
                     try c.report(
                         try c.print("`return error.{s}` in a function that cannot fail", .{name}),
@@ -695,7 +702,6 @@ const Checker = struct {
                 return &.{};
             },
             .ret_caught => |caught| {
-                try c.check_running(env, "returning the error", null);
                 if (!c.self.can_fail()) {
                     try c.report(
                         try c.print("returning the error `{s}` failed with, in a function that cannot fail", .{caught.func}),
@@ -937,17 +943,25 @@ const Checker = struct {
 
     // `into<holder>`: from here on, any reference `holder` has may be one of what's given. What a local
     // reference reaches is kept by what it borrows.
-    fn keep_in(c: *Checker, holder: []const u8, x: Given, depth: usize) Allocator.Error!void {
+    fn keep_in(c: *Checker, holder: []const u8, a: Arg, p: Param, depth: usize) Allocator.Error!void {
         if (depth > c.local_refs.count() + 1) return;
         if (try c.behind(holder)) |places| {
-            for (places) |p| try c.keep_in(p.path orelse p.within, x, depth + 1);
+            for (places) |place| try c.keep_in(place.path orelse place.within, a, p, depth + 1);
             return;
         }
+        const x = try c.may_be_kept(a, p);
         for (try c.refs_behind(holder)) |r| {
+            if (future_field(r.path)) |field| {
+                const lent = try c.lent_for(field, a, p, false);
+                if (lent.len == 0) continue;
+                try c.check_kept_here(r.path, lent);
+                try c.add_targets(r.path, r.kind, lent);
+                continue;
+            }
             const all = try joined(c.arena, x.itself, x.held);
             if (r.kind == .ref_mut and all.len > 0) {
                 try c.check_kept_here(r.path, all);
-                if (c.local_refs.contains(r.path)) try c.keep_in(r.path, x, depth + 1);
+                if (c.local_refs.contains(r.path)) try c.keep_in(r.path, a, p, depth + 1);
             }
             const kept = if (try c.may_point_into(r.path, x.type)) all else x.held;
             if (kept.len == 0) continue;
@@ -999,6 +1013,26 @@ const Checker = struct {
         };
     }
 
+    // What `a`, given for `p`, adds to a future's `field`: what the futures in it borrow there, or for one
+    // that's started with it, all it lends. What's lent with `&` isn't changed.
+    fn lent_for(c: *Checker, field: []const u8, a: Arg, p: Param, only_held: bool) Allocator.Error![]const []const u8 {
+        for (try c.ref_fields(try pointee(c.arena, p.effects) orelse p.effects, a.name())) |r| {
+            if (future_field(r.path) != null) return c.held_in(a.name(), field, 0);
+        }
+        const x = try c.may_be_kept(a, p);
+        const itself = if (only_held) &.{} else x.itself;
+        if (!std.mem.startsWith(u8, field, changed_field)) return joined(c.arena, itself, x.held);
+        return c.changed_of(p, itself, x.held);
+    }
+
+    fn changed_of(c: *Checker, p: Param, itself: []const []const u8, held: []const []const u8) Allocator.Error![]const []const u8 {
+        var out: []const []const u8 = if (param_kind(p) == .ref_mut) itself else &.{};
+        for (held) |h| {
+            if (c.kind_of_ref(h) == .ref_mut) out = try joined(c.arena, out, &.{h});
+        }
+        return out;
+    }
+
     // Whether the reference at `slot` could point at what's given as `of`, or into it: a `&Node` can't point
     // into a list of `&Node`s, only at what they do
     fn may_point_into(c: *Checker, slot: []const u8, of: []const Effect) Allocator.Error!bool {
@@ -1046,15 +1080,24 @@ const Checker = struct {
 
     // Everything the references in `x`, or in what it points at, borrow
     fn all_held(c: *Checker, x: []const u8, depth: usize) Allocator.Error![]const []const u8 {
+        return c.held_in(x, "", depth);
+    }
+
+    // The same, for the references whose names end with `field`
+    fn held_in(c: *Checker, x: []const u8, field: []const u8, depth: usize) Allocator.Error![]const []const u8 {
         var out: []const []const u8 = &.{};
         if (depth > c.local_refs.count() + 1) return out;
         for (c.local_refs.keys()) |k| {
-            if (!std.mem.eql(u8, k, x) and is_under(k, x)) out = try joined(c.arena, out, try c.held_by(k));
+            if (!std.mem.eql(u8, k, x) and is_under(k, x) and std.mem.endsWith(u8, k, field)) out = try joined(
+                c.arena,
+                out,
+                try c.held_by(k),
+            );
         }
         if (try c.behind(x)) |places| {
-            for (places) |p| out = try joined(c.arena, out, try c.all_held(p.path orelse p.within, depth + 1));
+            for (places) |p| out = try joined(c.arena, out, try c.held_in(p.path orelse p.within, field, depth + 1));
         } else if (is_param(c.self, root(x))) for (try c.refs_behind(x)) |r| {
-            if (!c.local_refs.contains(r.path)) out = try joined(c.arena, out, &.{r.path});
+            if (!c.local_refs.contains(r.path) and std.mem.endsWith(u8, r.path, field)) out = try joined(c.arena, out, &.{r.path});
         };
         return out;
     }
@@ -1111,6 +1154,7 @@ const Checker = struct {
 
     // Whether `x` is reached through a reference its root holds, so it lasts however the root changes
     fn lies_in_held(c: *Checker, x: []const u8) bool {
+        if (future_field(x) != null) return true;
         for (c.refs_along(x)[1..]) |p| {
             const effects = (c.effects_of(p) catch return false) orelse return false;
             if (has_effect(effects, "ref") or has_effect(effects, "static")) return true;
@@ -1310,6 +1354,17 @@ const Checker = struct {
                     targets = try joined(c.arena, targets, if (l.held or held.len > 0) held else &.{a});
                 }
                 if (from.len > 0) for (try c.ref_fields(f.returns, x)) |r| {
+                    if (future_field(r.path)) |field| {
+                        var lent: []const []const u8 = &.{};
+                        for (from) |l| lent = try joined(c.arena, lent, try c.lent_for(
+                            field,
+                            call.args[l.param],
+                            f.params[l.param],
+                            l.held,
+                        ));
+                        if (lent.len > 0) try c.bind_all(env, r.path, r.kind, lent);
+                        continue;
+                    }
                     try c.bind_all(env, r.path, r.kind, targets);
                     // Only an arena's allocator makes a `&mut`, and what it points to is new
                     if (f.builtin != null and r.kind == .ref_mut) c.local_refs.getPtr(r.path).?.fresh = true;
@@ -1323,20 +1378,12 @@ const Checker = struct {
         if (callee) |f| if (f.params.len == call.args.len) for (f.params, call.args) |p, a| {
             const into = find_effect(p.effects, "into") orelse continue;
             for (f.params, call.args) |q, holder| {
-                if (contains(into.args, q.name)) try c.keep_in(holder.name(), try c.may_be_kept(a, p), 0);
+                if (contains(into.args, q.name)) try c.keep_in(holder.name(), a, p, 0);
             }
         };
         switch (call.on_error) {
-            // On error this function exits and is rolled back too, which a call still running can't be
-            .cannot_fail => return c.one(env),
-            .propagate => {
-                const shown = if (std.mem.startsWith(u8, call.func, "std.io.Io.")) try c.print(
-                    "io.{s}",
-                    .{call.func["std.io.Io.".len .. std.mem.indexOfScalar(u8, call.func, '(') orelse call.func.len]},
-                ) else call.func;
-                try c.check_running(env, try c.print("`try {s}(...)`", .{shown}), declares);
-                return c.one(env);
-            },
+            // On error this function exits and is rolled back too
+            .cannot_fail, .propagate => return c.one(env),
             .handle => |handler| {
                 const refs = try c.local_refs.clone(c.arena);
                 const after_handler = try c.check_block(try c.one(before), handler);
@@ -1393,10 +1440,7 @@ const Checker = struct {
     fn lend_started(c: *Checker, env: Env, f: []const u8, start: *const FnDecl, call: Call) Allocator.Error!void {
         for (start.params, call.args) |p, a| {
             const given = try c.may_be_kept(a, p);
-            var changed: []const []const u8 = if (param_kind(p) == .ref_mut) given.itself else &.{};
-            for (given.held) |h| {
-                if (c.kind_of_ref(h) == .ref_mut) changed = try joined(c.arena, changed, &.{h});
-            }
+            const changed = try c.changed_of(p, given.itself, given.held);
             for ([_][]const u8{
                 lent_field,
                 held_field,
@@ -1406,12 +1450,7 @@ const Checker = struct {
                 given.held,
                 changed,
             }) |field, targets| {
-                if (targets.len > 0) try c.bind_all(
-                    env,
-                    try c.print("{s}{s}{s}", .{ f, field, p.name }),
-                    .ref,
-                    targets,
-                );
+                if (targets.len > 0) try c.bind_all(env, try c.print("{s}{s}{s}", .{ f, field, p.name }), .ref, targets);
             }
         }
     }
@@ -1423,15 +1462,14 @@ const Checker = struct {
         for (try lenders(c.arena, started)) |l| {
             const p = started.params[l.param];
             const held = l.held or param_kind(p) == .value;
-            const lent = c.local_refs.get(try c.print("{s}{s}{s}", .{ f, if (held) held_field else lent_field, p.name })) orelse continue;
-            targets = try joined(c.arena, targets, lent.targets);
+            const lent = try c.print("{s}{s}{s}", .{ f, if (held) held_field else lent_field, p.name });
+            targets = try joined(
+                c.arena,
+                targets,
+                if (c.local_refs.get(lent)) |r| r.targets else if (is_param(c.self, root(f))) &.{lent} else &.{},
+            );
         }
-        if (targets.len > 0) for (try c.ref_fields(started.returns, x)) |r| try c.bind_all(
-            env,
-            r.path,
-            r.kind,
-            targets,
-        );
+        if (targets.len > 0) for (try c.ref_fields(started.returns, x)) |r| try c.bind_all(env, r.path, r.kind, targets);
     }
 
     // Once the future `f` is awaited, or is null, its call has ended
@@ -1447,28 +1485,6 @@ const Checker = struct {
                 continue;
             }
             c.local_refs.swapRemoveAt(i);
-        }
-    }
-
-    // A call that fails ends the ones it started and hasn't awaited, which waits for them. What the failing
-    // call would have declared isn't there when it fails.
-    fn check_running(c: *Checker, env: Env, how: []const u8, declared: ?[]const u8) Allocator.Error!void {
-        if (c.self.suspends()) return;
-        for (env.keys()) |k| {
-            if (declared) |x| if (std.mem.eql(u8, k, x)) continue;
-            if (!env.get(k).?.set.contains(.live)) continue;
-            const effects = try c.effects_of(k) orelse continue;
-            const owned = find_effect(effects, "own") orelse continue;
-            if (owned.args.len != 1 or !std.mem.startsWith(u8, owned.args[0], future_type)) continue;
-            try c.report(
-                try c.print("{s} can fail while `{s}` is running, and `{s}` doesn't suspend, so it can't wait for `{s}` to end", .{
-                    how,
-                    k,
-                    c.self.name,
-                    k,
-                }),
-                "add `suspends` to its call effects, e.g. `-> !void: suspends`",
-            );
         }
     }
 
@@ -2126,6 +2142,10 @@ const Checker = struct {
                 e.args[0],
                 "*",
             ) else continue;
+            if (std.mem.startsWith(u8, name, future_type)) {
+                try c.collect_lent(out, name, x);
+                continue;
+            }
             const plain = try c.arena.dupe(Effect, &.{.{ .name = name }});
             if (try c.element_effects(plain)) |items| {
                 try c.collect_ref_fields(
@@ -2148,6 +2168,24 @@ const Checker = struct {
                     maybe,
                     deeper,
                 );
+            }
+        }
+    }
+
+    // What a future borrows is what its call was given
+    fn collect_lent(c: *Checker, out: *std.ArrayList(RefField), future: []const u8, x: []const u8) Allocator.Error!void {
+        const started = c.find_fn(future[future_type.len .. future.len - 1]) orelse return;
+        for (started.params) |p| {
+            const to = try pointee(c.arena, p.effects);
+            const held = try c.ref_fields(to orelse p.effects, p.name);
+            var changes = param_kind(p) == .ref_mut;
+            for (held) |r| changes = changes or r.kind == .ref_mut;
+            for ([_][]const u8{ lent_field, held_field, changed_field }, [_]bool{ to != null, held.len > 0, changes }) |field, there| {
+                if (there) try out.append(c.arena, .{
+                    .path = try c.print("{s}{s}{s}", .{ x, field, p.name }),
+                    .kind = .ref,
+                    .maybe = true,
+                });
             }
         }
     }
@@ -2467,9 +2505,7 @@ fn same_items(a: []const u8, b: []const u8) bool {
 
 // `l.buffer[]` is how a list keeps its items, so it's shown as `l`
 fn short_name(path: []const u8) []const u8 {
-    const x = for ([_][]const u8{ lent_field, held_field, changed_field }) |field| {
-        if (std.mem.find(u8, path, field)) |i| break path[0..i];
-    } else path;
+    const x = path[0 .. path.len - if (future_field(path)) |field| field.len else 0];
     const items = std.mem.indexOf(u8, x, "[]") orelse return x;
     if (root(x).len == x.len) return x;
     return x[0 .. std.mem.lastIndexOfScalar(u8, x[0..items], '.') orelse return x];

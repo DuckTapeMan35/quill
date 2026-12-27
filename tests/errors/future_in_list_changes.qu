@@ -1,0 +1,24 @@
+// error: can't read `b` while `fs` can change it
+// errors: 1
+std = @import("std");
+Io = std.io.Io;
+
+fn bump(io: Io, n: &mut i64) -> void: suspends {
+    std.io.sleep(io, 1);
+    n.* += 1;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    a: i64 = 1;
+    b: i64 = 2;
+    fs: std.list.List(~std.io.Future(bump)) = try std.list.List(~std.io.Future(bump)).init(gpa);
+    try fs.append(gpa, io.async(bump, io, &mut a));
+    try fs.append(gpa, io.async(bump, io, &mut b));
+    m: i64 = b;
+    left: ~[]~std.io.Future(bump) = try fs.take(gpa);
+    for (left) |f| {
+        f.await();
+    }
+    gpa.free(left);
+    return m;
+}

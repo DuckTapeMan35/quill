@@ -1,13 +1,13 @@
-// error: this returns a future, which can't be returned yet
+// error: `begin` returns `f`, which borrows `n`, but doesn't say so
 std = @import("std");
 Io = std.io.Io;
 
-fn slow(io: Io) -> i64: suspends {
+fn bump(io: Io, n: &mut i64) -> void: suspends {
     std.io.sleep(io, 1);
-    return 1;
+    n.* += 1;
 }
 
-fn started(io: Io) -> ~std.io.Future(slow) {
-    f: ~std.io.Future(slow) = io.async(slow, io);
+fn begin(io: Io, n: &mut i64) -> ~std.io.Future(bump) {
+    f: ~std.io.Future(bump) = io.async(bump, io, &mut n);
     return f;
 }

@@ -154,10 +154,6 @@ pub fn check(
         };
         for (f.params) |p| {
             const t = try s.value(try s.print("`{s}`", .{p.name}), p.effects) orelse continue;
-            if (s.holds_future(t) and f.builtin == null) try s.report(
-                try s.print("`{s}` is a future, which can't be given to another function yet", .{p.name}),
-                "await it in the function that started it, and give the other what it returned",
-            );
             if (t.wrapper == .none and s.holds_refs(t)) try s.report(
                 try s.print("`{s}` is an array of references passed by value, which isn't built yet", .{p.name}),
                 try s.print("borrow it: `&[]{s}`", .{array_parts(t.name).?.element}),
@@ -165,9 +161,6 @@ pub fn check(
         }
         if (try s.value("the return value", f.returns)) |t| if (t.wrapper == .none and s.holds_refs(t)) {
             try s.report("the return value holds references, and returning arrays of references isn't built yet", null);
-        };
-        if (try s.value("the return value", f.returns)) |t| if (s.holds_future(t) and f.builtin == null) {
-            try s.report("this returns a future, which can't be returned yet", "await it where it's started");
         };
         for (f.effects) |e| {
             if (contains(&call_effects, e.name) or s.on_calls.contains(e.name)) continue;
@@ -215,11 +208,6 @@ pub fn check(
 }
 
 const unwrap_help = "it may be null: unwrap it with `if (x) |v| { ... }` or `x orelse ...`";
-
-// What `io.async` gives
-fn is_future(t: Type) bool {
-    return std.mem.startsWith(u8, t.base(), "std.io.Future(");
-}
 
 fn contains(names: []const []const u8, name: []const u8) bool {
     for (names) |n| {
@@ -513,11 +501,6 @@ const System = struct {
         const deeper = std.mem.concat(s.arena, []const u8, &.{ inside, &.{st.name} }) catch return true;
         for (st.fields) |f| if (s.refers(s.declared_type(f.effects) orelse continue, deeper)) return true;
         return false;
-    }
-
-    fn holds_future(s: *System, t: Type) bool {
-        if (is_future(t)) return true;
-        return if (s.items_of(t.name)) |item| s.holds_future(item) else false;
     }
 
     fn check_array(s: *System, what: []const u8, t: Type) Allocator.Error!void {

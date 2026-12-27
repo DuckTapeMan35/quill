@@ -1,5 +1,4 @@
-// error: `f` is a future, which can't be given to another function yet
-// errors: 2
+// error: `finish` is given a future or gives one, so its call can't be started on its own yet
 std = @import("std");
 Io = std.io.Io;
 
@@ -12,15 +11,9 @@ fn finish(f: [own<std.io.Future(slow)>, frees]) -> i64: suspends {
     return f.await();
 }
 
-fn finish_all(fs: [[2]~std.io.Future(slow), moves]) -> i64: suspends {
-    total: i64 = 0;
-    for (fs) |f| {
-        total += f.await();
-    }
-    return total;
-}
-
 fn main(io: Io) -> i64: suspends {
     f: ~std.io.Future(slow) = io.async(slow, io);
-    return finish(f);
+    g: ~std.io.Future(finish) = io.async(finish, f);
+    std.io.sleep(io, 1);
+    return g.await();
 }

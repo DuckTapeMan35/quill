@@ -1,0 +1,33 @@
+// error: `run` can fail while a call started by `begin` is running
+// errors: 2
+std = @import("std");
+Io = std.io.Io;
+
+fn slow(io: Io) -> i64: suspends {
+    std.io.sleep(io, 1);
+    return 1;
+}
+
+fn begin(io: Io) -> ~std.io.Future(slow) {
+    return io.async(slow, io);
+}
+
+fn checked(n: i64) -> !void {
+    if (n > 3) {
+        return error.TooBig;
+    }
+}
+
+fn run(io: Io, n: i64) -> !~std.io.Future(slow) {
+    f: ~std.io.Future(slow) = begin(io);
+    try checked(n);
+    return f;
+}
+
+fn run_caught(io: Io, n: i64) -> !~std.io.Future(slow) {
+    f: ~std.io.Future(slow) = begin(io);
+    checked(n) catch {
+        return error.Caught;
+    };
+    return f;
+}

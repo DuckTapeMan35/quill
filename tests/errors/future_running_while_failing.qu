@@ -1,4 +1,4 @@
-// error: `return error.TooBig` can fail while `f` is running, and `run` doesn't suspend, so it can't wait for `f` to end
+// error: `run` can fail while a call started by `std.io.Io.async(slow)` is running, and it doesn't suspend, so it can't wait for that call to end
 std = @import("std");
 Io = std.io.Io;
 
@@ -7,7 +7,10 @@ fn slow(io: Io) -> i64: suspends {
     return 1;
 }
 
-fn run(io: Io) -> !i64 {
+fn run(io: Io, n: i64) -> !~std.io.Future(slow) {
     f: ~std.io.Future(slow) = io.async(slow, io);
-    return error.TooBig;
+    if (n > 3) {
+        return error.TooBig;
+    }
+    return f;
 }

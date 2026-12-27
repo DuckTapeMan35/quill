@@ -1,0 +1,74 @@
+// exit: 0
+// An allocator written in Quill makes calls of its own, which end or fail without touching a future that
+// may still be given back
+std = @import("std");
+Io = std.io.Io;
+
+Bump = struct {
+    bytes: &mut []u8,
+    end: i64 = 0,
+
+    fn allocator(self: &mut Bump) -> [Allocator, from<self>] {
+        return Allocator.init(self);
+    }
+
+    fn check(self: &Bump, n: i64) -> !void {
+        if (self.end + n > self.bytes.len) {
+            return error.Full;
+        }
+    }
+
+    fn alloc(self: &mut Bump, len: usize, alignment: usize) -> [*c]u8 {
+        n: i64 = (@intCast(len) + 7) / 8 * 8;
+        self.check(n) catch {
+            return null;
+        };
+        start: i64 = self.end;
+        self.end += n;
+        rest: &mut []u8 = &mut self.bytes[start..];
+        return rest.ptr;
+    }
+
+    fn resize(self: &mut Bump, memory: [*c]u8, len: usize, alignment: usize, new_len: usize) -> bool {
+        return false;
+    }
+
+    fn free(self: &mut Bump, memory: [*c]u8, len: usize, alignment: usize) -> void {}
+};
+
+fn slow(io: Io, n: i64) -> i64: suspends {
+    std.io.sleep(io, 1000);
+    return n;
+}
+
+fn too_large(gpa: Allocator) -> !void: [std.heap.allocates] {
+    large: ~[]u8 = try gpa.alloc(u8, 1000);
+    gpa.free(large);
+}
+
+fn use(gpa: Allocator, f: [own<std.io.Future(slow)>, frees], len: i64) -> !i64: [suspends, std.heap.allocates] {
+    n: i64 = f.await();
+    too_large(gpa) catch {};
+    small: ~[]u8 = try gpa.alloc(u8, 8);
+    large: ~[]u8 = try gpa.alloc(u8, len);
+    gpa.free(small);
+    gpa.free(large);
+    return n;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    bytes: ~[]u8 = try gpa.alloc(u8, 256);
+    for (bytes) |&mut b| {
+        b.* = 0;
+    }
+    bump: Bump = .{ .bytes = &mut bytes };
+    f: ~std.io.Future(slow) = io.async(slow, io, 7);
+    n: i64 = 0;
+    use(bump.allocator(), f, 1000) catch {
+        n = f.await();
+    };
+    g: ~std.io.Future(slow) = io.async(slow, io, 1);
+    n += try use(bump.allocator(), g, 16);
+    gpa.free(bytes);
+    return n - 8;
+}

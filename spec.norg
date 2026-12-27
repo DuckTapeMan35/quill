@@ -791,8 +791,15 @@
     until the future is awaited it can't be read either. This is the only borrow that keeps from
     reading. An allocator is the exception: calls take turns using one, so an arena's can be shared.
     A call that fails leaves what it was lent as it was.
-  - Not built yet: returning a future, giving one to another function, and keeping one in a struct. It
-    can be in an array or be null.
+  - A future can be given to a function, returned from one, put in an array or a `std.list.List`, or be
+    null. One that's returned borrows from its parameters, and says so: `-> [~std.io.Future(work),
+    from<jobs>]`. It's the caller's from then on, who ends it when it fails.
+  - A function that awaits a future it was given and then fails gives it back, finished: awaiting it
+    again gives the same, and what the call did is undone only if whoever started it fails. Until the
+    function it was given to returns, that keeps the future, its result and its log in memory, about 300
+    bytes and the result. Awaiting it where it was started keeps nothing.
+  - Not built yet: keeping a future in a struct a program declares, and starting a call to a function
+    that's given a future or gives one.
 
 ** Frames
   - A plain call's frame is part of its caller's, since the caller waits for it before its code ends.
@@ -1066,6 +1073,9 @@
      own; awaiting it joins that log to the caller's if it succeeded and undoes it if it failed, then
      frees the future. The log it was started from lists it until then, so a call that fails can end
      the ones it has left before it returns.
+   - A future awaited by a call that was given it has its log's entries joined, but they're kept apart:
+     nothing before their end is dropped or taken as saved already. If the call fails, they go back to
+     the future's own log, and once the call it was given to ends, the future is freed.
    - A thread that finds nothing to run reads how many wakes there have been before it looks at what's
      ready, timers, or whether `main` has ended, and sleeps only if that count hasn't changed.
    - Each place a call waits is saved, with `llvm.coro.save`, before the runtime hears of it, since

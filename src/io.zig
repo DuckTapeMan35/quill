@@ -69,12 +69,18 @@ pub fn check_waits(arena: Allocator, f: *const FnDecl, diagnostics: *std.ArrayLi
     });
 }
 
-const Path = struct { done: ?[]const u8 = null };
+// The first calls that did `io`, and that started one which may still be running
+const Path = struct { done: ?[]const u8 = null, started: ?[]const u8 = null };
 
 fn merge(a: ?Path, b: ?Path) ?Path {
     const x = a orelse return b;
     const y = b orelse return a;
-    return .{ .done = x.done orelse y.done };
+    return .{ .done = x.done orelse y.done, .started = x.started orelse y.started };
+}
+
+fn leaves_running(f: FnDecl) bool {
+    if (f.builtin) |b| return b == .start or b == .concurrent;
+    return f.starts and f.futures;
 }
 
 const System = struct {
@@ -120,10 +126,25 @@ const System = struct {
             // Every pass but the first may run after `io` done by the one before
             .loop => |l| {
                 const lasting = s.lasting_in(l.condition, s.fns.len) or s.lasting_in(l.body, s.fns.len);
-                const inside: Path = .{ .done = path.done orelse if (lasting)
-                    s.first_io(l.condition, FnDecl.does_io) orelse s.first_io(l.body, FnDecl.does_io)
-                else
-                    null };
+                const inside: Path = .{
+                    .done = path.done orelse if (lasting)
+                        s.first_io(
+                            l.condition,
+                            FnDecl.does_io,
+                        ) orelse s.first_io(
+                            l.body,
+                            FnDecl.does_io,
+                        )
+                    else
+                        null,
+                    .started = path.started orelse s.first_io(
+                        l.condition,
+                        leaves_running,
+                    ) orelse s.first_io(
+                        l.body,
+                        leaves_running,
+                    ),
+                };
                 if (try s.block(l.condition, inside)) |tested| _ = try s.block(l.body, tested);
                 return inside;
             },
@@ -138,9 +159,22 @@ const System = struct {
 
     fn call(s: *System, c: Call, path: Path) Allocator.Error!Path {
         const callee = s.find_fn(c.func) orelse return path;
-        const after: Path = .{ .done = path.done orelse if (s.lasting_io(callee, s.fns.len)) callee.name else null };
+        if (callee.builtin) |b| switch (b) {
+            .start, .concurrent => |name| if (s.find_fn(name)) |f| if (f.futures) try s.report(
+                try s.print("`{s}` is given a future or gives one, so its call can't be started on its own yet", .{name}),
+                "a future is awaited by the call that started it, or by one it's given to",
+            ),
+            else => {},
+        };
+        const after: Path = .{
+            .done = path.done orelse if (s.lasting_io(callee, s.fns.len)) callee.name else null,
+            .started = path.started orelse if (leaves_running(callee.*)) callee.name else null,
+        };
         // An irrevocable callee may have done its `io` before failing
-        const failed: Path = .{ .done = path.done orelse if (callee.is_irrevocable()) callee.name else null };
+        const failed: Path = .{
+            .done = path.done orelse if (callee.is_irrevocable()) callee.name else null,
+            .started = path.started,
+        };
         switch (c.on_error) {
             .cannot_fail => return after,
             .propagate => {
@@ -161,6 +195,16 @@ const System = struct {
     }
 
     fn fails_here(s: *System, path: Path) Allocator.Error!void {
+        if (path.started) |name| if (!s.self.suspends() and !s.reported) {
+            s.reported = true;
+            return s.report(
+                try s.print(
+                    "`{s}` can fail while a call started by `{s}` is running, and it doesn't suspend, so it can't wait for that call to end",
+                    .{ s.self.name, name },
+                ),
+                "add `suspends` to its call effects, e.g. `-> !void: suspends`",
+            );
+        };
         const done = path.done orelse return;
         if (s.self.is_irrevocable() or s.reported) return;
         s.reported = true;

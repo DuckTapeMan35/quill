@@ -322,6 +322,7 @@ const Lowerer = struct {
     signatures: std.array_hash_map.String(FnDecl) = .empty, // each function declared at the top of a file
     futures: std.ArrayList(StructDecl) = .empty, // `std.io.Future(fetch)`, for each function started on its own
     unstartable: std.array_hash_map.String(void) = .empty, // each call that can't be started, said once, and its future
+    signing: std.StringHashMapUnmanaged(void) = .empty, // functions whose signatures are being read early
     in_fields: bool = false, // the fields of declared types are being made
     warnings: std.ArrayList(Diagnostic) = .empty,
     fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
@@ -838,11 +839,32 @@ const Lowerer = struct {
         while (root.namedChild(i)) |item| : (i += 1) {
             if (kind(item) != .function_declaration and kind(item) != .extern_function) continue;
             const name = try l.global(item);
-            if (l.generics.contains(name) or l.type_fns.contains(name)) continue;
+            if (l.generics.contains(name) or l.type_fns.contains(name) or l.signatures.contains(name)) continue;
             const sig = try l.signature(item);
             try l.returning.put(l.arena, name, sig.returns);
             try l.signatures.put(l.arena, name, sig);
         }
+    }
+
+    // Whether there's a function `name`. A signature that says `std.io.Future(work)` may come before
+    // `work`'s own is known, so that one is read now.
+    fn has_signature(l: *Lowerer, name: []const u8) Allocator.Error!bool {
+        if (l.signatures.contains(name)) return true;
+        if (l.generics.contains(name) or l.type_fns.contains(name) or l.signing.contains(name)) return false;
+        for (l.modules.list) |*m| {
+            const root = m.tree.rootNode();
+            var i: u32 = 0;
+            while (root.namedChild(i)) |item| : (i += 1) {
+                if (kind(item) != .function_declaration and kind(item) != .extern_function) continue;
+                if (!eql(try l.global(item), name)) continue;
+                try l.signing.put(l.arena, name, {});
+                const sig = try l.signature(item);
+                try l.returning.put(l.arena, name, sig.returns);
+                try l.signatures.put(l.arena, name, sig);
+                return true;
+            }
+        }
+        return false;
     }
 
     fn qualified(l: *Lowerer, owner: []const u8, name: []const u8) Allocator.Error![]const u8 {
@@ -2908,7 +2930,7 @@ const Lowerer = struct {
     fn started_function(l: *Lowerer, node: ts.Node, written: []const u8) Allocator.Error!?[]const u8 {
         if (l.signatures.contains(written)) return written;
         if (try l.modules.resolve(l.arena, l.modules.of(node), written)) |f| switch (f) {
-            .function => |name| if (l.signatures.contains(name)) return name,
+            .function => |name| if (try l.has_signature(name)) return name,
             .problem => |p| {
                 try l.report(node, p);
                 return null;
@@ -2931,7 +2953,7 @@ const Lowerer = struct {
         const written = l.modules.text(node);
         if (l.signatures.contains(written)) return written;
         const found = try l.modules.resolve(l.arena, l.modules.of(node), written) orelse return null;
-        if (found != .function or !l.signatures.contains(found.function)) return null;
+        if (found != .function or !try l.has_signature(found.function)) return null;
         return found.function;
     }
 
@@ -3046,7 +3068,8 @@ const Lowerer = struct {
         const callee = value.childByFieldName("function").?;
         if (kind(callee) != .field_expression or !eql(l.modules.text(callee.childByFieldName("field").?), "async")) return;
         const name = l.modules.text(node.childByFieldName("name").?);
-        if (!awaits(l.modules, next, name)) return;
+        // One the statement also gives to a function can't be a plain call
+        if (!awaits(l.modules, next, name) or times_named(l.modules, next, name) > 1) return;
         try l.warn(next, try std.fmt.allocPrint(
             l.arena,
             "`{s}` is awaited as soon as it's started, so nothing runs alongside it: a plain call says the same",
@@ -3906,6 +3929,14 @@ const future_type = "std.io.Future";
 fn eql_any(x: []const u8, options: []const []const u8) bool {
     for (options) |o| if (eql(x, o)) return true;
     return false;
+}
+
+fn times_named(ms: *const modules.Modules, node: ts.Node, name: []const u8) usize {
+    if (kind(node) == .identifier) return if (eql(ms.text(node), name)) 1 else 0;
+    var n: usize = 0;
+    var i: u32 = 0;
+    while (node.namedChild(i)) |child| : (i += 1) n += times_named(ms, child, name);
+    return n;
 }
 
 // Whether `node` calls `name.await()` anywhere in it

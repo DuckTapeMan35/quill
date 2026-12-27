@@ -1,0 +1,14 @@
+// error: the returned `f` doesn't borrow from `k`, but `begin` returns a reference from `k`
+std = @import("std");
+Io = std.io.Io;
+
+fn bump(io: Io, n: &mut i64) -> void: suspends {
+    std.io.sleep(io, 1);
+    n.* += 1;
+}
+
+fn begin(io: Io, k: &mut i64) -> [~std.io.Future(bump), from<k>] {
+    n: i64 = k.*;
+    f: ~std.io.Future(bump) = io.async(bump, io, &mut n);
+    return f;
+}

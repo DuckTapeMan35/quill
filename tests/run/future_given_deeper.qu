@@ -1,0 +1,130 @@
+// exit: 0
+// What a kept future sent, took and changed goes back with it, however deep the call that awaited it was
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+List = std.list.List;
+
+fn add(io: Io, n: &mut i64, by: i64) -> void: suspends {
+    before: i64 = n.*;
+    std.io.sleep(io, 1000);
+    n.* = before + by;
+}
+
+fn send_three(io: Io, jobs: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    try jobs.send(io, 1);
+    try jobs.send(io, 2);
+    try jobs.send(io, 3);
+    return 3;
+}
+
+fn take_two(io: Io, jobs: &Channel(i64)) -> !i64: suspends {
+    a: i64 = try jobs.receive(io) orelse 0;
+    b: i64 = try jobs.receive(io) orelse 0;
+    return a * 10 + b;
+}
+
+// Its result and changes come and go with whether the one it's given to fails
+fn use_both(io: Io, f: [own<std.io.Future(add)>, frees], s: [own<std.io.Future(send_three)>, frees], t: [own<std.io.Future(take_two)>, frees], extra: &mut i64, fails: bool) -> !i64: [suspends, std.heap.allocates] {
+    extra.* += 1;
+    n: i64 = try t.await();
+    f.await();
+    n += try s.await();
+    if (fails) {
+        return error.Failed;
+    }
+    return n;
+}
+
+fn deeper(io: Io, f: [own<std.io.Future(add)>, frees], s: [own<std.io.Future(send_three)>, frees], t: [own<std.io.Future(take_two)>, frees], extra: &mut i64, fails: i64) -> !i64: [suspends, std.heap.allocates] {
+    extra.* += 1;
+    n: i64 = use_both(io, f, s, t, &mut extra, fails == 0) catch {
+        extra.* += 10;
+        return try use_both(io, f, s, t, &mut extra, fails == 1);
+    };
+    extra.* += 100;
+    if (fails == 2) {
+        return error.Late;
+    }
+    return n;
+}
+
+fn round(io: Io, gpa: Allocator, fails: i64) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 8);
+    n: i64 = 1;
+    extra: i64 = 0;
+    f: ~std.io.Future(add) = io.async(add, io, &mut n, 5);
+    s: ~std.io.Future(send_three) = io.async(send_three, io, &jobs);
+    t: ~std.io.Future(take_two) = io.async(take_two, io, &jobs);
+    r: i64 = deeper(io, f, s, t, &mut extra, fails) catch {
+        k: i64 = try use_both(io, f, s, t, &mut extra, false);
+        last: i64 = try jobs.receive(io) orelse 0;
+        jobs.deinit();
+        return k + n * 100 + extra * 10000 + last * 1000;
+    };
+    last: i64 = try jobs.receive(io) orelse 0;
+    jobs.deinit();
+    return r + n * 100 + extra * 10000 + last * 1000;
+}
+
+fn take_late(io: Io, jobs: &Channel(i64)) -> !i64: suspends {
+    std.io.sleep(io, 3000000);
+    return try take_two(io, jobs);
+}
+
+fn wait_for(s: [own<std.io.Future(send_three)>, frees]) -> !void: suspends {
+    n: i64 = try s.await();
+}
+
+fn sent_then_taken(s: [own<std.io.Future(send_three)>, frees], t: [own<std.io.Future(take_late)>, frees]) -> !i64: suspends {
+    try wait_for(s);
+    return try t.await();
+}
+
+// What was sent stays delivered to the calls beside the sender, though the one that awaits it isn't done
+fn still_delivered(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 8);
+    s: ~std.io.Future(send_three) = io.async(send_three, io, &jobs);
+    t: ~std.io.Future(take_late) = io.async(take_late, io, &jobs);
+    n: i64 = try sent_then_taken(s, t);
+    jobs.deinit();
+    return n;
+}
+
+fn fails_all(io: Io, gpa: Allocator, jobs: &Channel(i64), n: &mut i64) -> !i64: [suspends, std.heap.allocates] {
+    extra: i64 = 0;
+    f: ~std.io.Future(add) = io.async(add, io, &mut n, 5);
+    s: ~std.io.Future(send_three) = io.async(send_three, io, jobs);
+    t: ~std.io.Future(take_two) = io.async(take_two, io, jobs);
+    r: i64 = use_both(io, f, s, t, &mut extra, true) catch {
+        return error.All;
+    };
+    return r;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    if (try round(io, gpa, 0) != 123615) {
+        return 1;
+    }
+    if (try round(io, gpa, 1) != 1023615) {
+        return 2;
+    }
+    if (try round(io, gpa, 2) != 13615) {
+        return 3;
+    }
+    if (try round(io, gpa, 3) != 1023615) {
+        return 4;
+    }
+    if (try still_delivered(io, gpa) != 12) {
+        return 5;
+    }
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 8);
+    n: i64 = 1;
+    r: i64 = fails_all(io, gpa, &jobs, &mut n) catch 0;
+    jobs.close(io);
+    while (try jobs.receive(io)) |j| {
+        n += 100;
+    }
+    jobs.deinit();
+    return n + r - 1;
+}

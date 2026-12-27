@@ -1,0 +1,238 @@
+// exit: 0
+// A future can be given to another function. If that function awaits it and then fails, whoever gave it
+// has it back, finished, and awaiting it again gives the same.
+std = @import("std");
+Io = std.io.Io;
+
+Report = struct {
+    count: i64 = 0,
+};
+
+fn slow(io: Io, n: i64) -> i64: suspends {
+    std.io.sleep(io, 1000000);
+    return n;
+}
+
+fn refused(io: Io) -> !i64: suspends {
+    std.io.sleep(io, 1000);
+    return error.Refused;
+}
+
+fn text(io: Io, gpa: Allocator, report: &mut Report) -> ![own<[]u8>, from<gpa>]: [suspends, std.heap.allocates] {
+    report.count += 1;
+    unused: ~[]u8 = try gpa.dupe(u8, "gone before it ends");
+    std.io.sleep(io, 1000);
+    gpa.free(unused);
+    report.count += 1;
+    return try gpa.dupe(u8, "abc");
+}
+
+fn checked(n: i64, most: i64) -> !void {
+    if (n > most) {
+        return error.TooBig;
+    }
+}
+
+fn finish(f: [own<std.io.Future(slow)>, frees], most: i64) -> !i64: suspends {
+    n: i64 = f.await();
+    checked(2, 1) catch {};
+    try checked(n, most);
+    return n;
+}
+
+// The one it's given to gives it on, and either can fail
+fn pass_on(f: [own<std.io.Future(slow)>, frees], most: i64, fails: bool) -> !i64: suspends {
+    n: i64 = try finish(f, most);
+    checked(2, 1) catch {};
+    if (fails) {
+        return error.After;
+    }
+    return n;
+}
+
+fn one_after_another(io: Io, fails: bool) -> !i64: suspends {
+    f: ~std.io.Future(slow) = io.async(slow, io, 3);
+    g: ~std.io.Future(slow) = io.async(slow, io, 4);
+    a: i64 = try finish(f, 100);
+    b: i64 = try finish(g, 100);
+    if (fails) {
+        return error.AfterBoth;
+    }
+    return a * 10 + b;
+}
+
+fn never_awaited(f: [own<std.io.Future(slow)>, frees]) -> !i64: suspends {
+    try checked(2, 1);
+    return f.await();
+}
+
+fn given_back(io: Io) -> i64: suspends {
+    a: ~std.io.Future(slow) = io.async(slow, io, 4);
+    n: i64 = 0;
+    finish(a, 3) catch {
+        finish(a, 2) catch {
+            n += a.await();
+        };
+    };
+    b: ~std.io.Future(slow) = io.async(slow, io, 10);
+    pass_on(b, 100, true) catch {
+        n += b.await();
+    };
+    c: ~std.io.Future(slow) = io.async(slow, io, 100);
+    pass_on(c, 1, false) catch {
+        n += pass_on(c, 100, false) catch {
+            return c.await();
+        };
+    };
+    d: ~std.io.Future(slow) = io.async(slow, io, 1000);
+    never_awaited(d) catch {
+        n += d.cancel();
+    };
+    return n;
+}
+
+fn try_refused(f: [own<std.io.Future(refused)>, frees]) -> !i64: suspends {
+    return try f.await();
+}
+
+fn refused_again(io: Io) -> i64: suspends {
+    n: i64 = 0;
+    f: ~std.io.Future(refused) = io.async(refused, io);
+    try_refused(f) catch {
+        n += try_refused(f) catch {
+            return f.await() catch 7;
+        };
+    };
+    return n;
+}
+
+// What the started call made and changed is there again, though `take` freed the one and couldn't see the other
+fn take(gpa: Allocator, f: [own<std.io.Future(text)>, frees], fails: bool) -> !i64: [suspends, std.heap.allocates] {
+    bytes: ~[]u8 = try f.await();
+    n: i64 = bytes.len;
+    gpa.free(bytes);
+    more: ~[]u8 = try gpa.dupe(u8, "made after");
+    gpa.free(more);
+    if (fails) {
+        return error.TookIt;
+    }
+    return n;
+}
+
+fn count_of(io: Io, report: &mut Report) -> [&mut i64, from<report>]: suspends {
+    report.count += 1;
+    std.io.sleep(io, 1000);
+    return &mut report.count;
+}
+
+fn add_to(f: [own<std.io.Future(count_of)>, frees], by: i64) -> !void: suspends {
+    count: &mut i64 = f.await();
+    count.* += by;
+    try checked(by, 5);
+}
+
+// What it changed through what the call returned goes back too
+fn changed_through(io: Io) -> !i64: suspends {
+    report: Report = .{};
+    f: ~std.io.Future(count_of) = io.async(count_of, io, &mut report);
+    add_to(f, 10) catch {
+        try add_to(f, 2);
+    };
+    return report.count;
+}
+
+fn bump(io: Io, report: &mut Report) -> void: suspends {
+    std.io.sleep(io, 1000);
+    report.count += 1;
+}
+
+fn wait(f: [own<std.io.Future(bump)>, frees]) -> !void: suspends {
+    f.await();
+    checked(2, 1) catch {};
+}
+
+fn wait_on(f: [own<std.io.Future(bump)>, frees]) -> !void: suspends {
+    try wait(f);
+    checked(2, 1) catch {};
+}
+
+fn counts(io: Io, report: &mut Report) -> !void: suspends {
+    f: ~std.io.Future(bump) = io.async(bump, io, &mut report);
+    try wait_on(f);
+}
+
+// A failure caught beside the one that awaited it gives nothing back
+fn counts_then_fails(io: Io, report: &mut Report) -> !void: suspends {
+    try counts(io, &mut report);
+    return error.No;
+}
+
+fn made_again(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    report: Report = .{};
+    f: ~std.io.Future(text) = io.async(text, io, gpa, &mut report);
+    n: i64 = 0;
+    take(gpa, f, true) catch {
+        n += take(gpa, f, false) catch {
+            return error.Again;
+        };
+    };
+    return n * 10 + report.count;
+}
+
+// Given back, it's undone with the call that started it
+fn fails_with_it(io: Io, gpa: Allocator, report: &mut Report) -> !i64: [suspends, std.heap.allocates] {
+    f: ~std.io.Future(text) = io.async(text, io, gpa, &mut report);
+    n: i64 = try take(gpa, f, true);
+    return n;
+}
+
+fn has_it_and_fails(io: Io, gpa: Allocator, report: &mut Report) -> !void: [suspends, std.heap.allocates] {
+    f: ~std.io.Future(text) = io.async(text, io, gpa, &mut report);
+    take(gpa, f, true) catch {
+        return error.No;
+    };
+}
+
+// Undone after `take` has succeeded too
+fn fails_later(io: Io, gpa: Allocator, report: &mut Report) -> !void: [suspends, std.heap.allocates] {
+    f: ~std.io.Future(text) = io.async(text, io, gpa, &mut report);
+    n: i64 = try take(gpa, f, false);
+    try checked(n, 1);
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    if (given_back(io) != 1114) {
+        return 1;
+    }
+    if (refused_again(io) != 7) {
+        return 2;
+    }
+    if (try made_again(io, gpa) != 32) {
+        return 3;
+    }
+    after_both: i64 = one_after_another(io, true) catch 5;
+    if (try one_after_another(io, false) != 34 || after_both != 5) {
+        return 4;
+    }
+    if (try changed_through(io) != 3) {
+        return 5;
+    }
+    arena: std.heap.Arena = try std.heap.Arena.init(gpa);
+    with_arena: i64 = try made_again(io, arena.allocator());
+    arena.deinit();
+    if (with_arena != 32) {
+        return 6;
+    }
+    report: Report = .{};
+    n: i64 = fails_with_it(io, gpa, &mut report) catch 1;
+    has_it_and_fails(io, gpa, &mut report) catch {
+        n += 1;
+    };
+    fails_later(io, gpa, &mut report) catch {
+        n += 1;
+    };
+    counts_then_fails(io, &mut report) catch {
+        n += 1;
+    };
+    return n - 4 + report.count;
+}

@@ -17,7 +17,7 @@ pub const Output = struct { ir: []const u8, diagnostics: []const Diagnostic, cor
 pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Program) Allocator.Error!Output {
     // A copy made for type arguments may suspend because of what they bring, which is worked out
     var program = written;
-    program.fns = try defined_calls.work_out(arena, written.fns);
+    program.fns = try defined_calls.work_out(arena, written.structs, written.fns);
     var g: Gen = .{ .arena = arena, .modules = ms, .program = program };
     for (program.fns) |f| if (f.spreads()) try g.commuting.put(arena, f.defines().?, f.commutes());
     for (ms.list) |m| try g.collect_struct_nodes(m.tree.rootNode());
@@ -106,7 +106,9 @@ const runtime_decls =
     \\declare void @quill_cancel_started()
     \\declare ptr @quill_started()
     \\declare void @quill_succeeded(ptr, i16)
-    \\declare void @quill_unfuture(ptr)
+    \\declare ptr @quill_ended_frame(ptr)
+    \\declare void @quill_end_started(ptr)
+    \\declare void @quill_awaited(ptr, i16)
     \\declare i1 @quill_yield(ptr, ptr)
     \\declare i1 @quill_descend(ptr)
     \\declare ptr @quill_passes(i64, i64)
@@ -1264,7 +1266,7 @@ const Gen = struct {
             );
         }
 
-        if (f.starts and f.can_fail()) try g.end_started();
+        if (f.starts and f.can_fail() and f.suspends()) try g.end_started();
 
         // Every return comes through here, so what was lent out is forgotten on every way out
         try g.label("%exit");
@@ -1437,23 +1439,8 @@ const Gen = struct {
             r = v;
         }
         try g.destroy_future(future);
-        if (runs.can_fail()) {
-            const code = try g.code_in(ret, r.?);
-            const ok = try g.fresh("t");
-            try g.emit("{s} = icmp eq i16 {s}, 0", .{ ok, code });
-            const joined = try g.fresh("joined");
-            const discarded = try g.fresh("discarded");
-            const after = try g.fresh("taken");
-            try g.terminate("br i1 {s}, label {s}, label {s}", .{ ok, joined, discarded });
-            try g.label(joined);
-            try g.emit("call void @quill_join(ptr {s})", .{future});
-            try g.terminate("br label {s}", .{after});
-            try g.label(discarded);
-            try g.emit("call void @quill_discard(ptr {s})", .{future});
-            try g.terminate("br label {s}", .{after});
-            try g.label(after);
-        } else try g.emit("call void @quill_join(ptr {s})", .{future});
-        try g.emit("call void @quill_unfuture(ptr {s})", .{future});
+        const code = if (runs.can_fail()) try g.code_in(ret, r.?) else "0";
+        try g.emit("call void @quill_awaited(ptr {s}, i16 {s})", .{ future, code });
         return r;
     }
 
@@ -1473,17 +1460,22 @@ const Gen = struct {
         const point = try g.save_here();
         try g.wait(point, try g.must_wait(future), try g.fresh("ended"));
         try g.destroy_future(future);
-        try g.emit("call void @quill_discard(ptr {s})", .{future});
-        try g.emit("call void @quill_unfuture(ptr {s})", .{future});
+        try g.emit("call void @quill_end_started(ptr {s})", .{future});
         try g.terminate("br label %failing.next", .{});
     }
 
     fn destroy_future(g: *Gen, future: []const u8) Allocator.Error!void {
-        const at = try g.fresh("t");
-        try g.emit("{s} = getelementptr i8, ptr {s}, i64 {d}", .{ at, future, future_frame });
         const frame = try g.fresh("frame");
-        try g.emit("{s} = load ptr, ptr {s}", .{ frame, at });
+        try g.emit("{s} = call ptr @quill_ended_frame(ptr {s})", .{ frame, future });
+        const none = try g.fresh("t");
+        try g.emit("{s} = icmp eq ptr {s}, null", .{ none, frame });
+        const some = try g.fresh("frame.left");
+        const after = try g.fresh("frame.gone");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ none, after, some });
+        try g.label(some);
         try g.emit("call void @llvm.coro.destroy(ptr {s})", .{frame});
+        try g.terminate("br label {s}", .{after});
+        try g.label(after);
     }
 
     // The call a future runs: it hands its frame to the `Io` first, so the caller goes on, and the call
@@ -1776,7 +1768,7 @@ const Gen = struct {
             else => return null,
         } else return null;
         const f = g.find_fn(name) orelse return null;
-        if (!f.suspends() or f.body == null or f.snapshots() or f.undo() != null) return null;
+        if (!f.suspends() or f.body == null or f.snapshots() or f.undo() != null or f.futures) return null;
         if (f.can_fail() != (on_error == .propagate)) return null;
         if (declares != null and !same(declared, try g.ty_of_effects(f.returns) orelse return null)) return null;
 
@@ -2400,7 +2392,7 @@ const Gen = struct {
             try g.emit("{s} = insertvalue {s} zeroinitializer, i16 {s}, 1", .{ r, ret, code });
         }
         try g.emit("store {s} {s}, ptr {s}", .{ ret, r, g.ret_slot.? });
-        try g.terminate("br label {s}", .{if (g.self.?.starts) "%failing" else "%exit"});
+        try g.terminate("br label {s}", .{if (g.self.?.starts and g.self.?.suspends()) "%failing" else "%exit"});
     }
 
     fn caught_code(g: *Gen, name: []const u8) ?[]const u8 {

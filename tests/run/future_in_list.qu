@@ -1,0 +1,176 @@
+// exit: 0
+// As many calls as asked for can run at once, with their futures in a list. A function can start calls for
+// its caller, which has them from then on and ends them if it fails.
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+List = std.list.List;
+
+Report = struct {
+    count: i64 = 0,
+    total: i64 = 0,
+};
+
+fn work(io: Io, jobs: &Channel(i64), factor: i64) -> !i64: suspends {
+    total: i64 = 0;
+    while (try jobs.receive(io)) |j| {
+        std.io.sleep(io, 1000);
+        total += j * factor;
+    }
+    return total;
+}
+
+fn start(io: Io, jobs: &Channel(i64), factor: i64) -> [~std.io.Future(work), from<jobs>] {
+    return io.async(work, io, jobs, factor);
+}
+
+fn start_all(io: Io, gpa: Allocator, jobs: &Channel(i64), n: i64) -> ![List(~std.io.Future(work)), from<jobs>]: [suspends, std.heap.allocates] {
+    workers: List(~std.io.Future(work)) = try List(~std.io.Future(work)).init(gpa);
+    for (0..n) |i| {
+        try workers.append(gpa, start(io, jobs, 2));
+    }
+    return workers;
+}
+
+fn await_all(gpa: Allocator, workers: [List(~std.io.Future(work)), moves]) -> !i64: [suspends, std.heap.allocates] {
+    left: ~[]~std.io.Future(work) = try workers.take(gpa);
+    total: i64 = 0;
+    for (left) |w| {
+        total += try w.await();
+    }
+    gpa.free(left);
+    return total;
+}
+
+fn many(io: Io, gpa: Allocator, n: i64) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 4);
+    workers: List(~std.io.Future(work)) = try start_all(io, gpa, &jobs, n);
+    for (0..100) |i| {
+        try jobs.send(io, i);
+    }
+    jobs.close(io);
+    total: i64 = try await_all(gpa, workers);
+    jobs.deinit();
+    return total;
+}
+
+fn refused(io: Io) -> !void: suspends {
+    std.io.sleep(io, 100000);
+    return error.Refused;
+}
+
+// They only end when they're cancelled, since nothing is sent
+fn fails_with_many(io: Io, gpa: Allocator, jobs: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    workers: List(~std.io.Future(work)) = try start_all(io, gpa, jobs, 5);
+    try refused(io);
+    return try await_all(gpa, workers);
+}
+
+// One that was given back is ended with the rest
+fn fails_with_some_awaited(io: Io, gpa: Allocator, jobs: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    workers: List(~std.io.Future(work)) = try start_all(io, gpa, jobs, 3);
+    total: i64 = 0;
+    if (workers.pop()) |w| {
+        total += w.cancel() catch 5;
+    }
+    return total + try await_all(gpa, workers);
+}
+
+fn add_two(io: Io, gpa: Allocator, workers: &mut List(~std.io.Future(work)), jobs: [&Channel(i64), into<workers>]) -> !void: [suspends, std.heap.allocates] {
+    try workers.append(gpa, start(io, jobs, 1));
+    try workers.append(gpa, start(io, jobs, 1));
+}
+
+fn add_and_fail(io: Io, gpa: Allocator, workers: &mut List(~std.io.Future(work)), jobs: [&Channel(i64), into<workers>]) -> !void: [suspends, std.heap.allocates] {
+    try add_two(io, gpa, &mut workers, jobs);
+    return error.No;
+}
+
+// What a call that fails started is ended with it, and what its caller has goes on
+fn grows(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 4);
+    workers: List(~std.io.Future(work)) = try List(~std.io.Future(work)).init(gpa);
+    try add_two(io, gpa, &mut workers, &jobs);
+    add_and_fail(io, gpa, &mut workers, &jobs) catch {
+        try add_two(io, gpa, &mut workers, &jobs);
+    };
+    n: i64 = workers.len;
+    for (0..10) |i| {
+        try jobs.send(io, i);
+    }
+    jobs.close(io);
+    n = n * 100 + try await_all(gpa, workers);
+    jobs.deinit();
+    return n;
+}
+
+fn send_and_fail(io: Io, jobs: &Channel(i64)) -> !void: [suspends, std.heap.allocates] {
+    try jobs.send(io, 1000);
+    std.io.sleep(io, 3000000);
+    return error.No;
+}
+
+// A call the caller has now sees only what's delivered to the caller
+fn sees_nothing_undone(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 4);
+    w: ~std.io.Future(work) = try begun(io, &jobs);
+    x: ~std.io.Future(work) = try begun(io, &jobs);
+    send_and_fail(io, &jobs) catch {
+        try jobs.send(io, 1);
+    };
+    jobs.close(io);
+    n: i64 = try w.await() + try x.await();
+    jobs.deinit();
+    return n;
+}
+
+fn begun(io: Io, jobs: &Channel(i64)) -> ![~std.io.Future(work), from<jobs>]: suspends {
+    return start(io, jobs, 1);
+}
+
+fn count(io: Io, jobs: &Channel(i64), report: &mut Report) -> !void: suspends {
+    while (try jobs.receive(io)) |j| {
+        report.count += 1;
+        report.total += j;
+        std.io.sleep(io, 1000);
+    }
+}
+
+fn start_counting(io: Io, jobs: &Channel(i64), report: &mut Report) -> [~std.io.Future(count), from<jobs, report>] {
+    return io.async(count, io, jobs, &mut report);
+}
+
+// Each has a report of its own to change, and only that is kept from being read
+fn reports(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 4);
+    a: Report = .{};
+    b: Report = .{};
+    counting: List(~std.io.Future(count)) = try List(~std.io.Future(count)).init(gpa);
+    try counting.append(gpa, io.async(count, io, &jobs, &mut a));
+    try counting.append(gpa, start_counting(io, &jobs, &mut b));
+    for (0..10) |i| {
+        try jobs.send(io, i);
+    }
+    jobs.close(io);
+    left: ~[]~std.io.Future(count) = try counting.take(gpa);
+    for (left) |f| {
+        try f.await();
+    }
+    gpa.free(left);
+    jobs.deinit();
+    return (a.count + b.count) * 100 + a.total + b.total;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    if (try many(io, gpa, 1) + try many(io, gpa, 20) != 19800) {
+        return 1;
+    }
+    empty: Channel(i64) = try Channel(i64).init(gpa, 4);
+    n: i64 = fails_with_many(io, gpa, &empty) catch 10;
+    n += fails_with_some_awaited(io, gpa, &empty) catch 100;
+    empty.deinit();
+    if (n != 110) {
+        return 2;
+    }
+    return try grows(io, gpa) - 445 + try sees_nothing_undone(io, gpa) - 1 + try reports(io, gpa) - 1045;
+}
