@@ -1,0 +1,12 @@
+// error: can't replace `a` while `looks[].n` borrows it
+Look = struct {
+    n: &i64,
+};
+
+fn main() -> i64 {
+    a: i64 = 1;
+    b: i64 = 2;
+    looks: [2]Look = .{ .{ .n = &a }, .{ .n = &b } };
+    a = 3;
+    return looks[0].n.*;
+}

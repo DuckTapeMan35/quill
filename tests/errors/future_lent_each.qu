@@ -1,0 +1,21 @@
+// error: can't read `a` while `fs[]` can change it
+// errors: 1
+std = @import("std");
+Io = std.io.Io;
+
+fn bump(io: Io, n: &mut i64) -> void: suspends {
+    std.io.sleep(io, 1);
+    n.* += 1;
+}
+
+fn main(io: Io) -> i64: suspends {
+    a: i64 = 1;
+    b: i64 = 2;
+    fs: [2]~std.io.Future(bump) = .{ io.async(bump, io, &mut a), io.async(bump, io, &mut b) };
+    total: i64 = 0;
+    for (fs) |f| {
+        f.await();
+        total += a;
+    }
+    return total;
+}

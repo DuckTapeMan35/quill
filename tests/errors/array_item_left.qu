@@ -1,0 +1,13 @@
+// error: `q` may still be Live at exit, so it leaks
+std = @import("std");
+
+Bar = struct {
+    n: i64 = 0,
+};
+
+fn main(gpa: Allocator) -> !void: [std.heap.allocates] {
+    p: ~*Bar = try gpa.create(Bar);
+    q: ~*Bar = try gpa.create(Bar);
+    both: [2]~*Bar = .{ p, q };
+    gpa.destroy(p);
+}

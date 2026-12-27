@@ -3080,7 +3080,7 @@ const Lowerer = struct {
             .switch_expression,
             .if_expression,
             => {
-                _ = try l.given(out, l.text(node), node, null);
+                if (!try l.given(out, l.text(node), node, null)) try l.reads(out, node);
                 return .{ .value = l.text(node) };
             },
             .borrow_expression => {

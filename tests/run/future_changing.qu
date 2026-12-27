@@ -1,0 +1,121 @@
+// exit: 0
+// A started call can change what it's lent with `&mut`. What it changed is there once it's awaited, or put
+// back if it failed, and nothing else reads it meanwhile.
+std = @import("std");
+Io = std.io.Io;
+
+Report = struct {
+    count: i64 = 0,
+    total: i64 = 0,
+};
+
+Counting = struct {
+    report: &mut Report,
+    items: &[]i64,
+};
+
+fn count(io: Io, counting: Counting, most: i64) -> !void: suspends {
+    for (counting.items) |x| {
+        counting.report.count += 1;
+        counting.report.total += x;
+        std.io.sleep(io, 1000);
+        if (counting.report.count > most) {
+            return error.TooMany;
+        }
+    }
+}
+
+fn add(io: Io, n: &mut i64, by: i64) -> void: suspends {
+    before: i64 = n.*;
+    std.io.sleep(io, 100000);
+    n.* = before + by;
+}
+
+fn halves(io: Io, items: &[]i64) -> !i64: suspends {
+    first: Report = .{};
+    second: Report = .{};
+    a: ~std.io.Future(count) = io.async(count, io, .{ .report = &mut first, .items = items }, 100);
+    b: ~std.io.Future(count) = io.async(count, io, .{ .report = &mut second, .items = items }, 100);
+    try a.await();
+    try b.await();
+    return first.total + second.total + first.count + second.count;
+}
+
+fn put_back(io: Io, items: &[]i64) -> i64: suspends {
+    report: Report = .{ .count = 1, .total = 10 };
+    f: ~std.io.Future(count) = io.async(count, io, .{ .report = &mut report, .items = items }, 3);
+    std.io.sleep(io, 1);
+    f.await() catch {
+        report.total += 1;
+    };
+    return report.count * 100 + report.total;
+}
+
+// The next is started once the one before is awaited, so each sees what that one did
+fn in_turn(io: Io) -> i64: suspends {
+    n: i64 = 0;
+    f: ?~std.io.Future(add) = null;
+    for (0..5) |i| {
+        if (f) |g| {
+            g.await();
+        }
+        n += 10;
+        f = io.async(add, io, &mut n, i);
+    }
+    if (f) |g| {
+        g.await();
+    }
+    return n;
+}
+
+fn each(io: Io) -> i64: suspends {
+    a: i64 = 1;
+    b: i64 = 2;
+    f: ~std.io.Future(add) = io.async(add, io, &mut a, 1);
+    g: ~std.io.Future(add) = io.async(add, io, &mut b, 1);
+    both: [2]~std.io.Future(add) = .{ f, g };
+    for (both) |h| {
+        h.await();
+    }
+    return a * 10 + b;
+}
+
+fn filled(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    bytes: ~[]u8 = try gpa.dupe(u8, "abc");
+    std.io.sleep(io, 1000);
+    n: i64 = bytes.len;
+    gpa.free(bytes);
+    return n;
+}
+
+// Its allocator changes the arena, one call at a time, so the caller can go on using it
+fn one_arena(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    arena: std.heap.Arena = try std.heap.Arena.init(gpa);
+    a: Allocator = arena.allocator();
+    f: ~std.io.Future(filled) = io.async(filled, io, a);
+    g: ~std.io.Future(filled) = io.async(filled, io, a);
+    bytes: ~[]u8 = try a.dupe(u8, "abcd");
+    n: i64 = bytes.len;
+    a.free(bytes);
+    n += try f.await();
+    n += try g.await();
+    arena.deinit();
+    return n;
+}
+
+fn add_then_fail(io: Io, n: &mut i64) -> !void: suspends {
+    n.* += 1;
+    f: ~std.io.Future(add) = io.async(add, io, &mut n, 5);
+    std.io.sleep(io, 1000000);
+    return error.No;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    items: [4]i64 = .{ 1, 2, 3, 4 };
+    n: i64 = 7;
+    add_then_fail(io, &mut n) catch {
+        n += 1;
+    };
+    n += try one_arena(io, gpa);
+    return n - 18 + try halves(io, &items) - 28 + put_back(io, &items) - 111 + in_turn(io) - 60 + each(io) - 23;
+}

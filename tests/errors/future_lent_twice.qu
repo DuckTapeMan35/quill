@@ -1,0 +1,18 @@
+// error: can't pass `&mut n` to `std.io.Io.async(bump)` while `f` borrows it
+// errors: 1
+std = @import("std");
+Io = std.io.Io;
+
+fn bump(io: Io, n: &mut i64) -> void: suspends {
+    std.io.sleep(io, 1);
+    n.* += 1;
+}
+
+fn main(io: Io) -> i64: suspends {
+    n: i64 = 0;
+    f: ~std.io.Future(bump) = io.async(bump, io, &mut n);
+    g: ~std.io.Future(bump) = io.async(bump, io, &mut n);
+    f.await();
+    g.await();
+    return n;
+}

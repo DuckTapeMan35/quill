@@ -1,4 +1,5 @@
-// error: `bump` can change what `n` borrows, and a call that runs on its own can't be lent anything with `&mut`
+// error: can't read `n` while `f` can change it
+// errors: 1
 std = @import("std");
 Io = std.io.Io;
 
@@ -10,7 +11,7 @@ fn bump(io: Io, n: &mut i64) -> void: suspends {
 fn main(io: Io) -> i64: suspends {
     n: i64 = 0;
     f: ~std.io.Future(bump) = io.async(bump, io, &mut n);
-    std.io.sleep(io, 1);
+    m: i64 = n + 1;
     f.await();
-    return n;
+    return m + n;
 }

@@ -25,6 +25,7 @@ const future_type = "std.io.Future(";
 // with these names, which can't be written
 const lent_field = ".lent as ";
 const held_field = ".held by ";
+const changed_field = ".changed as "; // either, with `&mut`
 
 pub const Diagnostic = struct {
     where: []const u8, // "fn caller", "struct Bar"
@@ -119,9 +120,18 @@ const Paths = []const Env;
 // it doesn't outlive the arena; writing through it changes nothing else
 const LocalRef = struct { kind: Arg.Kind, targets: []const []const u8, fresh: bool = false };
 
+const LocalRefs = std.array_hash_map.String(LocalRef);
+
 const Rebinding = struct { name: []const u8, keeps: bool };
 
-const LoopExits = struct { breaks: Paths = &.{}, continues: Paths = &.{}, takes: []const []const u8 = &.{} };
+const LoopExits = struct {
+    breaks: Paths = &.{},
+    continues: Paths = &.{},
+    takes: []const []const u8 = &.{},
+    // What's borrowed there
+    break_refs: LocalRefs = .empty,
+    continue_refs: LocalRefs = .empty,
+};
 
 const Link = struct {
     name: []const u8,
@@ -163,6 +173,10 @@ fn is_under(k: []const u8, x: []const u8) bool {
     // What `files.pop()` gives is a value of its own, not part of `files`
     return k.len > x.len and std.mem.startsWith(u8, k, x) and (k[x.len] == '.' or k[x.len] == '[') and
         std.mem.indexOfScalar(u8, k[x.len..], '(') == null;
+}
+
+fn has_items(x: []const u8) bool {
+    return std.mem.find(u8, x, "[]") != null;
 }
 
 fn overlaps(a: []const u8, b: []const u8) bool {
@@ -267,7 +281,7 @@ const Checker = struct {
     fns: []const FnDecl,
     self: *const FnDecl,
     diagnostics: *std.ArrayList(Diagnostic),
-    local_refs: std.array_hash_map.String(LocalRef) = .empty,
+    local_refs: LocalRefs = .empty,
     unwritten: std.array_hash_map.String([]const Effect) = .empty, // what captures and calls give, by name
     here: Paths = &.{}, // every path reaching the statement being checked
     remaining: std.ArrayList([]const Stmt) = .empty, // per enclosing block, from the statement being checked on
@@ -563,6 +577,7 @@ const Checker = struct {
             },
             // On the path where `x` is null, nothing in it needs consuming
             .none => |x| {
+                c.end_loans(x);
                 if ((try c.keys(env, x, false)).len > 0) {
                     try c.consume(&env, x, .null);
                 } else if (try c.effects_of(x)) |effects| for (try c.leaves(effects, x)) |k| {
@@ -701,6 +716,11 @@ const Checker = struct {
                         "a loop that takes owned items must run to the end",
                     );
                 };
+                const refs = if (s == .loop_break) &exits.break_refs else &exits.continue_refs;
+                const now = try c.local_refs.clone(c.arena);
+                try c.join_refs(refs.*);
+                refs.* = c.local_refs;
+                c.local_refs = now;
                 const slot = if (s == .loop_break) &exits.breaks else &exits.continues;
                 slot.* = try c.merge(slot.*, try c.one(env));
                 return &.{};
@@ -807,6 +827,7 @@ const Checker = struct {
             return c.bind_all(env.*, cp.name, kind, if (kind == .ref) try c.held_by(items) else &.{items});
         }
         if (cp.kind == .value) {
+            try c.check_loans(cp.source, false, try c.print("take the items of `{s}`", .{cp.source}));
             try c.require_live(env.*, items, try c.print("taking an item of `{s}`", .{cp.source}));
             const owned = try c.keys(env.*, items, false);
             if (owned.len == 0 and c.ref_kind(cp.source) != null) if (try c.effects_of(items)) |effects| {
@@ -828,7 +849,10 @@ const Checker = struct {
             );
         }
         if (c.ref_kind(cp.source) == null) try c.require_live(env.*, cp.source, "lending its items");
-        try c.check_loans(cp.source, exclusive, try c.print("lend the items of `{s}` with `&mut`", .{cp.source}));
+        try c.check_loans(cp.source, exclusive, try c.print(
+            "lend the items of `{s}` with `{s}`",
+            .{ cp.source, if (exclusive) "&mut" else "&" },
+        ));
         if (exclusive) try c.change(env, cp.source);
         try c.bind(env.*, cp.name, cp.kind, cp.source);
     }
@@ -838,7 +862,7 @@ const Checker = struct {
     fn forget_refs(c: *Checker, env: Env, x: []const u8) void {
         if (rebinds(env, x)) |r| if (r.keeps) return;
         // Each item of `.{ &a, &b }` adds to what `x[]` may point at
-        if (std.mem.endsWith(u8, x, "[]")) return;
+        if (has_items(x)) return;
         var i: usize = 0;
         while (i < c.local_refs.count()) {
             if (is_under(c.local_refs.keys()[i], x)) c.local_refs.swapRemoveAt(i) else i += 1;
@@ -882,7 +906,8 @@ const Checker = struct {
 
     fn bind_all(c: *Checker, env: Env, name: []const u8, kind: Arg.Kind, targets: []const []const u8) Allocator.Error!void {
         try c.check_kept_here(name, targets);
-        const adds = std.mem.endsWith(u8, name, "[]") or if (rebinds(env, name)) |r| r.keeps else false;
+        // What one item borrows is added to what the others do
+        const adds = has_items(name) or if (rebinds(env, name)) |r| r.keeps else false;
         if (adds and c.local_refs.contains(name)) return c.add_targets(name, kind, targets);
         try c.local_refs.put(c.arena, name, .{
             .kind = kind,
@@ -891,7 +916,7 @@ const Checker = struct {
     }
 
     // After either of two paths, a reference may point at what it does after one or the other
-    fn join_refs(c: *Checker, other: std.array_hash_map.String(LocalRef)) Allocator.Error!void {
+    fn join_refs(c: *Checker, other: LocalRefs) Allocator.Error!void {
         var it = other.iterator();
         while (it.next()) |e| {
             const entry = try c.local_refs.getOrPut(c.arena, e.key_ptr.*);
@@ -1159,14 +1184,19 @@ const Checker = struct {
     fn check_loop(c: *Checker, entry: Env, l: Stmt.Loop) Allocator.Error!Paths {
         const was_muted = c.muted;
         c.muted = true;
+        const refs = try c.local_refs.clone(c.arena);
         var top = try c.one(entry);
         while (true) {
             const next = try c.merge(top, (try c.loop_pass(top, l, entry)).next);
+            // No pass may have run yet, or the one before may have left what it borrowed
+            try c.join_refs(refs);
             if (same_paths(next, top)) break;
             top = next;
         }
         c.muted = was_muted;
         const pass = try c.loop_pass(top, l, entry);
+        try c.join_refs(refs);
+        try c.join_refs(pass.break_refs);
         // The loop ends when the condition is false, or at a `break`
         const exits = try c.merge(pass.tested, pass.broken);
         var out: std.ArrayList(Env) = .empty;
@@ -1179,7 +1209,7 @@ const Checker = struct {
         return out.items;
     }
 
-    const Pass = struct { tested: Paths, next: Paths, broken: Paths };
+    const Pass = struct { tested: Paths, next: Paths, broken: Paths, break_refs: LocalRefs };
 
     // `continue` goes on to the next pass like the end of the body does
     fn loop_pass(c: *Checker, top: Paths, l: Stmt.Loop, entry: Env) Allocator.Error!Pass {
@@ -1187,10 +1217,12 @@ const Checker = struct {
         const tested = try c.check_block(top, l.condition);
         const end = try c.check_block(tested, l.body);
         const exits = c.loops.pop().?;
+        try c.join_refs(exits.continue_refs);
         return .{
             .tested = tested,
             .next = try c.leave_body(try c.merge(end, exits.continues), entry),
             .broken = try c.leave_body(exits.breaks, entry),
+            .break_refs = exits.break_refs,
         };
     }
 
@@ -1264,7 +1296,7 @@ const Checker = struct {
                 try env.put(c.arena, try c.print("{s}[]", .{x}), .just(.undefined));
             };
             if (callee) |f| if (f.builtin) |b| switch (b) {
-                .start, .concurrent => |name| if (f.params.len == call.args.len) try c.lend_started(env, x, name, f, call),
+                .start, .concurrent => if (f.params.len == call.args.len) try c.lend_started(env, x, f, call),
                 .await_call, .cancel => |name| try c.lend_awaited(env, x, name, call.args[0].name()),
                 else => {},
             };
@@ -1285,6 +1317,9 @@ const Checker = struct {
             };
         }
         env.rebinding = null;
+        if (callee) |f| if (f.builtin) |b| if ((b == .await_call or b == .cancel) and call.args.len == 1) {
+            for (try c.group(written_before, call.args[0].name())) |k| c.end_loans(k);
+        };
         if (callee) |f| if (f.params.len == call.args.len) for (f.params, call.args) |p, a| {
             const into = find_effect(p.effects, "into") orelse continue;
             for (f.params, call.args) |q, holder| {
@@ -1303,7 +1338,9 @@ const Checker = struct {
                 return c.one(env);
             },
             .handle => |handler| {
+                const refs = try c.local_refs.clone(c.arena);
                 const after_handler = try c.check_block(try c.one(before), handler);
+                try c.join_refs(refs);
                 if (declares) |x| if (after_handler.len > 0) {
                     try c.report(
                         try c.print("the `catch` block for `{s}` must leave the function", .{x}),
@@ -1352,24 +1389,30 @@ const Checker = struct {
         }
     }
 
-    // `f = io.async(g, ...)`: what `g` is lent, or what it's given holds, is borrowed until `f` is awaited.
-    // Reading isn't checked against loans, so nothing can be changed by a call running alongside.
-    fn lend_started(c: *Checker, env: Env, f: []const u8, name: []const u8, start: *const FnDecl, call: Call) Allocator.Error!void {
+    // `f = io.async(g, ...)`: what `g` is lent, or what it's given holds, is borrowed until `f` is awaited
+    fn lend_started(c: *Checker, env: Env, f: []const u8, start: *const FnDecl, call: Call) Allocator.Error!void {
         for (start.params, call.args) |p, a| {
-            for (try c.ref_fields(p.effects, p.name)) |r| {
-                if (r.kind != .ref_mut) continue;
-                try c.report(
-                    try c.print("`{s}` can change what `{s}` borrows, and a call that runs on its own can't be lent anything with `&mut`", .{
-                        name,
-                        r.path,
-                    }),
-                    "return what it makes, and change this once it's awaited",
-                );
-                break;
-            }
             const given = try c.may_be_kept(a, p);
-            if (given.itself.len > 0) try c.bind_all(env, try c.print("{s}{s}{s}", .{ f, lent_field, p.name }), .ref, given.itself);
-            if (given.held.len > 0) try c.bind_all(env, try c.print("{s}{s}{s}", .{ f, held_field, p.name }), .ref, given.held);
+            var changed: []const []const u8 = if (param_kind(p) == .ref_mut) given.itself else &.{};
+            for (given.held) |h| {
+                if (c.kind_of_ref(h) == .ref_mut) changed = try joined(c.arena, changed, &.{h});
+            }
+            for ([_][]const u8{
+                lent_field,
+                held_field,
+                changed_field,
+            }, [_][]const []const u8{
+                given.itself,
+                given.held,
+                changed,
+            }) |field, targets| {
+                if (targets.len > 0) try c.bind_all(
+                    env,
+                    try c.print("{s}{s}{s}", .{ f, field, p.name }),
+                    .ref,
+                    targets,
+                );
+            }
         }
     }
 
@@ -1389,6 +1432,22 @@ const Checker = struct {
             r.kind,
             targets,
         );
+    }
+
+    // Once the future `f` is awaited, or is null, its call has ended
+    fn end_loans(c: *Checker, f: []const u8) void {
+        var i: usize = 0;
+        while (i < c.local_refs.count()) {
+            const k = c.local_refs.keys()[i];
+            const rest = if (is_under(k, f)) k[f.len..] else "";
+            for ([_][]const u8{ lent_field, held_field, changed_field }) |field| {
+                if (std.mem.startsWith(u8, rest, field)) break;
+            } else {
+                i += 1;
+                continue;
+            }
+            c.local_refs.swapRemoveAt(i);
+        }
     }
 
     // A call that fails ends the ones it started and hasn't awaited, which waits for them. What the failing
@@ -1482,6 +1541,8 @@ const Checker = struct {
                     } else if (std.mem.eql(u8, effect, "moves")) {
                         try c.consume(env, x, .moved);
                     } else try c.change(env, x);
+                } else if (held == null and !computed(x)) {
+                    try c.require_live(env.*, x, try c.print("passing it to `{s}`", .{callee.name}));
                 },
                 // Untracked values, like an i64, have nothing to check
                 .ref, .ref_mut => if (held == null) {
@@ -1558,7 +1619,7 @@ const Checker = struct {
     }
 
     fn check_loans(c: *Checker, path: []const u8, exclusive: bool, op: []const u8) Allocator.Error!void {
-        if (!exclusive) return;
+        if (!exclusive) return c.check_changing(path, op);
         const x = root(path);
         var it = c.local_refs.iterator();
         while (it.next()) |entry| {
@@ -1573,6 +1634,18 @@ const Checker = struct {
             );
         }
         try c.check_through(path, op);
+    }
+
+    // Reading is only kept from what a call running alongside can change
+    fn check_changing(c: *Checker, path: []const u8, op: []const u8) Allocator.Error!void {
+        for (c.local_refs.keys()) |r| {
+            if (std.mem.find(u8, r, changed_field) == null) continue;
+            if (!try c.borrows_from(r, root(path)) or !c.used_from_here(r)) continue;
+            return c.report(
+                try c.print("can't {s} while `{s}` can change it", .{ op, short_name(r) }),
+                try c.print("await `{s}` first", .{short_name(r)}),
+            );
+        }
     }
 
     // `u: ~File = t;` makes `u` and `t` the same file, so what borrows `t` borrows `u`
@@ -1682,6 +1755,8 @@ const Checker = struct {
                     link.name
                 else
                     continue;
+                // `ps[]` is both `p` and `q` after `ps = .{ p, q };`, but `p` isn't `q`
+                if (has_items(m) and !has_items(x) and !has_items(other)) continue;
                 if (!contains(members.items, other)) try members.append(c.arena, other);
             }
         }
@@ -2392,15 +2467,9 @@ fn same_items(a: []const u8, b: []const u8) bool {
 
 // `l.buffer[]` is how a list keeps its items, so it's shown as `l`
 fn short_name(path: []const u8) []const u8 {
-    const x = path[0 .. std.mem.find(
-        u8,
-        path,
-        lent_field,
-    ) orelse std.mem.find(
-        u8,
-        path,
-        held_field,
-    ) orelse path.len];
+    const x = for ([_][]const u8{ lent_field, held_field, changed_field }) |field| {
+        if (std.mem.find(u8, path, field)) |i| break path[0..i];
+    } else path;
     const items = std.mem.indexOf(u8, x, "[]") orelse return x;
     if (root(x).len == x.len) return x;
     return x[0 .. std.mem.lastIndexOfScalar(u8, x[0..items], '.') orelse return x];

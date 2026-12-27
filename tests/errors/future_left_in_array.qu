@@ -1,0 +1,14 @@
+// error: `g` may still be Live at exit, so it leaks
+std = @import("std");
+Io = std.io.Io;
+
+fn slow(io: Io) -> void: suspends {
+    std.io.sleep(io, 1);
+}
+
+fn main(io: Io) -> void: suspends {
+    f: ~std.io.Future(slow) = io.async(slow, io);
+    g: ~std.io.Future(slow) = io.async(slow, io);
+    fs: [2]~std.io.Future(slow) = .{ f, g };
+    f.await();
+}

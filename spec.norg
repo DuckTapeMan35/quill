@@ -300,15 +300,17 @@
   - An owned value can't be passed twice in one call.
   - Every owned local must be freed or returned on every success path, or it leaks.
   - `c: own<Bar> = b;` doesn't move `b`: `b` and `c` *share* one value, with one obligation between them.
-    - Reading through any holder is fine.
-    - Freeing or returning through one holder does it for all of them.
-    - Writing through one holder (setting a field, taking `&mut`, passing it to `keeps`) leaves the
-      others Changed, and they can't be used after that.
-    - Replacing a holder (`b = ...;`) leaves the old value with the others. If none of them may still be
-      Live, the old value leaks.
-    - A value leaks only if no holder consumes it, and it's reported once however many hold it.
-    - Which holders share is tracked per path, so a holder replaced in one branch still shares on the
-      other.
+  - Reading through any holder is fine.
+  - Freeing or returning through one holder does it for all of them.
+  - Writing through one holder (setting a field, taking `&mut`, passing it to `keeps`) leaves the
+    others Changed, and they can't be used after that.
+  - Replacing a holder (`b = ...;`) leaves the old value with the others. If none of them may still be
+    Live, the old value leaks.
+  - A value leaks only if no holder consumes it, and it's reported once however many hold it.
+  - Which holders share is tracked per path, so a holder replaced in one branch still shares on the
+    other.
+  - After `both = .{ p, q };`, consuming `both` consumes `p` and `q`, and consuming `p` leaves `q` to
+    be consumed by itself.
   - What a reference reaches stays its owner's: it can't be taken out (`d: own<*Bytes> = h.data;` with
     `h: &Handle`) or replaced (`h.data = d;` through `&mut`), since nothing could free the old value.
     A value given to what a `&mut` reaches is moved there, and becomes its owner's.
@@ -785,9 +787,10 @@
   - A started call can be lent anything with `&`, and can be given values that hold `&`s, like an
     arena's allocator. The future borrows all of it, so none of it can be written, moved or freed until
     the future is awaited. What `await` gives borrows from what the function's `from<...>` names.
-  - A started call can't be lent anything with `&mut`, by itself or inside a value: reading isn't
-    checked against borrows, so the caller could read what's being written. It returns what it makes
-    instead.
+  - What it's lent with `&mut`, by itself or inside a value, it can change while its caller goes on, so
+    until the future is awaited it can't be read either. This is the only borrow that keeps from
+    reading. An allocator is the exception: calls take turns using one, so an arena's can be shared.
+    A call that fails leaves what it was lent as it was.
   - Not built yet: returning a future, giving one to another function, and keeping one in a struct. It
     can be in an array or be null.
 
