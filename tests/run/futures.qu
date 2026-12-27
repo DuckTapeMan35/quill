@@ -27,11 +27,10 @@ fn checked(io: Io, n: i64) -> !i64: suspends {
     return n;
 }
 
-// A failure while another call runs on its own couldn't undo that call, so each is waited for first
 fn concurrently(io: Io) -> !i64: suspends {
     big: ~std.io.Future(checked) = try io.concurrent(checked, io, 9);
-    x: i64 = big.await() catch 7;
     small: ~std.io.Future(checked) = try io.concurrent(checked, io, 3);
+    x: i64 = big.await() catch 7;
     return x + try small.cancel();
 }
 

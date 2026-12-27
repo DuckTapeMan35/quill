@@ -1,0 +1,96 @@
+// exit: 0
+// Calls started on their own can share what they're lent with `&`: several take from one channel, two ask
+// and answer each other over streams, and what one returns can borrow from what it was lent
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+Stream = std.io.Stream;
+
+fn produce(io: Io, jobs: &Channel(i64), n: i64) -> !void: [suspends, std.heap.allocates] {
+    for (0..n) |i| {
+        try jobs.send(io, i);
+    }
+    jobs.close(io);
+}
+
+fn consume(io: Io, jobs: &Channel(i64)) -> !i64: suspends {
+    total: i64 = 0;
+    while (try jobs.receive(io)) |j| {
+        std.io.sleep(io, 10000);
+        total += j;
+    }
+    return total;
+}
+
+fn shared(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 4);
+    p: ~std.io.Future(produce) = io.async(produce, io, &jobs, 100);
+    a: ~std.io.Future(consume) = io.async(consume, io, &jobs);
+    b: ~std.io.Future(consume) = io.async(consume, io, &jobs);
+    c: ~std.io.Future(consume) = io.async(consume, io, &jobs);
+    total: i64 = try a.await();
+    total += try b.await();
+    total += try c.await();
+    try p.await();
+    jobs.deinit();
+    return total;
+}
+
+fn ask(io: Io, questions: &Stream(i64), answers: &Stream(i64)) -> $i64: [suspends, std.heap.allocates] {
+    n: i64 = 1;
+    for (0..10) |i| {
+        try questions.send(io, n);
+        n = try answers.receive(io) orelse 0;
+    }
+    questions.close(io);
+    return n;
+}
+
+fn answer(io: Io, questions: &Stream(i64), answers: &Stream(i64)) -> $void: [suspends, std.heap.allocates] {
+    while (try questions.receive(io)) |q| {
+        try answers.send(io, q * 2);
+    }
+}
+
+fn asked(io: Io, gpa: Allocator) -> $i64: [suspends, std.heap.allocates] {
+    questions: Stream(i64) = try Stream(i64).init(gpa, 1);
+    answers: Stream(i64) = try Stream(i64).init(gpa, 1);
+    a: ~std.io.Future(answer) = try io.concurrent(answer, io, &questions, &answers);
+    n: i64 = try ask(io, &questions, &answers);
+    try a.await();
+    questions.deinit();
+    answers.deinit();
+    return n;
+}
+
+fn larger(io: Io, a: &i64, b: &i64) -> [&i64, from<a, b>]: suspends {
+    std.io.sleep(io, 1000);
+    if (a.* > b.*) {
+        return a;
+    }
+    return b;
+}
+
+fn borrowed(io: Io) -> i64: suspends {
+    x: i64 = 3;
+    y: i64 = 4;
+    f: ~std.io.Future(larger) = io.async(larger, io, &x, &y);
+    std.io.sleep(io, 1000);
+    r: &i64 = f.await();
+    n: i64 = r.*;
+    y = 1;
+    return n + y;
+}
+
+fn main(gpa: Allocator, io: Io) -> $i64: [suspends, std.heap.allocates] {
+    if (try shared(io, gpa) != 4950) {
+        return 1;
+    }
+    if (borrowed(io) != 5) {
+        return 2;
+    }
+    if (try asked(io, gpa) != 1024) {
+        return 3;
+    }
+    return 0;
+}

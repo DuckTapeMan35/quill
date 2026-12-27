@@ -537,7 +537,7 @@ const Lowerer = struct {
                 try l.unstartable.put(l.arena, made_name, {});
                 return made_name;
             };
-            return try l.future_of(node, f);
+            return try l.future_of(f);
         }
         const decl = l.type_fns.get(name) orelse {
             try l.report(node, try std.fmt.allocPrint(l.arena, "`{s}` isn't a function that makes a type", .{name}));
@@ -2936,30 +2936,11 @@ const Lowerer = struct {
     }
 
     // What `io.async(f, ...)` gives: an owned handle to the call, which `await` or `cancel` consumes,
-    // giving what `f` returns. The call runs with nothing lent to it, so it borrows nothing while it runs.
-    fn future_of(l: *Lowerer, node: ts.Node, f: []const u8) Allocator.Error![]const u8 {
+    // giving what `f` returns
+    fn future_of(l: *Lowerer, f: []const u8) Allocator.Error![]const u8 {
         const name = try std.fmt.allocPrint(l.arena, "{s}({s})", .{ future_type, f });
         if (l.types.contains(name)) return name;
         const sig = l.signatures.get(f).?;
-        // Reported once, and the future is still made so its uses aren't reported too
-        lent: for (sig.params) |p| for (p.effects) |e| {
-            // Static data is there for the whole run, so it can be lent to anything
-            if (eql(e.name, "ref") or eql(e.name, "refmut") or eql(e.name, "keeps")) {
-                try l.report(node, try std.fmt.allocPrint(
-                    l.arena,
-                    "`{s}` is lent `{s}`, and a call that runs on its own can't be lent anything yet",
-                    .{ f, p.name },
-                ));
-                break :lent;
-            }
-        };
-        if (sig.is_irrevocable()) {
-            try l.report(node, try std.fmt.allocPrint(
-                l.arena,
-                "`{s}` is irrevocable, and a call that runs on its own can't be yet",
-                .{f},
-            ));
-        }
         try l.types.put(l.arena, name, {});
         try l.always_owned.put(l.arena, name, {});
         try l.futures.append(l.arena, .{
@@ -3009,12 +2990,13 @@ const Lowerer = struct {
             return null;
         };
         const f = try l.started_function(first, l.modules.text(first)) orelse return null;
-        const future = try l.future_of(first, f);
+        const future = try l.future_of(f);
         const sig = l.signatures.get(f).?;
         const concurrent = eql(method, "concurrent");
         const name = try std.fmt.allocPrint(l.arena, "{s}.{s}({s})", .{ io_type, method, f });
         var effects: std.ArrayList(Effect) = .empty;
         if (concurrent) try effects.append(l.arena, .{ .name = "fails" });
+        if (sig.is_irrevocable() and !sig.has_call_effect("io")) try effects.append(l.arena, .{ .name = "io" });
         for (sig.effects) |e| {
             if (eql_any(e.name, &.{ "fails", "irrevocable", "suspends", "snapshot", "undo", "effect" })) continue;
             try effects.append(l.arena, e);

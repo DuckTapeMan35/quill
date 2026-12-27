@@ -1,0 +1,16 @@
+// error: can't replace `n` while `f` borrows it
+// errors: 1
+std = @import("std");
+Io = std.io.Io;
+
+fn both(io: Io, a: &i64, b: &i64) -> i64: suspends {
+    std.io.sleep(io, 1);
+    return a.* + b.*;
+}
+
+fn main(io: Io) -> i64: suspends {
+    n: i64 = 1;
+    f: ~std.io.Future(both) = io.async(both, io, &n, &n);
+    n = 2;
+    return f.await();
+}

@@ -1,14 +1,14 @@
-// error: `sent` is irrevocable, and a call that runs on its own can't be yet
+// error: `run` can fail after `std.io.Io.async(sent)` has done `io`
 std = @import("std");
 Io = std.io.Io;
 
-fn sent(io: Io) -> $void: [suspends, std.io.stdout, io] {
+fn sent(io: Io) -> $void: [suspends, std.io.stdout] {
     std.io.sleep(io, 1);
     std.io.print("sent");
 }
 
-fn main(io: Io) -> void: [suspends, std.io.stdout, io] {
+fn run(io: Io) -> !void: [suspends, std.io.stdout, io] {
     f: ~std.io.Future(sent) = io.async(sent, io);
     std.io.sleep(io, 1);
-    f.await();
+    try f.await();
 }

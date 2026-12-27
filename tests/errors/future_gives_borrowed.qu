@@ -1,0 +1,20 @@
+// error: can't replace `b` while `r` borrows it
+// errors: 1
+std = @import("std");
+Io = std.io.Io;
+
+fn second(io: Io, a: &i64, b: &i64) -> [&i64, from<b>]: suspends {
+    std.io.sleep(io, 1);
+    return b;
+}
+
+fn main(io: Io) -> i64: suspends {
+    a: i64 = 1;
+    b: i64 = 2;
+    f: ~std.io.Future(second) = io.async(second, io, &a, &b);
+    std.io.sleep(io, 1);
+    r: &i64 = f.await();
+    a = 3;
+    b = 4;
+    return r.* + a;
+}

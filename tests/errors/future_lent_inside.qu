@@ -1,0 +1,20 @@
+// error: `bump` can change what `counter.n` borrows
+std = @import("std");
+Io = std.io.Io;
+
+Counter = struct {
+    n: &mut i64,
+};
+
+fn bump(io: Io, counter: Counter) -> void: suspends {
+    std.io.sleep(io, 1);
+    counter.n.* += 1;
+}
+
+fn main(io: Io) -> i64: suspends {
+    n: i64 = 0;
+    f: ~std.io.Future(bump) = io.async(bump, io, .{ .n = &mut n });
+    std.io.sleep(io, 1);
+    f.await();
+    return n;
+}

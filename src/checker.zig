@@ -20,6 +20,12 @@ const FnDecl = syntax.FnDecl;
 const StructDecl = syntax.StructDecl;
 const StateSet = states.StateSet;
 
+const future_type = "std.io.Future(";
+// What a started call is given for `n`, and what that holds, is borrowed by its future as if by fields
+// with these names, which can't be written
+const lent_field = ".lent as ";
+const held_field = ".held by ";
+
 pub const Diagnostic = struct {
     where: []const u8, // "fn caller", "struct Bar"
     message: []const u8,
@@ -136,8 +142,6 @@ fn find_effect(effects: []const Effect, name: []const u8) ?Effect {
     }
     return null;
 }
-
-const future_type = "std.io.Future(";
 
 fn computed(name: []const u8) bool {
     return std.mem.indexOfScalar(u8, name, '(') == null and std.mem.indexOfAny(u8, name, " +-/%<>=!|") != null;
@@ -416,6 +420,8 @@ const Checker = struct {
 
     fn check_signature(c: *Checker) Allocator.Error!void {
         const f = c.self;
+        // What `await` gives borrows as the function started says
+        if (f.builtin) |b| if (b == .await_call or b == .cancel) return;
         const refs = try c.ref_fields(f.returns, "result");
         if (refs.len == 0) return;
         var kind: Arg.Kind = .ref;
@@ -1257,6 +1263,11 @@ const Checker = struct {
             if (callee) |f| if (f.builtin) |b| if (b == .alloc and !std.mem.eql(u8, call.args[1].name(), "0")) {
                 try env.put(c.arena, try c.print("{s}[]", .{x}), .just(.undefined));
             };
+            if (callee) |f| if (f.builtin) |b| switch (b) {
+                .start, .concurrent => |name| if (f.params.len == call.args.len) try c.lend_started(env, x, name, f, call),
+                .await_call, .cancel => |name| try c.lend_awaited(env, x, name, call.args[0].name()),
+                else => {},
+            };
             if (callee) |f| if (f.params.len == call.args.len) {
                 const from = try lenders(c.arena, f);
                 var targets: []const []const u8 = &.{};
@@ -1341,9 +1352,49 @@ const Checker = struct {
         }
     }
 
-    // A call started with `io.async` and still running when this one fails couldn't be undone with it.
-    // What the failing call would have declared isn't there when it fails.
+    // `f = io.async(g, ...)`: what `g` is lent, or what it's given holds, is borrowed until `f` is awaited.
+    // Reading isn't checked against loans, so nothing can be changed by a call running alongside.
+    fn lend_started(c: *Checker, env: Env, f: []const u8, name: []const u8, start: *const FnDecl, call: Call) Allocator.Error!void {
+        for (start.params, call.args) |p, a| {
+            for (try c.ref_fields(p.effects, p.name)) |r| {
+                if (r.kind != .ref_mut) continue;
+                try c.report(
+                    try c.print("`{s}` can change what `{s}` borrows, and a call that runs on its own can't be lent anything with `&mut`", .{
+                        name,
+                        r.path,
+                    }),
+                    "return what it makes, and change this once it's awaited",
+                );
+                break;
+            }
+            const given = try c.may_be_kept(a, p);
+            if (given.itself.len > 0) try c.bind_all(env, try c.print("{s}{s}{s}", .{ f, lent_field, p.name }), .ref, given.itself);
+            if (given.held.len > 0) try c.bind_all(env, try c.print("{s}{s}{s}", .{ f, held_field, p.name }), .ref, given.held);
+        }
+    }
+
+    // `x = f.await()`: `x` borrows what `g` says it does, from what `g` was given
+    fn lend_awaited(c: *Checker, env: Env, x: []const u8, name: []const u8, f: []const u8) Allocator.Error!void {
+        const started = c.find_fn(name) orelse return;
+        var targets: []const []const u8 = &.{};
+        for (try lenders(c.arena, started)) |l| {
+            const p = started.params[l.param];
+            const held = l.held or param_kind(p) == .value;
+            const lent = c.local_refs.get(try c.print("{s}{s}{s}", .{ f, if (held) held_field else lent_field, p.name })) orelse continue;
+            targets = try joined(c.arena, targets, lent.targets);
+        }
+        if (targets.len > 0) for (try c.ref_fields(started.returns, x)) |r| try c.bind_all(
+            env,
+            r.path,
+            r.kind,
+            targets,
+        );
+    }
+
+    // A call that fails ends the ones it started and hasn't awaited, which waits for them. What the failing
+    // call would have declared isn't there when it fails.
     fn check_running(c: *Checker, env: Env, how: []const u8, declared: ?[]const u8) Allocator.Error!void {
+        if (c.self.suspends()) return;
         for (env.keys()) |k| {
             if (declared) |x| if (std.mem.eql(u8, k, x)) continue;
             if (!env.get(k).?.set.contains(.live)) continue;
@@ -1351,8 +1402,13 @@ const Checker = struct {
             const owned = find_effect(effects, "own") orelse continue;
             if (owned.args.len != 1 or !std.mem.startsWith(u8, owned.args[0], future_type)) continue;
             try c.report(
-                try c.print("{s} can fail while `{s}` is running, and a call started on its own can't be undone yet", .{ how, k }),
-                try c.print("await or cancel `{s}` before anything that can fail", .{k}),
+                try c.print("{s} can fail while `{s}` is running, and `{s}` doesn't suspend, so it can't wait for `{s}` to end", .{
+                    how,
+                    k,
+                    c.self.name,
+                    k,
+                }),
+                "add `suspends` to its call effects, e.g. `-> !void: suspends`",
             );
         }
     }
@@ -2335,7 +2391,16 @@ fn same_items(a: []const u8, b: []const u8) bool {
 }
 
 // `l.buffer[]` is how a list keeps its items, so it's shown as `l`
-fn short_name(x: []const u8) []const u8 {
+fn short_name(path: []const u8) []const u8 {
+    const x = path[0 .. std.mem.find(
+        u8,
+        path,
+        lent_field,
+    ) orelse std.mem.find(
+        u8,
+        path,
+        held_field,
+    ) orelse path.len];
     const items = std.mem.indexOf(u8, x, "[]") orelse return x;
     if (root(x).len == x.len) return x;
     return x[0 .. std.mem.lastIndexOfScalar(u8, x[0..items], '.') orelse return x];

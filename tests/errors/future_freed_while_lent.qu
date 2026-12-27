@@ -1,0 +1,18 @@
+// error: can't pass `arena` to `std.heap.Arena.deinit` while `f` borrows it
+std = @import("std");
+Io = std.io.Io;
+
+fn work(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    std.io.sleep(io, 1);
+    bytes: ~[]u8 = try gpa.dupe(u8, "abc");
+    n: i64 = bytes.len;
+    gpa.free(bytes);
+    return n;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    arena: std.heap.Arena = try std.heap.Arena.init(gpa);
+    f: ~std.io.Future(work) = io.async(work, io, arena.allocator());
+    arena.deinit();
+    return try f.await();
+}

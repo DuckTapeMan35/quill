@@ -200,6 +200,7 @@ const System = struct {
     completed: bool = false,
     loops: std.ArrayList(LoopExits) = .empty,
     self: *const FnDecl = undefined,
+    starting: bool = false, // the body walked for what it calls starts one with `io.async`
     // While one body is walked for one promise
     promise: Effect = undefined,
     ways: []const Way = &.{},
@@ -497,9 +498,11 @@ const System = struct {
     // to know that it can fail to. And calls that send to one channel, or receive from it, keep their order.
     fn mark_callees(s: *System, fns: []FnDecl) Allocator.Error!void {
         const calls = try s.arena.alloc([]const usize, fns.len);
-        for (fns, calls) |f, *to| {
+        for (fns, calls) |*f, *to| {
             var found: Callees = .empty;
+            s.starting = false;
             if (!f.compile_time()) try s.callees(f.body orelse &.{}, &found);
+            f.starts = s.starting;
             to.* = found.keys();
         }
         for (fns, 0..) |*f, i| {
@@ -542,7 +545,10 @@ const System = struct {
                     if (part != .call) continue;
                     const called = s.index_of(part.call.func orelse continue) orelse continue;
                     const i = if (s.fns[called].builtin) |b| switch (b) {
-                        .start, .concurrent => |name| s.index_of(name) orelse continue,
+                        .start, .concurrent => |name| blk: {
+                            s.starting = true;
+                            break :blk s.index_of(name) orelse continue;
+                        },
                         else => continue,
                     } else called;
                     try out.put(s.arena, i, {});

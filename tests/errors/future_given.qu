@@ -1,0 +1,26 @@
+// error: `f` is a future, which can't be given to another function yet
+// errors: 2
+std = @import("std");
+Io = std.io.Io;
+
+fn slow(io: Io) -> i64: suspends {
+    std.io.sleep(io, 1);
+    return 1;
+}
+
+fn finish(f: [own<std.io.Future(slow)>, frees]) -> i64: suspends {
+    return f.await();
+}
+
+fn finish_all(fs: [[2]~std.io.Future(slow), moves]) -> i64: suspends {
+    total: i64 = 0;
+    for (fs) |f| {
+        total += f.await();
+    }
+    return total;
+}
+
+fn main(io: Io) -> i64: suspends {
+    f: ~std.io.Future(slow) = io.async(slow, io);
+    return finish(f);
+}

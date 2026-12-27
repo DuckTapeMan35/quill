@@ -1,0 +1,174 @@
+// exit: 0
+// A call that fails ends the ones it started and undoes them, and what they made or freed is as it was
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+
+// Nothing is ever sent, so it only ends when it's cancelled
+fn wait_for_ever(io: Io, gpa: Allocator, empty: &Channel(i64)) -> ![own<[]u8>, from<gpa>]: [suspends, std.heap.allocates] {
+    items: ~[]u8 = try gpa.dupe(u8, "abc");
+    while (try empty.receive(io)) |i| {
+        std.io.sleep(io, 1);
+    }
+    return items;
+}
+
+fn quick(io: Io, n: i64) -> i64: suspends {
+    std.io.sleep(io, 3000000);
+    return n;
+}
+
+fn refused(io: Io) -> !void: suspends {
+    std.io.sleep(io, 1000000);
+    return error.Refused;
+}
+
+fn free_it(io: Io, gpa: Allocator, items: [own<[]u8>, frees]) -> !void: suspends {
+    gpa.free(items);
+}
+
+fn by_a_call(io: Io, gpa: Allocator, empty: &Channel(i64), total: &mut i64) -> !void: [suspends, std.heap.allocates] {
+    total.* += 5;
+    a: ~std.io.Future(wait_for_ever) = try io.concurrent(wait_for_ever, io, gpa, empty);
+    b: ~std.io.Future(wait_for_ever) = try io.concurrent(wait_for_ever, io, gpa, empty);
+    c: ~std.io.Future(quick) = io.async(quick, io, 2);
+    try refused(io);
+    total.* += c.await();
+    x: ~[]u8 = try a.await();
+    y: ~[]u8 = try b.await();
+    gpa.free(x);
+    gpa.free(y);
+}
+
+fn by_a_future(io: Io, gpa: Allocator, empty: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    a: ~std.io.Future(refused) = io.async(refused, io);
+    b: ~std.io.Future(wait_for_ever) = io.async(wait_for_ever, io, gpa, empty);
+    try a.await();
+    x: ~[]u8 = try b.await();
+    gpa.free(x);
+    return 1;
+}
+
+fn by_hand(io: Io, gpa: Allocator, empty: &Channel(i64), n: i64) -> !i64: [suspends, std.heap.allocates] {
+    a: ~std.io.Future(wait_for_ever) = io.async(wait_for_ever, io, gpa, empty);
+    if (n > 3) {
+        return error.TooBig;
+    }
+    x: ~[]u8 = try a.await();
+    gpa.free(x);
+    return 1;
+}
+
+// The first is awaited, so only the rest are ended, whatever order they're in
+fn some_awaited(io: Io, gpa: Allocator, empty: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    a: ~std.io.Future(quick) = io.async(quick, io, 1);
+    b: ~std.io.Future(wait_for_ever) = io.async(wait_for_ever, io, gpa, empty);
+    c: ~std.io.Future(quick) = io.async(quick, io, 2);
+    d: ~std.io.Future(wait_for_ever) = io.async(wait_for_ever, io, gpa, empty);
+    n: i64 = c.await() + a.await();
+    if (n == 3) {
+        return error.Three;
+    }
+    x: ~[]u8 = try b.await();
+    y: ~[]u8 = try d.await();
+    gpa.free(x);
+    gpa.free(y);
+    return n;
+}
+
+fn frees_and_fails(io: Io, gpa: Allocator, items: [own<[]u8>, frees]) -> !void: suspends {
+    f: ~std.io.Future(free_it) = io.async(free_it, io, gpa, items);
+    try refused(io);
+    try f.await();
+}
+
+fn send_seven(io: Io, jobs: &Channel(i64)) -> !void: [suspends, std.heap.allocates] {
+    try jobs.send(io, 7);
+}
+
+fn take(io: Io, jobs: &Channel(i64)) -> !i64: suspends {
+    return try jobs.receive(io) orelse 0;
+}
+
+// What was received is sent by a call that's undone with this one
+fn received(io: Io, jobs: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    t: ~std.io.Future(take) = io.async(take, io, jobs);
+    s: ~std.io.Future(send_seven) = io.async(send_seven, io, jobs);
+    n: i64 = try t.await();
+    if (n == 7) {
+        return error.Seven;
+    }
+    try s.await();
+    return n;
+}
+
+// The caller's own running calls go on when one it made fails
+fn caught(io: Io, gpa: Allocator, jobs: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    t: ~std.io.Future(take) = io.async(take, io, jobs);
+    n: i64 = by_hand(io, gpa, jobs, 5) catch 20;
+    try send_seven(io, jobs);
+    return n + try t.await();
+}
+
+fn send_and_fail(io: Io, jobs: &Channel(i64)) -> !void: [suspends, std.heap.allocates] {
+    try jobs.send(io, 9);
+    return error.No;
+}
+
+// What a started call sent is delivered once it succeeds, not when it fails
+fn sent_by_a_failure(io: Io, jobs: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    s: ~std.io.Future(send_and_fail) = io.async(send_and_fail, io, jobs);
+    t: ~std.io.Future(take) = io.async(take, io, jobs);
+    n: i64 = t.await() catch |e| switch (e) {
+        error.Deadlock => 40,
+        else => 1,
+    };
+    s.await() catch {
+        n += 2;
+    };
+    return n;
+}
+
+// It always has something to receive, so only cancelling it ends it
+fn never_ends(io: Io, jobs: &Channel(i64)) -> !void: [suspends, std.heap.allocates] {
+    n: i64 = 1;
+    while (n > 0) {
+        try jobs.send(io, n);
+        n = try jobs.receive(io) orelse 0;
+        std.io.sleep(io, 1000);
+    }
+}
+
+fn cancelled(io: Io, jobs: &Channel(i64)) -> !void: [suspends, std.heap.allocates] {
+    f: ~std.io.Future(never_ends) = io.async(never_ends, io, jobs);
+    try refused(io);
+    try f.await();
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 2);
+    total: i64 = 0;
+    by_a_call(io, gpa, &jobs, &mut total) catch {
+        total += 1;
+    };
+    total += by_a_future(io, gpa, &jobs) catch 10;
+    total += by_hand(io, gpa, &jobs, 5) catch 100;
+    total += some_awaited(io, gpa, &jobs) catch 1000;
+    total += try caught(io, gpa, &jobs);
+    items: ~[]u8 = try gpa.dupe(u8, "abc");
+    frees_and_fails(io, gpa, items) catch {
+        total += items.len;
+        gpa.free(items);
+    };
+    total += received(io, &jobs) catch 50;
+    total += try sent_by_a_failure(io, &jobs);
+    cancelled(io, &jobs) catch {
+        total += 5;
+    };
+    jobs.close(io);
+    while (try jobs.receive(io)) |j| {
+        total += j;
+    }
+    jobs.deinit();
+    return total - 1111 - 27 - 3 - 50 - 42 - 5;
+}

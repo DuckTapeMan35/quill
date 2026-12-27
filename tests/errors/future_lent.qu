@@ -1,4 +1,4 @@
-// error: `bump` is lent `n`, and a call that runs on its own can't be lent anything yet
+// error: `bump` can change what `n` borrows, and a call that runs on its own can't be lent anything with `&mut`
 std = @import("std");
 Io = std.io.Io;
 

@@ -1,0 +1,22 @@
+// error: can't replace `n` while `r` borrows it
+// errors: 1
+std = @import("std");
+Io = std.io.Io;
+
+Holder = struct {
+    n: &i64,
+};
+
+fn opened(io: Io, holder: Holder) -> [&i64, from<holder>]: suspends {
+    std.io.sleep(io, 1);
+    return holder.n;
+}
+
+fn main(io: Io) -> i64: suspends {
+    n: i64 = 1;
+    f: ~std.io.Future(opened) = io.async(opened, io, .{ .n = &n });
+    std.io.sleep(io, 1);
+    r: &i64 = f.await();
+    n = 2;
+    return r.*;
+}

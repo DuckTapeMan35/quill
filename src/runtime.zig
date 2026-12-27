@@ -104,6 +104,7 @@ const Log = struct {
     children: usize = 0,
     shared: usize = 0,
     canceled: bool = false,
+    futures: ?*Future = null, // what it started and hasn't awaited, latest first
     verdict: Verdict = .none,
 
     fn deinit(l: *Log) void {
@@ -1121,25 +1122,69 @@ fn end_task(own: *Log) void {
     if (checks) tally(&started, .down);
 }
 
-// What `io.async` gives: the link the call ends through, its frame, how big what it returns is, and
-// then what it returns. `io.concurrent` gets none from an `Io` that can't run the call alongside.
-const Future = extern struct { link: Link, frame: ?Frame, size: usize };
+// What `io.async` gives: the link the call ends through, its frame, and what it returns, past `future_out`.
+// `io.concurrent` gets none from an `Io` that can't run the call alongside. The log it's started from
+// keeps it, so a call that fails can end what it started.
+const Future = extern struct {
+    link: Link,
+    frame: ?Frame,
+    size: usize, // of what it returns
+    depth: usize, // how many calls were open when it started
+    previous: ?*Future, // started before it
+    next: ?*Future,
+    fallible: bool,
+};
 
-const future_out = 48;
+const future_out = 80;
 
 comptime {
     std.debug.assert(@sizeOf(Link) == 32 and @offsetOf(Future, "frame") == 32 and @sizeOf(Future) <= future_out);
 }
 
-export fn quill_future(io: *Runtime, size: usize, concurrent: bool) ?*Future {
+export fn quill_future(io: *Runtime, size: usize, concurrent: bool, fallible: bool) ?*Future {
     if (concurrent and io.kind == .blocking) return null;
     const memory = gpa.alignedAlloc(u8, .@"16", future_out + size) catch @panic("out of memory for a call started on its own");
     const future: *Future = @ptrCast(memory.ptr);
-    future.* = .{ .link = undefined, .frame = null, .size = size };
+    future.* = .{
+        .link = undefined,
+        .frame = null,
+        .size = size,
+        .depth = marks.items.len,
+        .previous = current.futures,
+        .next = null,
+        .fallible = fallible,
+    };
+    if (current.futures) |f| f.next = future;
+    current.futures = future;
     return future;
 }
 
+// A call that fails ends the calls it started before it's undone. Those that can fail are told so.
+export fn quill_cancel_started() void {
+    var it = quill_started();
+    while (it) |f| : (it = f.previous) {
+        if (f.depth < marks.items.len) return;
+        if (f.fallible) quill_cancel(&f.link);
+    }
+}
+
+// The latest call the failing one started and hasn't awaited
+export fn quill_started() ?*Future {
+    const f = current.futures orelse return null;
+    return if (f.depth >= marks.items.len) f else null;
+}
+
+// Ends a call that sends. One started on its own is awaited sooner or later, or undone together with
+// whoever could receive from it, so what it sent is there as soon as it succeeds.
+export fn quill_succeeded(link: *Link, code: u16) void {
+    const own = link.own.?;
+    if (code != 0) return;
+    for (entries.items) |e| if (e == .sent) deliver(e.sent, .{ .log = own.parent, .depth = own.depth });
+}
+
 export fn quill_unfuture(future: *Future) void {
+    if (future.next) |f| f.previous = future.previous else current.futures = future.previous;
+    if (future.previous) |f| f.next = future.next;
     const memory: [*]align(16) u8 = @ptrCast(@alignCast(future));
     gpa.free(memory[0 .. future_out + future.size]);
 }
@@ -1208,6 +1253,7 @@ const Item = struct {
     sequence: u64 = 0,
     level: Level = .{},
     queued: bool = false,
+    gone: bool = false, // what sent it was undone before what received it
     entries: u8 = 0, // the log entries that name it
     previous: ?*Item = null,
     next: ?*Item = null,
@@ -1379,12 +1425,11 @@ fn deliver(item: *Item, level: Level) void {
     announce(item);
 }
 
-// Whatever had received it was undone first, so it's in its pile
 fn take_back(item: *Item) void {
     {
         scheduling.acquire();
         defer scheduling.release();
-        unqueue(item);
+        if (item.queued) unqueue(item) else item.gone = true;
         wake_sender(item.channel);
     }
     forget(item);
@@ -1394,8 +1439,10 @@ fn put_back(item: *Item) void {
     {
         scheduling.acquire();
         defer scheduling.release();
-        enqueue(item);
-        announce(item);
+        if (!item.gone) {
+            enqueue(item);
+            announce(item);
+        }
     }
     forget(item);
 }

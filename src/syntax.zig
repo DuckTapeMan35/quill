@@ -337,6 +337,7 @@ pub const FnDecl = struct {
     made: bool = false, // a copy for type arguments, whose call effects are worked out
     sends: bool = false, // it, or what it calls, sends to a channel
     receives: bool = false,
+    starts: bool = false, // it starts calls with `io.async` or `io.concurrent`
     recurses: bool = false, // it suspends, and what it calls can call it again
     module: []const u8 = "", // the file that declares it, as `std.io`
 

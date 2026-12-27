@@ -756,6 +756,9 @@
     only rollback makes possible.
   - A call that can't fail isn't cancelled: it runs to its end, and is undone with the call around it.
   - A caught failure cancels nothing: its `catch` runs, and the calls beside it go on.
+  - A call that fails also ends the calls it started with `io.async` and hasn't awaited: they're
+    cancelled, waited for, and undone with it. Waiting suspends, so a function that starts a call and
+    can fail while it runs says `suspends`.
   - A call whose `io` isn't undone or staged doesn't start before anything written before it that can
     fail, a `return error.X` included, since that `io` couldn't be taken back if it shouldn't have
     happened.
@@ -776,10 +779,17 @@
   - Built so far: `io.async(f, ...)` and `io.concurrent(f, ...)` for a function declared at the top
     of a file, which give an owned `~std.io.Future(f)`, and `fut.await()` and `fut.cancel()`, which
     consume it. Starting a call does what the call does, so the code that starts it declares the
-    call's effects. Not built yet: lending a started call anything (`static` data is fine), starting
-    an irrevocable call, failing while a future is running (the call couldn't be undone, so it's
-    awaited first), and returning a future or keeping one in a struct. `cancel` ends a wait for a channel,
-    and otherwise waits as `await` does. The warning is given when the very next statement awaits the future.
+    call's effects, and starting an irrevocable one is `io` that can't be taken back: a function that
+    can fail after it is irrevocable too. `cancel` ends a wait for a channel, and otherwise waits as
+    `await` does. The warning is given when the very next statement awaits the future.
+  - A started call can be lent anything with `&`, and can be given values that hold `&`s, like an
+    arena's allocator. The future borrows all of it, so none of it can be written, moved or freed until
+    the future is awaited. What `await` gives borrows from what the function's `from<...>` names.
+  - A started call can't be lent anything with `&mut`, by itself or inside a value: reading isn't
+    checked against borrows, so the caller could read what's being written. It returns what it makes
+    instead.
+  - Not built yet: returning a future, giving one to another function, and keeping one in a struct. It
+    can be in an array or be null.
 
 ** Frames
   - A plain call's frame is part of its caller's, since the caller waits for it before its code ends.
@@ -809,6 +819,8 @@
     one calls: as far up as the sender has succeeded. If a call further up fails, everything that
     received it is undone too, so nothing is ever received that a rollback undoes. What a failed call
     received goes back, in its old place.
+  - What a call started with `io.async` sends is delivered when it succeeds, awaited or not, to the
+    calls started beside it. So several calls can take from one channel, awaited in any order.
   - A producer that's done says `jobs.close(io)`, and once the channel is empty `receive` gives null.
     `close` is delivered like a send, so null means the producer succeeded. `jobs.abort(io)` says that
     something went wrong: `receive` fails with `error.Closed`, even with items left, and so does a send
@@ -822,7 +834,8 @@
   - `std.io.Stream(T)` has the same methods and delivers at once, which is how a consumer works while its
     producer is still running. Nothing undoes a send, `close` or `abort` on it, so they're `io`, and a
     call that sends more than once is irrevocable, `-> $void`. What it carries can't own or refer to
-    anything, since what the sender made can still be undone.
+    anything, since what the sender made can still be undone. Two calls that ask and answer each other
+    use two streams, with one of the calls started by `io.concurrent`.
   - `deinit` drops what nobody received. Items that need cleanup can't be left: `jobs.take()` gives them
     all in an owned slice instead.
   - Locks are for state that's shared on purpose, like a counter or a cache: borrows already keep
@@ -1048,7 +1061,8 @@
      for what it returns. `f` runs in a coroutine made for it, which first hands its frame to the
      `Io`, so the caller goes on, and on the blocking `Io` runs at once. The call has a log of its
      own; awaiting it joins that log to the caller's if it succeeded and undoes it if it failed, then
-     frees the future.
+     frees the future. The log it was started from lists it until then, so a call that fails can end
+     the ones it has left before it returns.
    - A thread that finds nothing to run reads how many wakes there have been before it looks at what's
      ready, timers, or whether `main` has ended, and sleeps only if that count hasn't changed.
    - Each place a call waits is saved, with `llvm.coro.save`, before the runtime hears of it, since
