@@ -23,6 +23,9 @@ const commaSep1 = (rule) => seq(rule, repeat(seq(',', rule)), optional(','));
 /** @param {RuleOrLiteral} rule */
 const commaSep = (rule) => optional(commaSep1(rule));
 
+// `+%=` and its like wrap where `+=` would overflow
+const ASSIGN = ['=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=', '+%=', '-%=', '*%='];
+
 module.exports = grammar({
   name: 'quill',
 
@@ -292,7 +295,7 @@ module.exports = grammar({
 
     assignment: ($) => seq(
       field('target', $._expression),
-      field('operator', choice('=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=')),
+      field('operator', choice(...ASSIGN)),
       field('value', $._expression),
       ';',
     ),
@@ -412,7 +415,7 @@ module.exports = grammar({
     slice_type: ($) => prec(PREC.unary, seq('[', ']', field('element', $._expression))),
 
     unary_expression: ($) => prec(PREC.unary, seq(
-      field('operator', choice('-', '!', '~')),
+      field('operator', choice('-', '-%', '!', '~')),
       field('value', $._expression),
     )),
 
@@ -425,8 +428,8 @@ module.exports = grammar({
         // As in Zig, these bind tighter than comparisons: `x & mask == 0` is `(x & mask) == 0`
         [PREC.bitwise, choice('&', '|', '^')],
         [PREC.shift, choice('<<', '>>')],
-        [PREC.add, choice('+', '-')],
-        [PREC.multiply, choice('*', '/', '%')],
+        [PREC.add, choice('+', '-', '+%', '-%')],
+        [PREC.multiply, choice('*', '/', '%', '*%')],
       ];
       return choice(...table.map(([p, op]) => prec.left(p, seq(
         field('left', $._expression),
@@ -473,7 +476,7 @@ module.exports = grammar({
     // An assignment with no `;`: a `switch` arm, `'a', 'e' => vowels += 1,`, or a loop's step
     bare_assignment: ($) => seq(
       field('target', $._expression),
-      field('operator', choice('=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=')),
+      field('operator', choice(...ASSIGN)),
       field('value', $._expression),
     ),
 

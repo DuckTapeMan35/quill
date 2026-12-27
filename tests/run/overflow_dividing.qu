@@ -1,0 +1,12 @@
+// panic: integer overflow
+// modes: debug, safe
+fn low() -> i32 {
+    return -2147483647 - 1;
+}
+
+fn main() -> i64 {
+    n: i32 = low();
+    m: i32 = -1;
+    n /= m;
+    return 0;
+}

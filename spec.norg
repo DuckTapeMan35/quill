@@ -396,6 +396,11 @@
     checked when the program runs where it isn't known, and `>>` keeps a signed integer's sign. Shifts
     bind tighter than comparisons. Each arithmetic and bitwise operator has an assignment form:
     `x += 1;`, `x <<= 1;`.
+  - `+`, `-`, `*`, `/` and unary `-` panic when an integer result doesn't fit its type, except in a
+    `fast` build, where it wraps. `+%`, `-%` and `*%` always wrap, take only integers, and have
+    assignment forms: `h *%= 31;`. `-%x` wraps too, and takes an unsigned integer as well.
+  - `/` and `%` by zero panic in every mode, and are an error where the zero is known. The lowest
+    integer divided by -1 overflows, and leaves 0.
   - A struct literal takes its struct from where it's used (a declaration, argument, assignment or
     return). Each field must exist and have the right type, and every field without a default must be
     given. A literal is a plain value in place, never `own`, and gives each field its value:
@@ -1088,6 +1093,11 @@
      nothing is still open or logged. It also checks that every allocation from Zig's own allocators is
      freed exactly once (an arena never frees one by one), and fills freed memory with 0xaa so reading
      it shows.
+   - `quill build --mode` takes `debug`, which is the default, `safe` or `fast`. The last two are
+     optimized and use the runtime without its own checks. Integers that overflow panic in `debug` and
+     `safe`, through LLVM's `with.overflow` instructions, and wrap in `fast`.
+   - LLVM leaves dividing by zero undefined, and the lowest integer by -1 too, so every mode checks for
+     the first and works out the second without dividing by -1.
    - `f64` is LLVM's `double`. Literals are written as their bits, since LLVM only takes a decimal that's
      exact. Comparisons follow Zig: `<`, `>`, `<=`, `>=` and `==` are false when either side is NaN,
      and `!=` is true.

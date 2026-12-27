@@ -55,6 +55,17 @@ fn stdout_of(alloc: std.mem.Allocator, src: []const u8) !?[]const u8 {
     return try std.mem.replaceOwned(u8, alloc, line["// stdout: ".len..], "\\n", "\n");
 }
 
+// `// modes: debug, safe` on one of the first lines: the modes to run it in, instead of `debug` and `fast`
+fn runs_in(src: []const u8, mode: quill.compile.Mode) bool {
+    var lines = std.mem.splitScalar(u8, src, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "//")) break;
+        if (!std.mem.startsWith(u8, line, "// modes: ")) continue;
+        return std.mem.find(u8, line, @tagName(mode)) != null;
+    }
+    return mode != .safe;
+}
+
 test "each run program exits as its first line says" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -79,9 +90,9 @@ test "each run program exits as its first line says" {
         };
         const printed = try stdout_of(alloc, src);
         // Inlining can hide a write to a returned call's frame, so each program also runs unoptimized
-        for ([_]bool{ true, false }) |debug| {
-            const mode = if (debug) "debug" else "release";
-            const exe = try std.fmt.allocPrint(alloc, "{s}/{s}-{s}", .{ out_dir, name[0 .. name.len - 3], mode });
+        for (std.enums.values(quill.compile.Mode)) |mode| {
+            if (!runs_in(src, mode)) continue;
+            const exe = try std.fmt.allocPrint(alloc, "{s}/{s}-{t}", .{ out_dir, name[0 .. name.len - 3], mode });
             const path = try std.fmt.allocPrint(alloc, "tests/run/{s}", .{name});
             switch (try quill.compile.compile(
                 alloc,
@@ -89,7 +100,7 @@ test "each run program exits as its first line says" {
                 tools,
                 path,
                 exe,
-                .{ .debug = debug, .libraries = libraries },
+                .{ .mode = mode, .libraries = libraries },
             )) {
                 .built => {},
                 .rejected => |found| {
@@ -116,18 +127,18 @@ test "each run program exits as its first line says" {
                 .{ .argv = &.{exe}, .timeout = allowed.toDeadline(io) },
             ) catch |err| switch (err) {
                 error.Timeout => {
-                    std.debug.print("FAIL run/{s} ({s}): still running after {d} seconds\n", .{ name, mode, seconds_allowed });
+                    std.debug.print("FAIL run/{s} ({t}): still running after {d} seconds\n", .{ name, mode, seconds_allowed });
                     failures += 1;
                     continue;
                 },
                 else => |e| return e,
             };
             if (!expected.met(result)) {
-                std.debug.print("FAIL run/{s} ({s}): ended with {any}, expected {f}\n{s}", .{ name, mode, result.term, expected, result.stderr });
+                std.debug.print("FAIL run/{s} ({t}): ended with {any}, expected {f}\n{s}", .{ name, mode, result.term, expected, result.stderr });
                 failures += 1;
             }
             if (printed) |want| if (!std.mem.eql(u8, want, result.stdout)) {
-                std.debug.print("FAIL run/{s} ({s}): printed \"{s}\", expected \"{s}\"\n", .{ name, mode, result.stdout, want });
+                std.debug.print("FAIL run/{s} ({t}): printed \"{s}\", expected \"{s}\"\n", .{ name, mode, result.stdout, want });
                 failures += 1;
             };
         }

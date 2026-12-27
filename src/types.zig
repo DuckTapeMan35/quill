@@ -274,6 +274,10 @@ fn is_tag(e: Expr) bool {
     return e == .literal and e.literal == .tag;
 }
 
+fn is_wrapping(op: []const u8) bool {
+    return op.len == 2 and op[1] == '%';
+}
+
 fn is_shift(op: []const u8) bool {
     return std.mem.eql(u8, op, "<<") or std.mem.eql(u8, op, ">>");
 }
@@ -721,6 +725,10 @@ const System = struct {
                 );
             },
             .assign => |a| {
+                if (a.op) |op| {
+                    _ = try s.type_of_binary(.{ .op = op, .left = a.target, .right = a.value }, null);
+                    return;
+                }
                 const target = try s.type_of(a.target, null);
                 const given = try s.type_of(a.value, target) orelse return;
                 const t = target orelse return;
@@ -814,9 +822,15 @@ const System = struct {
                     try s.type_of_integer(u.value.literal.integer, true, want)
                 else
                     try s.type_of(u.value, if (negated) want else null) orelse return null;
-                const ok = if (negated) t.is_float() or (if (t.int()) |n| n.signed else false) else t.is("bool");
+                const wraps = is_wrapping(u.op);
+                const ok = if (wraps)
+                    t.int() != null
+                else if (negated)
+                    t.is_float() or (if (t.int()) |n| n.signed else false)
+                else
+                    t.is("bool");
                 if (!ok) {
-                    const needs = if (negated) "a signed integer or a float" else "a `bool`";
+                    const needs = if (wraps) "an integer" else if (negated) "a signed integer or a float" else "a `bool`";
                     try s.report(try s.print("`{s}` needs {s}, but this is `{f}`", .{ u.op, needs, t }), null);
                     return null;
                 }
@@ -1301,6 +1315,16 @@ const System = struct {
             }
             return l;
         }
+        if (is_wrapping(b.op) and l.is_number() and l.int() == null) {
+            try s.report(
+                try s.print("`{s}` wraps integers that overflow, but this is `{f}`", .{ b.op, l }),
+                try s.print("write `{s}`", .{b.op[0..1]}),
+            );
+            return l;
+        }
+        if (eql_any(b.op, &.{ "/", "%" }) and l.int() != null) if (try s.known(b.right)) |by| if (by == 0) {
+            try s.report(try s.print("`{s}` divides by zero", .{b.op}), null);
+        };
         // Arithmetic and ordering: two numbers of the same type, with no conversions
         if (!l.is_number() or !l.eql(r)) {
             try s.report(try s.print("`{s}` needs two numbers of the same type, but got `{f}` and `{f}`", .{ b.op, l, r }), null);

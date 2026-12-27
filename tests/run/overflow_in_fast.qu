@@ -1,0 +1,38 @@
+// exit: 127
+// modes: fast
+// Bits set in the result say which of these wrapped as they should
+fn same(n: i32) -> i32 {
+    return n;
+}
+
+fn main() -> i64 {
+    high: i32 = same(2147483647);
+    low: i32 = same(-2147483647) - 1;
+    r: i64 = 0;
+    if (high + 1 == low) {
+        r += 1;
+    }
+    if (low - 1 == high) {
+        r += 2;
+    }
+    if (high * 2 == -2) {
+        r += 4;
+    }
+    if (-low == low) {
+        r += 8;
+    }
+    if (low / same(-1) == low) {
+        r += 16;
+    }
+    byte: u8 = 0;
+    byte -= 1;
+    if (byte == 255) {
+        r += 32;
+    }
+    small: u3 = 7;
+    small += 2;
+    if (small == 1) {
+        r += 64;
+    }
+    return r;
+}

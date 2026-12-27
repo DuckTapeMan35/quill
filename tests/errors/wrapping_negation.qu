@@ -1,0 +1,6 @@
+// error: `-%` needs an integer, but this is `f64`
+fn main() -> i64 {
+    x: f64 = 1.5;
+    x = -%x;
+    return 0;
+}

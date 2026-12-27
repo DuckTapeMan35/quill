@@ -476,7 +476,13 @@ pub const Run = struct {
             .unary => |u| {
                 const value = try r.fold(u.value) orelse return null;
                 if (constant(value)) |v| {
-                    if (std.mem.eql(u8, u.op, "-") and v == .int) return try (Value{ .int = -v.int }).expr(arena);
+                    if (std.mem.eql(u8, u.op, "-") and v == .int) {
+                        const negated = std.math.negate(v.int) catch {
+                            _ = r.fail("a value overflows");
+                            return null;
+                        };
+                        return try (Value{ .int = negated }).expr(arena);
+                    }
                     if (std.mem.eql(u8, u.op, "!") and v == .boolean) return try (Value{ .boolean = !v.boolean }).expr(arena);
                 }
                 const out = try arena.create(Expr.Unary);

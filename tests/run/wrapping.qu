@@ -1,0 +1,44 @@
+// exit: 255
+// modes: debug, safe, fast
+// Bits set in the result say which of these are right
+fn same(n: i64) -> i64 {
+    return n;
+}
+
+fn main() -> i64 {
+    high: i64 = same(9223372036854775807);
+    low: i64 = high +% 1;
+    r: i64 = 0;
+    if (low < 0 && low -% 1 == high) {
+        r += 1;
+    }
+    if (high *% 2 == -2) {
+        r += 2;
+    }
+    if (-%low == low && -%same(5) == -5) {
+        r += 4;
+    }
+    byte: u8 = 250;
+    byte +%= 10;
+    if (byte == 4) {
+        r += 8;
+    }
+    byte -%= 5;
+    if (byte == 255) {
+        r += 16;
+    }
+    byte *%= 3;
+    if (byte == 253) {
+        r += 32;
+    }
+    // What's left has nothing to overflow, though the division does
+    if (low % same(-1) == 0 && same(0) / same(-1) == 0 && same(-7) / same(-1) == 7) {
+        r += 64;
+    }
+    // They bind as `+` and `*` do
+    lowest: i8 = -128;
+    if (1 +% 2 *% 3 == 7 && lowest +% 0 == -%lowest) {
+        r += 128;
+    }
+    return r;
+}

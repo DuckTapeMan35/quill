@@ -172,7 +172,8 @@ pub const Use = union(enum) {
     ret: Expr,
     walk: []const Iterable, // for (items, 0..) |item, i|: walked together, so their lengths must agree
 
-    pub const Assign = struct { target: Expr, value: Expr };
+    // `op`: the `+` of `x += v`
+    pub const Assign = struct { target: Expr, value: Expr, op: ?[]const u8 = null };
     pub const Iterable = union(enum) { items: Expr, range: Range };
     pub const Range = struct { start: Expr, end: ?Expr };
 };

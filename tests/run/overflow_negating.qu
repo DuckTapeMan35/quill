@@ -1,0 +1,11 @@
+// panic: integer overflow
+// modes: debug, safe
+fn low() -> i8 {
+    return -128;
+}
+
+fn main() -> i64 {
+    n: i8 = low();
+    n = -n;
+    return 0;
+}

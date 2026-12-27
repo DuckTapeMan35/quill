@@ -1,0 +1,8 @@
+// panic: division by zero
+// modes: debug, safe, fast
+fn main() -> i64 {
+    left: u16 = 7;
+    by: u16 = 0;
+    left %= by;
+    return @intCast(left);
+}

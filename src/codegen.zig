@@ -5,6 +5,7 @@ const lower = @import("lower.zig");
 const modules = @import("modules.zig");
 const defined_calls = @import("calls.zig");
 
+const Mode = @import("backend.zig").Mode;
 const Allocator = std.mem.Allocator;
 const Effect = syntax.Effect;
 const FnDecl = syntax.FnDecl;
@@ -14,11 +15,11 @@ const Diagnostic = lower.Diagnostic;
 // `coroutines`: some function suspends, so LLVM has state machines to make
 pub const Output = struct { ir: []const u8, diagnostics: []const Diagnostic, coroutines: bool };
 
-pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Program) Allocator.Error!Output {
+pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Program, mode: Mode) Allocator.Error!Output {
     // A copy made for type arguments may suspend because of what they bring, which is worked out
     var program = written;
     program.fns = try defined_calls.work_out(arena, written.structs, written.fns);
-    var g: Gen = .{ .arena = arena, .modules = ms, .program = program };
+    var g: Gen = .{ .arena = arena, .modules = ms, .program = program, .mode = mode };
     for (program.fns) |f| if (f.spreads()) try g.commuting.put(arena, f.defines().?, f.commutes());
     for (ms.list) |m| try g.collect_struct_nodes(m.tree.rootNode());
     for (program.made_types) |made| try g.struct_nodes.put(arena, made.name, made.node);
@@ -129,6 +130,8 @@ const runtime_decls =
     \\declare void @quill_unequal_lengths(i64, i64) noreturn
     \\declare void @quill_int_cast_truncated() noreturn
     \\declare void @quill_float_out_of_bounds() noreturn
+    \\declare void @quill_overflow() noreturn
+    \\declare void @quill_divided_by_zero() noreturn
     \\declare void @quill_shift_too_far() noreturn
     \\declare void @quill_invalid_enum() noreturn
     \\declare token @llvm.coro.id(i32, ptr, ptr, ptr)
@@ -415,7 +418,9 @@ const Gen = struct {
     diagnostics: std.ArrayList(Diagnostic) = .empty,
     struct_nodes: std.StringArrayHashMapUnmanaged(ts.Node) = .empty,
     errors: std.StringArrayHashMapUnmanaged(u16) = .empty,
+    mode: Mode,
     strings: std.ArrayList(u8) = .empty, // the bytes of each string literal, as constants
+    intrinsics: std.StringHashMapUnmanaged(void) = .empty, // the ones that check arithmetic, declared once each
     string_count: u32 = 0,
 
     self: ?*const FnDecl = null,
@@ -2817,7 +2822,10 @@ const Gen = struct {
             .parenthesized_expression => return g.expr(node.namedChild(0).?, want),
             .unary_expression => {
                 const op = g.text(node.childByFieldName("operator").?);
-                const v = try g.expr(node.childByFieldName("value").?, if (eql(op, "!")) null else want) orelse return null;
+                const value = node.childByFieldName("value").?;
+                const v = try g.expr(value, if (eql(op, "!")) null else want) orelse return null;
+                // `-128` fits an `i8`, though 128 doesn't
+                if (eql(op, "-") and kind(value) == .integer) return .{ .text = try g.print("-{s}", .{v.text}), .ty = v.ty };
                 const r = try g.fresh("t");
                 if (eql(op, "!")) {
                     try g.emit("{s} = xor i1 {s}, true", .{ r, v.text });
@@ -2825,7 +2833,7 @@ const Gen = struct {
                     try g.emit("{s} = xor {s} {s}, -1", .{ r, try g.llvm(v.ty), v.text });
                 } else if (v.ty == .float) {
                     try g.emit("{s} = fneg {s} {s}", .{ r, try g.llvm(v.ty), v.text });
-                } else try g.emit("{s} = sub {s} 0, {s}", .{ r, try g.llvm(v.ty), v.text });
+                } else return try g.operate(if (eql(op, "-%")) "-%" else "-", .{ .text = "0", .ty = v.ty }, v);
                 return .{ .text = r, .ty = v.ty };
             },
             .binary_expression => return g.binary(node, want),
@@ -3058,6 +3066,10 @@ const Gen = struct {
 
     // `l op r`, for an operator whose result is the type of `l`
     fn operate(g: *Gen, op: []const u8, l: Value, r: Value) Allocator.Error!Value {
+        if (l.ty == .int) {
+            if (eql(op, "/") or eql(op, "%")) return g.divide(op, l, r);
+            if (overflowing(op)) |name| if (g.mode != .fast) return g.checked(name, l, r);
+        }
         const out = try g.fresh("t");
         const t = try g.llvm(l.ty);
         if (arithmetic(op, l.ty)) |instr| {
@@ -3069,6 +3081,69 @@ const Gen = struct {
             const instr = if (eql(op, "<<")) "shl" else if (l.ty.int.signed) "ashr" else "lshr";
             try g.emit("{s} = {s} {s} {s}, {s}", .{ out, instr, t, l.text, by });
         }
+        return .{ .text = out, .ty = l.ty };
+    }
+
+    // Panics if what `name` works out doesn't fit
+    fn checked(g: *Gen, name: []const u8, l: Value, r: Value) Allocator.Error!Value {
+        const t = try g.llvm(l.ty);
+        const intrinsic = try g.print("@llvm.{s}{s}.with.overflow.{s}", .{ if (l.ty.int.signed) "s" else "u", name, t });
+        if (!g.intrinsics.contains(intrinsic)) {
+            try g.intrinsics.put(g.arena, intrinsic, {});
+            try g.strings.appendSlice(g.arena, try g.print("declare {{ {s}, i1 }} {s}({s}, {s})\n", .{ t, intrinsic, t, t }));
+        }
+        const both = try g.fresh("t");
+        try g.emit("{s} = call {{ {s}, i1 }} {s}({s} {s}, {s} {s})", .{ both, t, intrinsic, t, l.text, t, r.text });
+        const over = try g.fresh("t");
+        try g.emit("{s} = extractvalue {{ {s}, i1 }} {s}, 1", .{ over, t, both });
+        const fits = try g.fresh("t");
+        try g.emit("{s} = xor i1 {s}, true", .{ fits, over });
+        try g.check(fits, "true", "@quill_overflow");
+        const out = try g.fresh("t");
+        try g.emit("{s} = extractvalue {{ {s}, i1 }} {s}, 0", .{ out, t, both });
+        return .{ .text = out, .ty = l.ty };
+    }
+
+    // LLVM divides by neither 0 nor, for the lowest integer, -1, whatever the mode. What's left of
+    // dividing by -1 is what dividing by 1 leaves.
+    fn divide(g: *Gen, op: []const u8, l: Value, r: Value) Allocator.Error!Value {
+        const t = try g.llvm(l.ty);
+        const known = std.fmt.parseInt(i64, r.text, 10) catch null;
+        if (known == null or known.? == 0) {
+            const some = try g.fresh("t");
+            try g.emit("{s} = icmp ne {s} {s}, 0", .{ some, t, r.text });
+            try g.check(some, "true", "@quill_divided_by_zero");
+        }
+        const out = try g.fresh("t");
+        const instr = arithmetic(op, l.ty).?;
+        if (!l.ty.int.signed or (known != null and known.? != -1)) {
+            try g.emit("{s} = {s} {s} {s}, {s}", .{ out, instr, t, l.text, r.text });
+            return .{ .text = out, .ty = l.ty };
+        }
+        const negates = try g.fresh("t");
+        try g.emit("{s} = icmp eq {s} {s}, -1", .{ negates, t, r.text });
+        const by = try g.fresh("t");
+        try g.emit("{s} = select i1 {s}, {s} 1, {s} {s}", .{ by, negates, t, t, r.text });
+        const divided = try g.fresh("t");
+        try g.emit("{s} = {s} {s} {s}, {s}", .{ divided, instr, t, l.text, by });
+        if (eql(op, "%")) return .{ .text = divided, .ty = l.ty };
+        const negated = try g.fresh("t");
+        try g.emit("{s} = sub {s} 0, {s}", .{ negated, t, l.text });
+        if (g.mode != .fast) {
+            // Only the lowest integer is its own negative, besides 0
+            const same_bits = try g.fresh("t");
+            try g.emit("{s} = icmp eq {s} {s}, {s}", .{ same_bits, t, negated, l.text });
+            const some = try g.fresh("t");
+            try g.emit("{s} = icmp ne {s} {s}, 0", .{ some, t, l.text });
+            const lowest = try g.fresh("t");
+            try g.emit("{s} = and i1 {s}, {s}", .{ lowest, same_bits, some });
+            const over = try g.fresh("t");
+            try g.emit("{s} = and i1 {s}, {s}", .{ over, lowest, negates });
+            const fits = try g.fresh("t");
+            try g.emit("{s} = xor i1 {s}, true", .{ fits, over });
+            try g.check(fits, "true", "@quill_overflow");
+        }
+        try g.emit("{s} = select i1 {s}, {s} {s}, {s} {s}", .{ out, negates, t, negated, t, divided });
         return .{ .text = out, .ty = l.ty };
     }
 
@@ -3962,11 +4037,19 @@ fn keeps_type(op: []const u8) bool {
     return arithmetic(op, i64_ty) != null or bitwise(op) != null or is_shift(op);
 }
 
+// What LLVM calls the operators that can overflow
+fn overflowing(op: []const u8) ?[]const u8 {
+    if (eql(op, "+")) return "add";
+    if (eql(op, "-")) return "sub";
+    if (eql(op, "*")) return "mul";
+    return null;
+}
+
 fn arithmetic(op: []const u8, t: Ty) ?[]const u8 {
     const float = t == .float;
-    if (eql(op, "+")) return if (float) "fadd" else "add";
-    if (eql(op, "-")) return if (float) "fsub" else "sub";
-    if (eql(op, "*")) return if (float) "fmul" else "mul";
+    if (eql(op, "+") or eql(op, "+%")) return if (float) "fadd" else "add";
+    if (eql(op, "-") or eql(op, "-%")) return if (float) "fsub" else "sub";
+    if (eql(op, "*") or eql(op, "*%")) return if (float) "fmul" else "mul";
     if (eql(op, "/")) return if (float) "fdiv" else if (unsigned(t)) "udiv" else "sdiv";
     if (eql(op, "%")) return if (float) "frem" else if (unsigned(t)) "urem" else "srem";
     return null;

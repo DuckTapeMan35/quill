@@ -57,7 +57,7 @@ const Token = struct {
     // `-x`, `!ok`, `&mut x`, `*T`, `~File`, `?T`, `!void`, `$void`, `[*c]u8`: nothing between it and what follows
     fn prefixes(t: Token) bool {
         const p = t.parent;
-        if (t.in(&.{ "-", "!", "~" }) and eql(p, "unary_expression")) return true;
+        if (t.in(&.{ "-", "-%", "!", "~" }) and eql(p, "unary_expression")) return true;
         if (t.is("-") and eql(p, "negative")) return true;
         if (t.is("&") and (eql(p, "borrow_expression") or eql(p, "effect") or eql(p, "capture"))) return true;
         if (t.in(&.{ "*", "~", "[*c]" }) and eql(p, "effect")) return true;

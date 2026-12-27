@@ -1,0 +1,11 @@
+// panic: integer overflow
+// modes: debug, safe
+fn big() -> i64 {
+    return 4611686018427387904;
+}
+
+fn main() -> i64 {
+    n: i64 = big();
+    n = n * 4;
+    return 0;
+}

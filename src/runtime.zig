@@ -786,6 +786,14 @@ export fn quill_int_cast_truncated() noreturn {
     @panic("integer cast truncated bits");
 }
 
+export fn quill_overflow() noreturn {
+    @panic("integer overflow");
+}
+
+export fn quill_divided_by_zero() noreturn {
+    @panic("division by zero");
+}
+
 export fn quill_shift_too_far() noreturn {
     @panic("shift amount is greater than the type size");
 }

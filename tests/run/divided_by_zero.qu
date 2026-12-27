@@ -1,0 +1,9 @@
+// panic: division by zero
+// modes: debug, safe, fast
+fn parts(all: i64, count: i64) -> i64 {
+    return all / count;
+}
+
+fn main() -> i64 {
+    return parts(6, 3) + parts(6, 0);
+}

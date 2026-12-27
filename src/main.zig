@@ -3,7 +3,7 @@ const Io = std.Io;
 const quill = @import("quill");
 
 const usage =
-    \\usage: quill <command> <file> [-I dir] [-L dir] [-l library]
+    \\usage: quill <command> <file> [--mode debug|safe|fast] [-I dir] [-L dir] [-l library]
     \\       quill fmt [--check] <file>...
     \\
     \\  parse  print the syntax tree
@@ -11,6 +11,9 @@ const usage =
     \\  build  compile the program to an executable beside it
     \\  fmt    lay the files out as the standard library is, or with `--check`, say which aren't
     \\
+    \\  --mode debug  not optimized, and panics when an integer overflows: what's built if none is given
+    \\         safe   optimized, and still panics
+    \\         fast   optimized, and integers that overflow wrap
     \\  -I     look for `@cInclude`d headers in this directory too
     \\  -L     look for libraries in this directory, when linking and when the program runs
     \\  -l     link this C library: `-l raylib` is `libraylib`
@@ -22,6 +25,7 @@ const Flags = struct {
     include_dirs: std.ArrayList([]const u8) = .empty,
     library_dirs: std.ArrayList([]const u8) = .empty,
     libraries: std.ArrayList([]const u8) = .empty,
+    mode: quill.compile.Mode = .debug,
 };
 
 const Command = enum { parse, check, build };
@@ -39,6 +43,12 @@ fn main_impl(init: std.process.Init) !void {
     var i: usize = 2;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
+        if (std.mem.eql(u8, arg, "--mode")) {
+            i += 1;
+            if (i == args.len) break;
+            flags.mode = std.meta.stringToEnum(quill.compile.Mode, args[i]) orelse break;
+            continue;
+        }
         const list = if (std.mem.startsWith(u8, arg, "-I"))
             &flags.include_dirs
         else if (std.mem.startsWith(u8, arg, "-L"))
@@ -154,7 +164,7 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, fla
         try tools(init, alloc, flags),
         path,
         out,
-        .{ .libraries = libraries },
+        .{ .mode = flags.mode, .libraries = libraries },
     )) {
         .built => |warnings| for (warnings) |w| std.debug.print("{s}\n", .{w}),
         .rejected => |found| {

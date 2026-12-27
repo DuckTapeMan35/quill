@@ -16,9 +16,10 @@ pub const Result = union(enum) {
 };
 
 pub const Libraries = link.Libraries;
+pub const Mode = backend.Mode;
 
 pub const Options = struct {
-    debug: bool = false, // unoptimized, and the runtime checks its own invariants
+    mode: Mode = .debug,
     libraries: Libraries = .{},
 };
 
@@ -40,7 +41,7 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
         try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     }
     if (found.items.len > 0) return .{ .rejected = found.items };
-    const generated = try codegen.generate(alloc, &ms, program);
+    const generated = try codegen.generate(alloc, &ms, program, options.mode);
     for (generated.diagnostics) |d| try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     if (found.items.len > 0) return .{ .rejected = found.items };
 
@@ -49,7 +50,7 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
         alloc,
         generated.ir,
         object_path,
-        if (options.debug) .debug else .fast,
+        options.mode,
         generated.coroutines,
     )) |message| {
         return .{ .backend_failed = message };

@@ -171,8 +171,8 @@ pub fn AutoContext(K: type) -> type {
     return struct {
         pub fn hash(key: K) -> i64 {
             h: i64 = @intCast(key);
-            h = h * -7046029254386353131;
-            return h + h / 4294967296;
+            h = h *% -7046029254386353131;
+            return h +% h / 4294967296;
         }
 
         pub fn eql(a: K, b: K) -> bool {

@@ -1,0 +1,6 @@
+// error: `+` needs two numbers of the same type, but got `bool` and `bool`
+fn main() -> i64 {
+    ok: bool = true;
+    ok += true;
+    return 0;
+}

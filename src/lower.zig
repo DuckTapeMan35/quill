@@ -1224,9 +1224,11 @@ const Lowerer = struct {
 
     // x = v;    x.a += 1;    also an arm of a `switch`: `else => x = v,`
     fn assignment(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        const operator = l.text(node.childByFieldName("operator").?);
         try l.uses.append(l.arena, .{ .assign = .{
             .target = try l.expr(node.childByFieldName("target").?),
             .value = try l.expr(node.childByFieldName("value").?),
+            .op = if (eql(operator, "=")) null else operator[0 .. operator.len - 1],
         } });
         const value = node.childByFieldName("value").?;
         const target = node.childByFieldName("target").?;
@@ -1239,7 +1241,7 @@ const Lowerer = struct {
             .writes = if (whole) null else try l.expr(target),
         } });
         // `n += 1` reads `n` and computes the new value from it
-        if (!eql(l.text(node.childByFieldName("operator").?), "=")) {
+        if (!eql(operator, "=")) {
             try out.append(l.arena, .{ .read = x });
             try l.reads(out, value);
             return out.append(l.arena, if (whole) .{ .reassign = x } else .{ .write = x });

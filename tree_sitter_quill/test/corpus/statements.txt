@@ -744,3 +744,37 @@ fn f(p: own<Pair(i64)>, q: std.list.List(Pair(u8))) -> void {}
       value: (effect
         name: (identifier)))
     body: (block)))
+
+==================
+Wrapping operators
+==================
+
+fn f(a: i64) -> i64 {
+    a +%= 1;
+    return a -% 2 *% -%a;
+}
+
+---
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        effects: (effect
+          name: (identifier))))
+    return: (return_spec
+      value: (effect
+        name: (identifier)))
+    body: (block
+      (assignment
+        target: (identifier)
+        value: (integer))
+      (return_statement
+        (binary_expression
+          left: (identifier)
+          right: (binary_expression
+            left: (integer)
+            right: (unary_expression
+              value: (identifier))))))))
