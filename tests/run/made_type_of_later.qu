@@ -1,0 +1,28 @@
+// exit: 0
+// A field can name a list of what's declared below it, though that always needs cleanup
+std = @import("std");
+
+Folder = struct {
+    items: std.list.List(Item),
+};
+
+Item = struct: own {
+    bytes: ~[]u8,
+
+    fn deinit(self: [own<Item>, frees], gpa: Allocator) -> void {
+        gpa.free(self.bytes);
+    }
+};
+
+fn main(gpa: Allocator) -> !i64: [std.heap.allocates] {
+    folder: Folder = .{ .items = try std.list.List(Item).init(gpa) };
+    try folder.items.append(gpa, .{ .bytes = try gpa.dupe(u8, "abc") });
+    left: ~[]~Item = try folder.items.take(gpa);
+    n: i64 = 0;
+    for (left) |item| {
+        n += item.bytes.len;
+        item.deinit(gpa);
+    }
+    gpa.free(left);
+    return n - 3;
+}

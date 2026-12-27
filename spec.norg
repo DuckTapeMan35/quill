@@ -791,15 +791,16 @@
     until the future is awaited it can't be read either. This is the only borrow that keeps from
     reading. An allocator is the exception: calls take turns using one, so an arena's can be shared.
     A call that fails leaves what it was lent as it was.
-  - A future can be given to a function, returned from one, put in an array or a `std.list.List`, or be
-    null. One that's returned borrows from its parameters, and says so: `-> [~std.io.Future(work),
+  - A future can be given to a function, returned from one, kept in a struct, a union, an array or a
+    `std.list.List`, or be null. What holds one borrows what its call was lent, each field by itself.
+    One that's returned borrows from its parameters, and says so: `-> [~std.io.Future(work),
     from<jobs>]`. It's the caller's from then on, who ends it when it fails.
   - A function that awaits a future it was given and then fails gives it back, finished: awaiting it
     again gives the same, and what the call did is undone only if whoever started it fails. Until the
     function it was given to returns, that keeps the future, its result and its log in memory, about 300
     bytes and the result. Awaiting it where it was started keeps nothing.
-  - Not built yet: keeping a future in a struct a program declares, and starting a call to a function
-    that's given a future or gives one.
+  - Not built yet: starting a call to a function that's given a future or gives one, by itself or in
+    something that can hold one.
 
 ** Frames
   - A plain call's frame is part of its caller's, since the caller waits for it before its code ends.

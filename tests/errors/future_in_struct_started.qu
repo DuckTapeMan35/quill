@@ -1,0 +1,21 @@
+// error: `work` is given a future or gives one, so its call can't be started on its own yet
+// errors: 1
+std = @import("std");
+Io = std.io.Io;
+
+Worker = struct {
+    n: i64 = 0,
+    result: ?~std.io.Future(work) = null,
+};
+
+fn work(io: Io, worker: &Worker) -> i64: suspends {
+    std.io.sleep(io, 1);
+    return worker.n;
+}
+
+fn main(io: Io) -> i64: suspends {
+    worker: Worker = .{ .n = 3 };
+    f: ~std.io.Future(work) = io.async(work, io, &worker);
+    std.io.sleep(io, 1);
+    return f.await();
+}

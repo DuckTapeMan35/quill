@@ -2047,6 +2047,7 @@ const Checker = struct {
 
     fn kind_at(c: *Checker, x: []const u8) ?Arg.Kind {
         if (c.local_refs.get(x)) |l| return l.kind;
+        if (future_field(x) != null) return .ref;
         for (c.self.params) |p| {
             if (std.mem.eql(u8, p.name, x)) return if (param_kind(p) == .value) null else param_kind(p);
         }
@@ -2143,7 +2144,7 @@ const Checker = struct {
                 "*",
             ) else continue;
             if (std.mem.startsWith(u8, name, future_type)) {
-                try c.collect_lent(out, name, x);
+                try c.collect_lent(out, name, x, inside);
                 continue;
             }
             const plain = try c.arena.dupe(Effect, &.{.{ .name = name }});
@@ -2173,14 +2174,15 @@ const Checker = struct {
     }
 
     // What a future borrows is what its call was given
-    fn collect_lent(c: *Checker, out: *std.ArrayList(RefField), future: []const u8, x: []const u8) Allocator.Error!void {
+    fn collect_lent(c: *Checker, out: *std.ArrayList(RefField), future: []const u8, x: []const u8, inside: []const []const u8) Allocator.Error!void {
         const started = c.find_fn(future[future_type.len .. future.len - 1]) orelse return;
         for (started.params) |p| {
             const to = try pointee(c.arena, p.effects);
-            const held = try c.ref_fields(to orelse p.effects, p.name);
+            var held: std.ArrayList(RefField) = .empty;
+            try c.collect_ref_fields(&held, to orelse p.effects, p.name, false, inside);
             var changes = param_kind(p) == .ref_mut;
-            for (held) |r| changes = changes or r.kind == .ref_mut;
-            for ([_][]const u8{ lent_field, held_field, changed_field }, [_]bool{ to != null, held.len > 0, changes }) |field, there| {
+            for (held.items) |r| changes = changes or r.kind == .ref_mut;
+            for ([_][]const u8{ lent_field, held_field, changed_field }, [_]bool{ to != null, held.items.len > 0, changes }) |field, there| {
                 if (there) try out.append(c.arena, .{
                     .path = try c.print("{s}{s}{s}", .{ x, field, p.name }),
                     .kind = .ref,

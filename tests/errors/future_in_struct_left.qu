@@ -1,0 +1,18 @@
+// error: `waiting.pending` may still be Live at exit, so it leaks
+std = @import("std");
+Io = std.io.Io;
+
+Waiting = struct {
+    pending: ~std.io.Future(slow),
+    id: i64 = 0,
+};
+
+fn slow(io: Io) -> i64: suspends {
+    std.io.sleep(io, 1);
+    return 1;
+}
+
+fn main(io: Io) -> i64: suspends {
+    waiting: Waiting = .{ .pending = io.async(slow, io) };
+    return waiting.id;
+}

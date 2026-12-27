@@ -1,0 +1,31 @@
+// exit: 0
+// A struct made for type arguments can hold a future, whose function has its own meaning for the same names
+std = @import("std");
+Io = std.io.Io;
+
+fn With(T: type) -> type {
+    return struct {
+        result: ~std.io.Future(double),
+        other: T,
+    };
+}
+
+Holder = struct {
+    with: With(i64),
+};
+
+T = struct {
+    n: i64,
+};
+
+fn double(io: Io, t: T) -> T: suspends {
+    std.io.sleep(io, 1000);
+    return .{ .n = t.n * 2 };
+}
+
+fn main(io: Io) -> i64: suspends {
+    h: Holder = .{ .with = .{ .result = io.async(double, io, .{ .n = 3 }), .other = 4 } };
+    std.io.sleep(io, 1);
+    t: T = h.with.result.await();
+    return t.n + h.with.other - 10;
+}

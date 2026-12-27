@@ -1,0 +1,182 @@
+// exit: 0
+// A struct or a union can hold futures, and so borrows what their calls were lent
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+List = std.list.List;
+
+Pool = struct {
+    jobs: &Channel(i64),
+    workers: List(~std.io.Future(work)),
+
+    fn init(gpa: Allocator, jobs: &Channel(i64)) -> ![Pool, from<jobs>]: [std.heap.allocates] {
+        return .{ .jobs = jobs, .workers = try List(~std.io.Future(work)).init(gpa) };
+    }
+
+    fn start(self: &mut Pool, io: Io, gpa: Allocator) -> !void: [suspends, std.heap.allocates] {
+        try self.workers.append(gpa, io.async(work, io, self.jobs));
+    }
+
+    fn wait(self: [Pool, moves], gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+        left: ~[]~std.io.Future(work) = try self.workers.take(gpa);
+        total: i64 = 0;
+        for (left) |w| {
+            total += try w.await();
+        }
+        gpa.free(left);
+        return total;
+    }
+};
+
+// Declared after what holds its future
+fn work(io: Io, jobs: &Channel(i64)) -> !i64: suspends {
+    total: i64 = 0;
+    while (try jobs.receive(io)) |j| {
+        std.io.sleep(io, 1000);
+        total += j;
+    }
+    return total;
+}
+
+fn checked(n: i64, most: i64) -> !void {
+    if (n > most) {
+        return error.TooBig;
+    }
+}
+
+fn pooled(io: Io, gpa: Allocator, workers: i64) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 4);
+    pool: Pool = try Pool.init(gpa, &jobs);
+    for (0..workers) |i| {
+        try pool.start(io, gpa);
+    }
+    for (0..100) |i| {
+        try jobs.send(io, i);
+    }
+    jobs.close(io);
+    total: i64 = try pool.wait(gpa);
+    jobs.deinit();
+    return total;
+}
+
+// They only end when they're cancelled, since nothing is sent
+fn fails_with_pool(io: Io, gpa: Allocator, empty: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    pool: Pool = try Pool.init(gpa, empty);
+    for (0..4) |i| {
+        try pool.start(io, gpa);
+        try checked(i, 2);
+    }
+    return try pool.wait(gpa);
+}
+
+fn square(io: Io, n: i64) -> i64: suspends {
+    std.io.sleep(io, 1000);
+    return n * n;
+}
+
+Job = struct {
+    id: i64,
+    result: ~std.io.Future(square),
+};
+
+fn begin(io: Io, id: i64) -> Job {
+    return .{ .id = id, .result = io.async(square, io, id) };
+}
+
+fn finish(job: [Job, frees], most: i64) -> !i64: suspends {
+    n: i64 = job.result.await() + job.id;
+    try checked(n, most);
+    return n;
+}
+
+fn jobs_in_list(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    jobs: List(Job) = try List(Job).init(gpa);
+    for (0..4) |i| {
+        try jobs.append(gpa, begin(io, i));
+    }
+    total: i64 = 0;
+    left: ~[]Job = try jobs.take(gpa);
+    for (left) |job| {
+        total += try finish(job, 100);
+    }
+    gpa.free(left);
+    return total;
+}
+
+// The struct comes back with its future finished
+fn given_back(io: Io) -> i64: suspends {
+    job: Job = begin(io, 5);
+    n: i64 = 0;
+    finish(job, 10) catch {
+        n = job.result.await() * 10 + job.id;
+    };
+    return n;
+}
+
+fn add(io: Io, n: &mut i64) -> void: suspends {
+    std.io.sleep(io, 1000);
+    n.* += 1;
+}
+
+Pending = struct {
+    first: ~std.io.Future(add),
+    second: ?~std.io.Future(add) = null,
+};
+
+fn end(pending: [Pending, frees]) -> void: suspends {
+    if (pending.second) |f| {
+        f.await();
+    }
+    pending.first.await();
+}
+
+// Each field borrows what its own call was lent
+fn each_field(io: Io) -> i64: suspends {
+    a: i64 = 1;
+    b: i64 = 2;
+    pending: Pending = .{ .first = io.async(add, io, &mut a), .second = io.async(add, io, &mut b) };
+    if (pending.second) |f| {
+        f.await();
+    }
+    n: i64 = b;
+    pending.first.await();
+    alone: Pending = .{ .first = io.async(add, io, &mut a) };
+    end(alone);
+    both: Pending = .{ .first = io.async(add, io, &mut a), .second = io.async(add, io, &mut b) };
+    end(both);
+    return n * 100 + a * 10 + b;
+}
+
+State = union(enum) {
+    idle,
+    running: ~std.io.Future(square),
+};
+
+fn settle(state: [State, frees]) -> i64: suspends {
+    return switch (state) {
+        .running => |f| f.await(),
+        .idle => 1,
+    };
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    if (try pooled(io, gpa, 1) + try pooled(io, gpa, 10) != 9900) {
+        return 1;
+    }
+    empty: Channel(i64) = try Channel(i64).init(gpa, 4);
+    n: i64 = fails_with_pool(io, gpa, &empty) catch 7;
+    empty.deinit();
+    if (n != 7) {
+        return 2;
+    }
+    if (try jobs_in_list(io, gpa) != 20) {
+        return 3;
+    }
+    if (given_back(io) != 255) {
+        return 4;
+    }
+    if (each_field(io) != 344) {
+        return 5;
+    }
+    return settle(.{ .running = io.async(square, io, 3) }) + settle(.idle) - 10;
+}

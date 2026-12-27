@@ -1,12 +1,25 @@
-// error: `std.io.Future(slow)` is a future, which can't be kept in a struct yet
+// error: can't read `b` while `two.second` can change it
+// errors: 1
 std = @import("std");
 Io = std.io.Io;
 
-fn slow(io: Io) -> i64: suspends {
+Two = struct {
+    first: ~std.io.Future(bump),
+    second: ~std.io.Future(bump),
+};
+
+fn bump(io: Io, n: &mut i64) -> void: suspends {
     std.io.sleep(io, 1);
-    return 1;
+    n.* += 1;
 }
 
-Waiting = struct {
-    pending: ~std.io.Future(slow),
-};
+fn main(io: Io) -> i64: suspends {
+    a: i64 = 1;
+    b: i64 = 2;
+    two: Two = .{ .first = io.async(bump, io, &mut a), .second = io.async(bump, io, &mut b) };
+    std.io.sleep(io, 1);
+    two.first.await();
+    n: i64 = a + b;
+    two.second.await();
+    return n;
+}

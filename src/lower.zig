@@ -66,6 +66,7 @@ pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Progr
     try l.types.put(l.arena, syntax.allocator_type, {});
     for (ms.list) |m| try l.check_brackets(m.tree.rootNode());
     for (ms.list) |m| try l.collect_bundles(m.tree.rootNode());
+    for (ms.list) |m| try l.collect_types(m.tree.rootNode());
     for (ms.list) |m| try l.collect_structs(m.tree.rootNode());
     var structs: std.ArrayList(StructDecl) = .empty;
     var machines: std.ArrayList(syntax.Machine) = .empty;
@@ -323,7 +324,6 @@ const Lowerer = struct {
     futures: std.ArrayList(StructDecl) = .empty, // `std.io.Future(fetch)`, for each function started on its own
     unstartable: std.array_hash_map.String(void) = .empty, // each call that can't be started, said once, and its future
     signing: std.StringHashMapUnmanaged(void) = .empty, // functions whose signatures are being read early
-    in_fields: bool = false, // the fields of declared types are being made
     warnings: std.ArrayList(Diagnostic) = .empty,
     fields: std.array_hash_map.String([]const syntax.StructField) = .empty,
     kinds: std.array_hash_map.String(syntax.StructDecl) = .empty, // enums and unions, as they're declared
@@ -523,15 +523,6 @@ const Lowerer = struct {
         if (eql(name, future_type)) {
             if (args.len != 1) {
                 try l.report(node, "`std.io.Future` is given the function its call runs, such as `std.io.Future(fetch)`");
-                return made_name;
-            }
-            // Which function it is isn't known yet, and a future can't be kept in a type anyway
-            if (l.in_fields) {
-                try l.report(node, try std.fmt.allocPrint(
-                    l.arena,
-                    "`{s}` is a future, which can't be kept in a struct yet",
-                    .{made_name},
-                ));
                 return made_name;
             }
             const f = try l.started_function(node, args[0]) orelse {
@@ -786,14 +777,26 @@ const Lowerer = struct {
         return if (decl.variant_index(name) != null) .{ .name = name, .of = found.structure } else null;
     }
 
+    // Before any field, which can name a type declared below it, or a future of a function that does
+    fn collect_types(l: *Lowerer, root: ts.Node) Allocator.Error!void {
+        var i: u32 = 0;
+        while (root.namedChild(i)) |item| : (i += 1) {
+            if (kind(item) != .struct_declaration and kind(item) != .enum_declaration and kind(item) != .union_declaration) continue;
+            const name = try l.global(item);
+            try l.types.put(l.arena, name, {});
+            if (kind(item) != .struct_declaration) continue;
+            for (try l.field_effects(item, "effects")) |e| {
+                if (eql(e.name, "own")) try l.always_owned.put(l.arena, name, {});
+            }
+        }
+    }
+
     // Before any body, so a method can be called above where its struct is declared
     fn collect_structs(l: *Lowerer, root: ts.Node) Allocator.Error!void {
         var i: u32 = 0;
-        l.in_fields = true;
         while (root.namedChild(i)) |item| : (i += 1) {
             if (kind(item) == .enum_declaration or kind(item) == .union_declaration) {
                 const name = try l.global(item);
-                try l.types.put(l.arena, name, {});
                 const decl = if (kind(item) == .enum_declaration) try l.enum_decl(item, name) else try l.union_decl(item, name);
                 try l.kinds.put(l.arena, name, decl);
                 try l.fields.put(l.arena, name, decl.fields);
@@ -801,7 +804,6 @@ const Lowerer = struct {
             }
             if (kind(item) != .struct_declaration) continue;
             const name = try l.global(item);
-            try l.types.put(l.arena, name, {});
             var fields: std.ArrayList(syntax.StructField) = .empty;
             var defaulted = true;
             var j: u32 = 0;
@@ -813,11 +815,7 @@ const Lowerer = struct {
             }
             try l.fields.put(l.arena, name, fields.items);
             if (defaulted) try l.defaulted.put(l.arena, name, {});
-            for (try l.field_effects(item, "effects")) |e| {
-                if (eql(e.name, "own")) try l.always_owned.put(l.arena, name, {});
-            }
         }
-        l.in_fields = false;
         i = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
             if (kind(item) != .struct_declaration and kind(item) != .enum_declaration and kind(item) != .union_declaration) continue;
@@ -858,6 +856,9 @@ const Lowerer = struct {
                 if (kind(item) != .function_declaration and kind(item) != .extern_function) continue;
                 if (!eql(try l.global(item), name)) continue;
                 try l.signing.put(l.arena, name, {});
+                const outer = l.subst;
+                l.subst = .empty;
+                defer l.subst = outer;
                 const sig = try l.signature(item);
                 try l.returning.put(l.arena, name, sig.returns);
                 try l.signatures.put(l.arena, name, sig);
