@@ -1,0 +1,29 @@
+// exit: 0
+// Cancelling a call that waits ends the wait
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+
+// Nothing is ever sent, so without the cancel this would wait until every other call ended too
+fn wait_for_ever(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    empty: Channel(i64) = try Channel(i64).init(gpa, 2);
+    got: ?i64 = try empty.receive(io);
+    empty.deinit();
+    return got orelse 0;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    f: ~std.io.Future(wait_for_ever) = io.async(wait_for_ever, io, gpa);
+    g: ~std.io.Future(wait_for_ever) = io.async(wait_for_ever, io, gpa);
+    std.io.sleep(io, 5000000);
+    code: i64 = 0;
+    n: i64 = f.cancel() catch |e| switch (e) {
+        error.Canceled => 10,
+        else => 1,
+    };
+    m: i64 = g.await() catch |e| switch (e) {
+        error.Deadlock => 20,
+        else => 2,
+    };
+    return n + m - 30;
+}

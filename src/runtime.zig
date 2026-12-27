@@ -46,6 +46,10 @@ const Entry = union(enum) {
     destroyed: Block, // freed once nothing can undo it
     undo: Undo, // a call that succeeded, whose undo runs if a call around it fails
     staged: Staged, // a file changed, which changes once nothing can undo it
+    sent: *Item, // delivered as far up as the call that sent it has succeeded; undone by taking it back
+    received: *Item, // undone by putting it back
+    opened: *Channel, // undone by freeing it
+    closed: *Channel, // freed once nothing can undo it
 };
 
 const Copy = []align(16) u8;
@@ -93,6 +97,14 @@ const Log = struct {
     base: usize = 0,
     saved_base: usize = 0,
     latest: std.AutoHashMapUnmanaged(usize, usize) = .empty,
+    // The log of the call that started this one, and how many calls were open in it then
+    parent: ?*Log = null,
+    depth: usize = 0,
+    // Calls started from this log that haven't ended, and how many were open at the deepest start
+    children: usize = 0,
+    shared: usize = 0,
+    canceled: bool = false,
+    verdict: Verdict = .none,
 
     fn deinit(l: *Log) void {
         l.entries.deinit(gpa);
@@ -109,14 +121,12 @@ threadlocal var scratch: Log = .{};
 
 fn switch_to(l: *Log) void {
     if (l == current) return;
-    current.* = .{
-        .entries = entries,
-        .saved = saved,
-        .marks = marks,
-        .base = base,
-        .saved_base = saved_base,
-        .latest = latest,
-    };
+    current.entries = entries;
+    current.saved = saved;
+    current.marks = marks;
+    current.base = base;
+    current.saved_base = saved_base;
+    current.latest = latest;
     entries = l.entries;
     saved = l.saved;
     marks = l.marks;
@@ -337,7 +347,7 @@ const Cancel = struct {
             .created => i == c.made,
             .destroyed => |b| @intFromPtr(b.memory) == c.start,
             .write => |w| @intFromPtr(w.addr) >= c.start and @intFromPtr(w.addr) < c.end,
-            .undo, .staged => false,
+            .undo, .staged, .sent, .received, .opened, .closed => false,
         };
     }
 };
@@ -367,6 +377,12 @@ fn close_call() void {
         .destroyed => |block| release(block),
         .undo => |*u| u.discard(),
         .staged => |s| s.commit(),
+        .sent => |item| {
+            deliver(item, .{});
+            forget(item);
+        },
+        .received => |item| forget(item),
+        .closed => |c| destroy(c),
         else => {},
     };
     entries.shrinkRetainingCapacity(base);
@@ -392,6 +408,7 @@ fn hand_over(child: usize, parent: usize) void {
             i = made;
             continue;
         };
+        if (e == .sent) deliver(e.sent, here());
         i += 1;
     }
 }
@@ -473,6 +490,10 @@ export fn quill_undo(mark: usize) void {
             // It was never freed, so dropping the entry is the whole undo
             .destroyed => {},
             .staged => |s| s.discard(),
+            .sent => |item| take_back(item),
+            .received => |item| put_back(item),
+            .opened => |c| destroy(c),
+            .closed => {},
         }
     }
     close_call();
@@ -869,6 +890,9 @@ var wakes: u32 = 0;
 var main_link: ?*Link = null;
 var frames: usize = 0;
 var started: usize = 0;
+// The threads of the pool, and those of them with nothing to run
+var pool: usize = 1;
+var idle: usize = 0;
 
 const frame_header = 16;
 
@@ -892,9 +916,12 @@ export fn quill_start(run: *const fn (Frame) callconv(.c) void) void {
     stack_start = @frameAddress();
     var set: linux.cpu_set_t = @splat(0);
     const cores: usize = if (linux.sched_getaffinity(0, @sizeOf(linux.cpu_set_t), &set) == 0) linux.CPU_COUNT(set) else 1;
+    scheduling.acquire();
+    defer scheduling.release();
     for (1..@max(cores, 1)) |_| {
         var thread: usize = undefined;
         if (pthread_create(&thread, null, worker, null) != 0) break;
+        pool += 1;
     }
 }
 
@@ -948,6 +975,9 @@ fn next(stop: ?*Link) ?Waiting {
             i += 1;
         }
         if (next_ready < ready.items.len) continue;
+        idle += 1;
+        defer idle -= 1;
+        if (idle == pool and soonest == null and release_stuck()) continue;
         scheduling.release();
         futex_wait(&wakes, seen, if (soonest) |s| s - at else null);
         scheduling.acquire();
@@ -1012,7 +1042,10 @@ export fn quill_link(link: *Link) void {
 // does can be undone or handed to its caller once it's waited for
 export fn quill_start_task(link: *Link) void {
     const own = gpa.create(Log) catch @panic("out of memory for a suspending call");
-    own.* = .{};
+    const depth = marks.items.len;
+    own.* = .{ .parent = current, .depth = depth };
+    current.shared = if (current.children == 0) depth else @max(current.shared, depth);
+    current.children += 1;
     link.* = .{ .waiter = null, .waiter_log = current, .own = own, .state = running };
     switch_to(own);
     _ = quill_begin();
@@ -1082,6 +1115,7 @@ export fn quill_discard(link: *Link) void {
 }
 
 fn end_task(own: *Log) void {
+    own.parent.?.children -= 1;
     own.deinit();
     gpa.destroy(own);
     if (checks) tally(&started, .down);
@@ -1156,6 +1190,448 @@ export fn quill_io_sleep(frame: Frame, io: *Runtime, ns: u64) bool {
             wake(1);
             return true;
         },
+    }
+}
+
+// A channel's items are kept in piles, one for each call they've been delivered as far as: `depth` calls
+// deep in `log`, or to everyone. The calls that see a pile are the ones made from there, and if that
+// call is undone, so are they. All of it is guarded by `scheduling`, so a call that finds nothing and one
+// that sends to it can't miss each other.
+const Level = struct { log: ?*Log = null, depth: usize = 0 };
+
+const What = enum { value, end, broken };
+
+const Item = struct {
+    channel: *Channel,
+    what: What,
+    block: Block,
+    sequence: u64 = 0,
+    level: Level = .{},
+    queued: bool = false,
+    entries: u8 = 0, // the log entries that name it
+    previous: ?*Item = null,
+    next: ?*Item = null,
+};
+
+const item_header = std.mem.alignForward(usize, @sizeOf(Item), 16);
+
+const Pile = struct {
+    level: Level,
+    first: ?*Item = null,
+    last: ?*Item = null,
+    counts: [3]usize = @splat(0), // how many there are of each `What`
+
+    fn count(p: *Pile, what: What) *usize {
+        return &p.counts[@backingInt(what)];
+    }
+
+    fn has(p: Pile, what: What) usize {
+        return p.counts[@backingInt(what)];
+    }
+};
+
+const Wait = struct { waiting: Waiting, sends: bool };
+
+const Channel = struct {
+    memory: Interface,
+    capacity: usize,
+    immediate: bool, // what's sent is delivered at once, and nothing undoes it
+    sent: u64 = 0,
+    piles: std.ArrayList(Pile) = .empty,
+    waits: std.ArrayList(Wait) = .empty,
+    previous: ?*Channel = null,
+    next: ?*Channel = null,
+};
+
+var channels: ?*Channel = null;
+
+// What a call that waited is told when it wasn't woken by what it waited for
+const Verdict = enum { none, over, deadlock };
+
+const Answer = enum(i32) { ready, wait, end, closed, canceled, deadlock };
+
+// What the thread's call has just received
+threadlocal var taken: *Item = undefined;
+
+fn here() Level {
+    return if (marks.items.len == 0) .{} else .{ .log = current, .depth = marks.items.len };
+}
+
+// Whether a call with this log is made from the one `level` is delivered as far as
+fn visible(level: Level, log_of: *const Log) bool {
+    const from = level.log orelse return true;
+    var l = log_of;
+    var limit: usize = std.math.maxInt(usize);
+    while (l != from) {
+        limit = l.depth;
+        l = l.parent orelse return false;
+    }
+    return level.depth <= limit;
+}
+
+fn is_canceled(log_of: *const Log) bool {
+    var l: ?*const Log = log_of;
+    while (l) |x| : (l = x.parent) if (x.canceled) return true;
+    return false;
+}
+
+fn pile_at(c: *Channel, level: Level) *Pile {
+    for (c.piles.items) |*p| if (p.level.log == level.log and p.level.depth == level.depth) return p;
+    const p = c.piles.addOne(gpa) catch out_of_memory();
+    p.* = .{ .level = level };
+    return p;
+}
+
+// Each pile is in the order its items were sent, and nearly always what's added was sent last
+fn enqueue(item: *Item) void {
+    const p = pile_at(item.channel, item.level);
+    var after = p.last;
+    while (after) |x| : (after = x.previous) if (x.sequence < item.sequence) break;
+    item.previous = after;
+    item.next = if (after) |x| x.next else p.first;
+    if (item.previous) |x| x.next = item else p.first = item;
+    if (item.next) |x| x.previous = item else p.last = item;
+    p.count(item.what).* += 1;
+    item.queued = true;
+}
+
+fn unqueue(item: *Item) void {
+    const c = item.channel;
+    const p = pile_at(c, item.level);
+    if (item.previous) |x| x.next = item.next else p.first = item.next;
+    if (item.next) |x| x.previous = item.previous else p.last = item.previous;
+    p.count(item.what).* -= 1;
+    item.queued = false;
+    if (p.first == null) _ = c.piles.swapRemove((@intFromPtr(p) - @intFromPtr(c.piles.items.ptr)) / @sizeOf(Pile));
+}
+
+// How many items others could take now. What a call sent itself and nobody else can see isn't counted,
+// or it could wait for room only its own end makes.
+fn delivered(c: *const Channel, log_of: *const Log) usize {
+    var n: usize = 0;
+    for (c.piles.items) |p| {
+        if (!visible(p.level, log_of)) continue;
+        if (p.level.log == log_of and (log_of.children == 0 or p.level.depth > log_of.shared)) continue;
+        n += p.has(.value);
+    }
+    return n;
+}
+
+fn resume_wait(c: *Channel, i: usize, verdict: Verdict) void {
+    const w = c.waits.orderedRemove(i);
+    w.waiting.log.verdict = verdict;
+    ready.append(gpa, w.waiting) catch out_of_memory();
+    wake(1);
+}
+
+fn wake_receiver(c: *Channel, level: Level) void {
+    for (c.waits.items, 0..) |w, i| if (!w.sends and visible(level, w.waiting.log)) return resume_wait(c, i, .none);
+}
+
+fn wake_sender(c: *Channel) void {
+    for (c.waits.items, 0..) |w, i| if (w.sends and delivered(c, w.waiting.log) < c.capacity) return resume_wait(c, i, .none);
+}
+
+// The end of a channel is for everyone who can see it, and one item is for one of them
+fn announce(item: *Item) void {
+    const c = item.channel;
+    if (item.what == .value) return wake_receiver(c, item.level);
+    var i: usize = 0;
+    while (i < c.waits.items.len) {
+        if (visible(item.level, c.waits.items[i].waiting.log)) resume_wait(c, i, .none) else i += 1;
+    }
+}
+
+// Every thread is idle and nothing is due, so what's waited for can't come. A send waits only so that a
+// channel doesn't grow, so it goes on; when nothing waits to send, each receive fails.
+fn release_stuck() bool {
+    if (main_link) |l| if (@atomicLoad(u32, &l.state, .acquire) == ended) return false;
+    for ([_]bool{ true, false }) |sends| {
+        var any = false;
+        var it = channels;
+        while (it) |c| : (it = c.next) {
+            var i: usize = 0;
+            while (i < c.waits.items.len) {
+                if (c.waits.items[i].sends != sends) {
+                    i += 1;
+                    continue;
+                }
+                resume_wait(c, i, if (sends) .over else .deadlock);
+                any = true;
+            }
+        }
+        if (any) return true;
+    }
+    return false;
+}
+
+// The call that sent it has succeeded, so the one that made that call has sent it now
+fn deliver(item: *Item, level: Level) void {
+    scheduling.acquire();
+    defer scheduling.release();
+    if (!item.queued) {
+        item.level = level;
+        return;
+    }
+    unqueue(item);
+    item.level = level;
+    enqueue(item);
+    announce(item);
+}
+
+// Whatever had received it was undone first, so it's in its pile
+fn take_back(item: *Item) void {
+    {
+        scheduling.acquire();
+        defer scheduling.release();
+        unqueue(item);
+        wake_sender(item.channel);
+    }
+    forget(item);
+}
+
+fn put_back(item: *Item) void {
+    {
+        scheduling.acquire();
+        defer scheduling.release();
+        enqueue(item);
+        announce(item);
+    }
+    forget(item);
+}
+
+// One log entry fewer names it, and with none left, what was received is freed
+fn forget(item: *Item) void {
+    scheduling.acquire();
+    item.entries -= 1;
+    const done = item.entries == 0 and !item.queued;
+    scheduling.release();
+    if (done) release(item.block);
+}
+
+fn make_item(c: *Channel, what: What, size: usize) ?*Item {
+    const from = if (what == .value) c.memory else heap_interface;
+    var block: Block = .{ .allocator = from, .memory = undefined, .size = item_header + size, .alignment = 16 };
+    block.memory = raw_alloc(block.allocator, block.size, block.alignment) orelse return null;
+    if (checks and counted(block)) tally(&live_blocks, .up);
+    const item: *Item = @ptrCast(@alignCast(block.memory));
+    item.* = .{ .channel = c, .what = what, .block = block };
+    return item;
+}
+
+fn add(item: *Item) void {
+    const c = item.channel;
+    const logged = !c.immediate and marks.items.len > 0;
+    if (logged) log(.{ .sent = item });
+    scheduling.acquire();
+    defer scheduling.release();
+    c.sent += 1;
+    item.sequence = c.sent;
+    item.entries = @intFromBool(logged);
+    item.level = if (logged) here() else .{};
+    enqueue(item);
+    announce(item);
+}
+
+// A channel's memory comes from the allocator it was given, and it's freed with what's left in it
+export fn quill_channel_open(memory: Interface, capacity: i64, immediate: bool) ?*Channel {
+    const c = gpa.create(Channel) catch return null;
+    c.* = .{ .memory = memory, .capacity = @intCast(@max(capacity, 1)), .immediate = immediate };
+    {
+        scheduling.acquire();
+        defer scheduling.release();
+        c.next = channels;
+        if (channels) |first| first.previous = c;
+        channels = c;
+    }
+    if (marks.items.len > 0) log(.{ .opened = c });
+    return c;
+}
+
+export fn quill_channel_free(c: *Channel) void {
+    if (marks.items.len == 0) return destroy(c);
+    var i = entries.items.len;
+    while (i > marks.items[marks.items.len - 1]) {
+        i -= 1;
+        if (entries.items[i] != .opened or entries.items[i].opened != c) continue;
+        // Opened and freed within one call, so no undo can need it
+        var items: std.ArrayList(*Item) = .empty;
+        defer items.deinit(gpa);
+        for (entries.items[i..]) |e| switch (e) {
+            .sent, .received => |item| if (item.channel == c) items.append(gpa, item) catch out_of_memory(),
+            else => {},
+        };
+        compact(i, Freed{ .channel = c });
+        for (items.items) |item| forget(item);
+        return destroy(c);
+    }
+    log(.{ .closed = c });
+}
+
+const Freed = struct {
+    channel: *Channel,
+
+    fn drops(f: Freed, _: usize, e: Entry) bool {
+        return switch (e) {
+            .sent, .received => |item| item.channel == f.channel,
+            .opened => |c| c == f.channel,
+            else => false,
+        };
+    }
+};
+
+fn destroy(c: *Channel) void {
+    scheduling.acquire();
+    if (c.previous) |x| x.next = c.next else channels = c.next;
+    if (c.next) |x| x.previous = c.previous;
+    scheduling.release();
+    if (checks and c.waits.items.len != 0) @panic("a channel was freed while a call waits for it");
+    for (c.piles.items) |p| {
+        var it = p.first;
+        while (it) |item| {
+            it = item.next;
+            release(item.block);
+        }
+    }
+    c.piles.deinit(gpa);
+    c.waits.deinit(gpa);
+    gpa.destroy(c);
+}
+
+fn has_ended(c: *const Channel, log_of: *const Log, what: What) bool {
+    for (c.piles.items) |p| if (p.has(what) > 0 and visible(p.level, log_of)) return true;
+    return false;
+}
+
+fn room(c: *const Channel, log_of: *const Log) Answer {
+    if (is_canceled(log_of)) return .canceled;
+    if (has_ended(c, log_of, .end) or has_ended(c, log_of, .broken)) return .closed;
+    if (log_of.verdict == .over or delivered(c, log_of) < c.capacity) return .ready;
+    return .wait;
+}
+
+// Whether a call can send now, or has to wait
+export fn quill_channel_room(c: *Channel) i32 {
+    scheduling.acquire();
+    defer scheduling.release();
+    const answer = room(c, current);
+    current.verdict = .none;
+    // It was woken for room it won't use
+    if (answer == .canceled) wake_sender(c);
+    return @backingInt(answer);
+}
+
+// Room for `size` bytes to send
+export fn quill_channel_item(c: *Channel, size: usize) ?[*]u8 {
+    const item = make_item(c, .value, size) orelse return null;
+    return item.block.memory + item_header;
+}
+
+export fn quill_channel_send(memory: [*]u8) void {
+    add(@ptrCast(@alignCast(memory - item_header)));
+}
+
+export fn quill_channel_end(c: *Channel, broken: bool) void {
+    add(make_item(c, if (broken) .broken else .end, 0) orelse out_of_memory());
+}
+
+// What's done to a stream stays done
+export fn quill_stream_send(memory: [*]u8) void {
+    quill_channel_send(memory);
+}
+
+export fn quill_stream_end(c: *Channel, broken: bool) void {
+    quill_channel_end(c, broken);
+}
+
+fn oldest(c: *const Channel, log_of: *const Log) ?*Item {
+    var found: ?*Item = null;
+    for (c.piles.items) |p| {
+        if (!visible(p.level, log_of)) continue;
+        var it = p.first;
+        while (it) |item| : (it = item.next) if (item.what == .value) {
+            if (found == null or item.sequence < found.?.sequence) found = item;
+            break;
+        };
+    }
+    return found;
+}
+
+fn arrived(c: *const Channel, log_of: *const Log) Answer {
+    if (is_canceled(log_of)) return .canceled;
+    if (has_ended(c, log_of, .broken)) return .closed;
+    if (oldest(c, log_of) != null) return .ready;
+    if (has_ended(c, log_of, .end)) return .end;
+    return if (log_of.verdict == .deadlock) .deadlock else .wait;
+}
+
+// The oldest item the call can see is now the thread's to copy out, through `quill_channel_taken`
+fn take_oldest(c: *Channel) void {
+    taken = oldest(c, current).?;
+    unqueue(taken);
+    taken.entries += 1;
+    wake_sender(c);
+}
+
+export fn quill_channel_receive(c: *Channel) i32 {
+    var answer: Answer = undefined;
+    {
+        scheduling.acquire();
+        defer scheduling.release();
+        answer = arrived(c, current);
+        current.verdict = .none;
+        if (answer == .ready) take_oldest(c);
+        // It was woken for an item it won't take
+        if (answer == .canceled) for (c.piles.items) |p| if (p.has(.value) > 0) wake_receiver(c, p.level);
+    }
+    if (answer == .ready and marks.items.len > 0) log(.{ .received = taken });
+    return @backingInt(answer);
+}
+
+// Takes an item that's there, even after the channel's end
+export fn quill_channel_left(c: *Channel) bool {
+    {
+        scheduling.acquire();
+        defer scheduling.release();
+        if (oldest(c, current) == null) return false;
+        take_oldest(c);
+    }
+    if (marks.items.len > 0) log(.{ .received = taken });
+    return true;
+}
+
+export fn quill_channel_taken() [*]u8 {
+    return taken.block.memory + item_header;
+}
+
+// Once it's been copied out
+export fn quill_channel_done() void {
+    if (marks.items.len == 0) forget(taken);
+}
+
+// Whether the call must wait: not if what it's waiting for came since it asked
+export fn quill_channel_wait(frame: Frame, _: *Runtime, c: *Channel, sends: bool) bool {
+    scheduling.acquire();
+    defer scheduling.release();
+    const answer = if (sends) room(c, current) else arrived(c, current);
+    if (answer != .wait) return false;
+    c.waits.append(gpa, .{ .waiting = .{ .frame = frame, .log = current }, .sends = sends }) catch out_of_memory();
+    let_go();
+    return true;
+}
+
+// A call written before this one failed, so it would never have run: it fails the next time it waits, or
+// now if it's waiting
+export fn quill_cancel(link: *Link) void {
+    scheduling.acquire();
+    defer scheduling.release();
+    link.own.?.canceled = true;
+    var it = channels;
+    while (it) |c| : (it = c.next) {
+        var i: usize = 0;
+        while (i < c.waits.items.len) {
+            if (is_canceled(c.waits.items[i].waiting.log)) resume_wait(c, i, .none) else i += 1;
+        }
     }
 }
 
@@ -1505,5 +1981,130 @@ test "a directory can't be written over or removed, so a change never fails once
     try testing.expectEqual(@backingInt(linux.E.ISDIR), quill_fs_write("/tmp", 4, "x", 1, false));
     try testing.expectEqual(@backingInt(linux.E.ISDIR), quill_fs_remove("/tmp", 4));
     quill_end();
+    try expect_closed();
+}
+
+fn send_byte(c: *Channel, byte: u8) void {
+    const memory = quill_channel_item(c, 1).?;
+    memory[0] = byte;
+    quill_channel_send(memory);
+}
+
+fn receive_byte(c: *Channel) ?u8 {
+    if (quill_channel_receive(c) != @backingInt(Answer.ready)) return null;
+    defer quill_channel_done();
+    return quill_channel_taken()[0];
+}
+
+test "what a call sends is seen from the call it was made in once it succeeds, and what fails puts back" {
+    const c = quill_channel_open(heap_interface, 2, false).?;
+    const outer = quill_begin();
+    var sender: Link = undefined;
+    quill_start_task(&sender);
+    send_byte(c, 7);
+    send_byte(c, 8);
+    try testing.expectEqual(0, delivered(c, current));
+    quill_back(&sender);
+    try testing.expectEqual(null, receive_byte(c));
+    quill_join(&sender);
+    const inner = quill_begin();
+    try testing.expectEqual(7, receive_byte(c));
+    try testing.expectEqual(8, receive_byte(c));
+    try testing.expectEqual(null, receive_byte(c));
+    quill_undo(inner);
+    try testing.expectEqual(7, receive_byte(c));
+    quill_undo(outer);
+    try testing.expectEqual(null, receive_byte(c));
+    quill_channel_free(c);
+    try expect_closed();
+}
+
+test "a channel is full of what others can take, not of what the call sent itself" {
+    const c = quill_channel_open(heap_interface, 1, false).?;
+    _ = quill_begin();
+    send_byte(c, 1);
+    send_byte(c, 2);
+    try testing.expectEqual(@backingInt(Answer.ready), quill_channel_room(c));
+    var other: Link = undefined;
+    quill_start_task(&other);
+    try testing.expectEqual(@backingInt(Answer.wait), quill_channel_room(c));
+    quill_back(&other);
+    try testing.expectEqual(@backingInt(Answer.wait), quill_channel_room(c));
+    quill_join(&other);
+    quill_end();
+    try testing.expectEqual(@backingInt(Answer.wait), quill_channel_room(c));
+    quill_channel_free(c);
+    try expect_closed();
+}
+
+test "the oldest item is received first, whichever call sent it" {
+    const c = quill_channel_open(heap_interface, 2, false).?;
+    _ = quill_begin();
+    send_byte(c, 1);
+    _ = quill_begin();
+    send_byte(c, 2);
+    const inner = quill_begin();
+    try testing.expectEqual(1, receive_byte(c));
+    quill_undo(inner);
+    try testing.expectEqual(1, receive_byte(c));
+    try testing.expectEqual(2, receive_byte(c));
+    quill_end();
+    quill_end();
+    quill_channel_free(c);
+    try expect_closed();
+}
+
+test "a call doesn't see what another sends in a call it wasn't made from" {
+    const c = quill_channel_open(heap_interface, 2, false).?;
+    _ = quill_begin();
+    var other: Link = undefined;
+    quill_start_task(&other);
+    quill_back(&other);
+    _ = quill_begin();
+    send_byte(c, 1);
+    try testing.expect(oldest(c, other.own.?) == null);
+    try testing.expect(oldest(c, current) != null);
+    quill_end();
+    try testing.expect(oldest(c, other.own.?) != null);
+    quill_join(&other);
+    quill_end();
+    quill_channel_free(c);
+    try expect_closed();
+}
+
+// Starts a call that waits for the channel at once
+fn start_waiting(link: *Link, c: *Channel, sends: bool) !void {
+    quill_start_task(link);
+    try testing.expect(quill_channel_wait(@ptrCast(link), &threads_io, c, sends));
+    quill_back(link);
+}
+
+fn expect_ready(link: *Link) !void {
+    try testing.expectEqual(1, ready.items.len);
+    try testing.expectEqual(@as(Frame, @ptrCast(link)), ready.items[0].frame);
+    ready.clearRetainingCapacity();
+}
+
+test "a call that waits goes on once what it waits for comes, or it's canceled" {
+    const c = quill_channel_open(heap_interface, 1, false).?;
+    _ = quill_begin();
+    var receiver: Link = undefined;
+    try start_waiting(&receiver, c, false);
+    _ = quill_begin();
+    send_byte(c, 1);
+    try testing.expectEqual(0, ready.items.len);
+    quill_end();
+    try expect_ready(&receiver);
+    var sender: Link = undefined;
+    try start_waiting(&sender, c, true);
+    try testing.expectEqual(1, receive_byte(c));
+    try expect_ready(&sender);
+    var canceled: Link = undefined;
+    try start_waiting(&canceled, c, false);
+    quill_cancel(&canceled);
+    try expect_ready(&canceled);
+    for ([_]*Link{ &receiver, &sender, &canceled }) |link| quill_join(link);
+    quill_end();
+    quill_channel_free(c);
     try expect_closed();
 }

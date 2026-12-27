@@ -2554,36 +2554,36 @@ const Lowerer = struct {
 
     // `xs.take(i)` moves item `i` out of an owned slice and `xs.put(i, item)` moves one in, without the
     // checker following which items are there. The standard library's containers are built on them,
-    // and say in their signatures what goes in and out.
+    // and say in their signatures what goes in and out. A channel's items are in the runtime's memory, so
+    // `xs.store(channel, item)` and `xs.load(at)` copy one there and back, and `xs` only says what it is.
     fn slot_call(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, object: ts.Node, item: []const u8, method: []const u8) Allocator.Error!?Call {
         const callee = node.childByFieldName("function").?;
-        const taking = eql(method, "take");
-        if (!taking and !eql(method, "put")) {
+        const which = std.meta.stringToEnum(enum { take, put, load, store }, method) orelse {
             try l.report(callee, try std.fmt.allocPrint(l.arena, "a slice has no method `{s}`", .{method}));
             return null;
-        }
+        };
+        const gives = which == .take or which == .load;
         if (!std.mem.startsWith(u8, l.current, "std.")) {
             try l.report(callee, try std.fmt.allocPrint(
                 l.arena,
                 "`{s}` moves one item {s} a slice without the checker following which items are there, so only the standard library uses it",
-                .{
-                    method,
-                    if (taking) "out of" else "into",
-                },
+                .{ method, if (gives) "out of" else "into" },
             ));
             return null;
         }
         const slice = try std.fmt.allocPrint(l.arena, "[]{s}", .{item});
         const name = try std.fmt.allocPrint(l.arena, "{s}.{s}", .{ slice, method });
+        const in_place = which == .take or which == .put;
         const items: Param = .{ .name = "items", .effects = try l.effect_list(&.{.{
-            .name = "refmut",
+            .name = if (in_place) "refmut" else "ref",
             .args = &.{slice},
         }}) };
-        const index: Param = .{ .name = "i", .effects = try l.effect_list(&.{.{ .name = "i64" }}) };
+        const raw = try l.effect_list(&.{.{ .name = "[*c]u8" }});
+        const at: Param = .{ .name = "i", .effects = if (in_place) try l.effect_list(&.{.{ .name = "i64" }}) else raw };
         const value = try l.item_effects(item);
-        if (!l.builtins.contains(name)) try l.builtin(if (taking) .{
+        if (!l.builtins.contains(name)) try l.builtin(if (gives) .{
             .name = name,
-            .params = try l.arena.dupe(Param, &.{ items, index }),
+            .params = try l.arena.dupe(Param, &.{ items, at }),
             .returns = try std.mem.concat(
                 l.arena,
                 Effect,
@@ -2592,10 +2592,10 @@ const Lowerer = struct {
                     .args = &.{"items"},
                 }}) },
             ),
-            .builtin = .{ .take = item },
+            .builtin = if (in_place) .{ .take = item } else .{ .load = item },
         } else .{
             .name = name,
-            .params = try l.arena.dupe(Param, &.{ items, index, .{
+            .params = try l.arena.dupe(Param, &.{ items, at, .{
                 .name = "item",
                 .effects = try std.mem.concat(l.arena, Effect, &.{
                     value,
@@ -2603,14 +2603,16 @@ const Lowerer = struct {
                     if (l.cleaned_up(item)) &.{.{ .name = "moves" }} else &.{},
                 }),
             } }),
-            .builtin = .{ .put = item },
+            .returns = if (in_place) &.{} else raw,
+            .builtin = if (in_place) .{ .put = item } else .{ .store = item },
         });
-        var args: std.ArrayList(Arg) = .empty;
-        try args.append(l.arena, .{ .ref_mut = try l.reached(
+        const holder = try l.reached(
             out,
             object,
             "items are moved in and out of names and fields",
-        ) orelse return null });
+        ) orelse return null;
+        var args: std.ArrayList(Arg) = .empty;
+        try args.append(l.arena, if (in_place) .{ .ref_mut = holder } else .{ .ref = holder });
         const arguments = node.childByFieldName("arguments").?;
         var i: u32 = 0;
         while (arguments.namedChild(i)) |a| : (i += 1) {

@@ -1,0 +1,7 @@
+// error: `jobs.kept` may still be Live at exit, so it leaks
+std = @import("std");
+Channel = std.io.Channel;
+
+fn main(gpa: Allocator) -> !void: std.heap.allocates {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 2);
+}

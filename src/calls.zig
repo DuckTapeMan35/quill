@@ -121,7 +121,7 @@ pub fn work_out(arena: Allocator, written: []const FnDecl) Allocator.Error![]con
             changed = true;
         }
     }
-    try s.mark_recursion(fns);
+    try s.mark_callees(fns);
     return fns;
 }
 
@@ -494,25 +494,46 @@ const System = struct {
     }
 
     // A suspending function on a cycle of calls gets its frame from the `Io` each time, so callers need
-    // to know that it can fail to
-    fn mark_recursion(s: *System, fns: []FnDecl) Allocator.Error!void {
-        const waits_for = try s.arena.alloc([]const usize, fns.len);
-        for (fns, waits_for) |f, *to| {
-            var found: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
-            if (f.suspends() and !f.compile_time()) try s.suspending_callees(f.body orelse &.{}, &found);
+    // to know that it can fail to. And calls that send to one channel, or receive from it, keep their order.
+    fn mark_callees(s: *System, fns: []FnDecl) Allocator.Error!void {
+        const calls = try s.arena.alloc([]const usize, fns.len);
+        for (fns, calls) |f, *to| {
+            var found: Callees = .empty;
+            if (!f.compile_time()) try s.callees(f.body orelse &.{}, &found);
             to.* = found.keys();
         }
         for (fns, 0..) |*f, i| {
-            var seen: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
-            for (waits_for[i]) |j| try seen.put(s.arena, j, {});
+            var seen: Callees = .empty;
+            try s.add_suspending(calls[i], &seen);
             var at: usize = 0;
-            while (at < seen.count()) : (at += 1) for (waits_for[seen.keys()[at]]) |j| try seen.put(s.arena, j, {});
-            f.recurses = seen.contains(i);
+            while (at < seen.count()) : (at += 1) try s.add_suspending(calls[seen.keys()[at]], &seen);
+            f.recurses = f.suspends() and seen.contains(i);
+            const name = f.link_name orelse continue;
+            for ([_][]const u8{ "quill_channel_send", "quill_channel_end", "quill_stream_send", "quill_stream_end" }) |x| {
+                if (std.mem.eql(u8, name, x)) f.sends = true;
+            }
+            f.receives = std.mem.eql(u8, name, "quill_channel_receive");
+        }
+        var grew = true;
+        while (grew) {
+            grew = false;
+            for (fns, calls) |*f, to| for (to) |i| {
+                if ((!fns[i].sends or f.sends) and (!fns[i].receives or f.receives)) continue;
+                f.sends = f.sends or fns[i].sends;
+                f.receives = f.receives or fns[i].receives;
+                grew = true;
+            };
         }
     }
 
-    // The suspending functions a body calls or starts, as where they are in the program
-    fn suspending_callees(s: *System, stmts: []const Stmt, out: *std.AutoArrayHashMapUnmanaged(usize, void)) Allocator.Error!void {
+    const Callees = std.AutoArrayHashMapUnmanaged(usize, void);
+
+    fn add_suspending(s: *System, from: []const usize, out: *Callees) Allocator.Error!void {
+        for (from) |i| if (s.fns[i].suspends() and s.fns[i].body != null) try out.put(s.arena, i, {});
+    }
+
+    // The functions a body calls or starts, as where they are in the program
+    fn callees(s: *System, stmts: []const Stmt, out: *Callees) Allocator.Error!void {
         for (stmts) |stmt| switch (stmt) {
             .evaluate => |e| {
                 var parts: std.ArrayList(Expr) = .empty;
@@ -524,27 +545,27 @@ const System = struct {
                         .start, .concurrent => |name| s.index_of(name) orelse continue,
                         else => continue,
                     } else called;
-                    if (s.fns[i].suspends() and s.fns[i].body != null) try out.put(s.arena, i, {});
+                    try out.put(s.arena, i, {});
                 }
             },
             .if_else => |b| {
-                try s.suspending_callees(b.then_body, out);
-                try s.suspending_callees(b.else_body, out);
+                try s.callees(b.then_body, out);
+                try s.callees(b.else_body, out);
             },
             .loop => |l| {
-                try s.suspending_callees(l.condition, out);
-                try s.suspending_callees(l.body, out);
+                try s.callees(l.condition, out);
+                try s.callees(l.body, out);
             },
-            .call => |c| try s.suspending_handlers(c, out),
-            .let_call => |c| try s.suspending_handlers(c.call, out),
+            .call => |c| try s.handler_callees(c, out),
+            .let_call => |c| try s.handler_callees(c.call, out),
             else => {},
         };
     }
 
-    fn suspending_handlers(s: *System, c: syntax.Call, out: *std.AutoArrayHashMapUnmanaged(usize, void)) Allocator.Error!void {
+    fn handler_callees(s: *System, c: syntax.Call, out: *Callees) Allocator.Error!void {
         switch (c.on_error) {
-            .handle => |body| try s.suspending_callees(body, out),
-            .cases => |cases| for (cases) |case| try s.suspending_callees(case.body, out),
+            .handle => |body| try s.callees(body, out),
+            .cases => |cases| for (cases) |case| try s.callees(case.body, out),
             else => {},
         }
     }

@@ -1,0 +1,121 @@
+// exit: 0
+// What's sent is received in the order it was sent, whatever runs at the same time, and then null
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+
+Point = struct {
+    x: f64 = 0.0,
+    name: &[]u8 = "",
+    n: i64 = 0,
+};
+
+fn send_all(io: Io, jobs: &Channel(i64), items: &[]i64) -> !void: [suspends, std.heap.allocates] {
+    for (items) |x| {
+        try jobs.send(io, x);
+    }
+}
+
+fn read(io: Io, jobs: &Channel(i64), n: i64) -> !i64: suspends {
+    joined: i64 = 0;
+    for (0..n) |i| {
+        joined = joined * 10 + (try jobs.receive(io) orelse 0);
+    }
+    return joined;
+}
+
+fn in_order(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 2);
+    a: [3]i64 = .{ 1, 2, 3 };
+    b: [3]i64 = .{ 4, 5, 6 };
+    try send_all(io, &jobs, &a);
+    try send_all(io, &jobs, &b);
+    first: i64 = try read(io, &jobs, 2);
+    second: i64 = try read(io, &jobs, 4);
+    jobs.deinit();
+    return first * 10000 + second - 123456;
+}
+
+fn ended(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 2);
+    try jobs.send(io, 1);
+    jobs.close(io);
+    code: i64 = 0;
+    jobs.send(io, 2) catch |e| switch (e) {
+        error.Closed => code = 7,
+        else => code = 1,
+    };
+    a: ?i64 = try jobs.receive(io);
+    b: ?i64 = try jobs.receive(io);
+    c: ?i64 = try jobs.receive(io);
+    jobs.deinit();
+    if (b != null || c != null) {
+        return 2;
+    }
+    return code + (a orelse 9) - 8;
+}
+
+// Nothing sent before an `abort` is worth having
+fn aborted(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 2);
+    try jobs.send(io, 1);
+    jobs.abort(io);
+    got: ?i64 = jobs.receive(io) catch |e| switch (e) {
+        error.Closed => 0,
+        else => 2,
+    };
+    jobs.deinit();
+    return got orelse 3;
+}
+
+fn structs(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    total: i64 = 0;
+    for (0..100) |i| {
+        points: Channel(Point) = try Channel(Point).init(gpa, 2);
+        try points.send(io, .{ .x = 1.5, .name = "ab", .n = 3 });
+        try points.send(io, .{ .x = 2.5, .name = "abc", .n = 4 });
+        if (try points.receive(io)) |p| {
+            total += p.name.len + p.n;
+        }
+        points.deinit();
+    }
+    return total - 500;
+}
+
+fn send_one(io: Io, jobs: &Channel(i64), x: i64) -> !void: [suspends, std.heap.allocates] {
+    std.io.sleep(io, @intCast((100 - x) * 5000));
+    try jobs.send(io, x);
+}
+
+// The passes of this loop would run together if they sent nothing, and the last would send first
+fn in_passes(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 2);
+    for (0..100) |i| {
+        try send_one(io, &jobs, i);
+    }
+    jobs.close(io);
+    next: i64 = 0;
+    while (try jobs.receive(io)) |x| {
+        if (x == next) {
+            next += 1;
+        }
+    }
+    jobs.deinit();
+    return next - 100;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    if (try in_order(io, gpa) != 0) {
+        return 1;
+    }
+    if (try ended(io, gpa) != 0) {
+        return 2;
+    }
+    if (try structs(io, gpa) != 0) {
+        return 3;
+    }
+    if (try in_passes(io, gpa) != 0) {
+        return 4;
+    }
+    return try aborted(io, gpa);
+}

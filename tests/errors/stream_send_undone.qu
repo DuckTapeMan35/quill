@@ -1,0 +1,9 @@
+// error: `produce` can fail after `std.io.Stream(i64).send` has done `io`, which can't be rolled back
+std = @import("std");
+Io = std.io.Io;
+Stream = std.io.Stream;
+
+fn produce(io: Io, jobs: &Stream(i64)) -> !void: [suspends, io, std.heap.allocates] {
+    try jobs.send(io, 1);
+    try jobs.send(io, 2);
+}

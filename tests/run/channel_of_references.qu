@@ -1,0 +1,24 @@
+// exit: 0
+// What is received borrows the node, not the channel
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+
+Node = struct {
+    value: i64 = 0,
+};
+
+fn send_one(io: Io, nodes: &Channel(&Node), n: [&Node, into<nodes>]) -> !void: [suspends, std.heap.allocates] {
+    try nodes.send(io, n);
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    a: Node = .{ .value = 4 };
+    nodes: Channel(&Node) = try Channel(&Node).init(gpa, 2);
+    try send_one(io, &nodes, &a);
+    n: &Node = try nodes.receive(io) orelse &a;
+    nodes.deinit();
+    v: i64 = n.value;
+    a.value = 9;
+    return v - 4;
+}

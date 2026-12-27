@@ -74,7 +74,7 @@ const System = struct {
         if (f.builtin) |b| return switch (b) {
             .create, .alloc, .dupe, .realloc => .{ .names = &.{"OutOfMemory"} },
             .concurrent => .{ .names = &.{"ConcurrencyUnavailable"} },
-            .destroy, .free, .allocator, .take, .put, .start, .await_call, .cancel => .{},
+            .destroy, .free, .allocator, .take, .put, .load, .store, .start, .await_call, .cancel => .{},
         };
         return .{ .any = f.body == null, .names = if (f.recurses) &.{"OutOfMemory"} else &.{} };
     }

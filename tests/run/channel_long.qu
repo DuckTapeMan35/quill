@@ -1,0 +1,29 @@
+// exit: 0
+// A call can send far more than fits, and what it sent is received as quickly however much there is
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+
+fn produce(io: Io, jobs: &Channel(i64), n: i64) -> !void: [suspends, std.heap.allocates] {
+    for (0..n) |i| {
+        try jobs.send(io, i);
+    }
+    jobs.close(io);
+}
+
+fn consume(io: Io, jobs: &Channel(i64)) -> !i64: suspends {
+    total: i64 = 0;
+    while (try jobs.receive(io)) |j| {
+        total += j;
+    }
+    return total;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    n: i64 = 100000;
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 16);
+    try produce(io, &jobs, n);
+    total: i64 = try consume(io, &jobs);
+    jobs.deinit();
+    return total - n * (n - 1) / 2;
+}

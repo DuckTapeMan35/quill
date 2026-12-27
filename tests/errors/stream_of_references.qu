@@ -1,0 +1,16 @@
+// error: a stream can't carry `&Node`: what's sent stays sent, and what it owns or refers to can be undone
+// errors: 2
+std = @import("std");
+Io = std.io.Io;
+Stream = std.io.Stream;
+
+Node = struct {
+    value: i64 = 0,
+};
+
+fn main(gpa: Allocator, io: Io) -> $void: [suspends, std.heap.allocates] {
+    a: Node = .{};
+    nodes: Stream(&Node) = try Stream(&Node).init(gpa, 2);
+    try nodes.send(io, &a);
+    nodes.deinit();
+}

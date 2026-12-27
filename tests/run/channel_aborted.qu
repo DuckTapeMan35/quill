@@ -1,0 +1,50 @@
+// exit: 0
+// A producer that fails sends nothing, and whoever was receiving is undone
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+
+Report = struct {
+    count: i64 = 0,
+    total: i64 = 0,
+};
+
+fn produce(io: Io, jobs: &Channel(i64), stop: i64) -> !void: [suspends, std.heap.allocates] {
+    for (0..100) |i| {
+        if (i == stop) {
+            return error.BadJob;
+        }
+        try jobs.send(io, i);
+    }
+    jobs.close(io);
+}
+
+fn consume(io: Io, jobs: &Channel(i64), report: &mut Report) -> !void: suspends {
+    while (try jobs.receive(io)) |j| {
+        report.count += 1;
+        report.total += j;
+    }
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    report: Report = .{};
+    good: Channel(i64) = try Channel(i64).init(gpa, 16);
+    produce(io, &good, 100) catch {
+        good.abort(io);
+    };
+    consume(io, &good, &mut report) catch {
+        report.count = -1;
+    };
+    good.deinit();
+    bad: Channel(i64) = try Channel(i64).init(gpa, 16);
+    produce(io, &bad, 40) catch {
+        bad.abort(io);
+    };
+    code: i64 = 0;
+    consume(io, &bad, &mut report) catch |e| switch (e) {
+        error.Closed => code = 1,
+        else => code = 2,
+    };
+    bad.deinit();
+    return code * 100 + report.count - 200 + (report.total - 4950);
+}

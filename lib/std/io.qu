@@ -1,4 +1,5 @@
 fmt = @import("fmt.qu");
+heap = @import("heap.qu");
 
 // Declared by hand, since `@cImport` doesn't translate `void *` yet
 extern fn write(fd: c_int, bytes: [*c]const u8, count: usize) -> isize: [io];
@@ -148,4 +149,178 @@ pub fn sleep(io: Io, ns: u64) -> void: suspends {
 // `std.io.Future(fetch)` is written where one is kept.
 pub fn Future(f: type) -> type {
     return struct {};
+}
+
+extern fn quill_channel_open(gpa: Allocator, capacity: i64, immediate: bool) -> [*c]u8;
+extern fn quill_channel_free(channel: [*c]u8) -> void;
+extern fn quill_channel_room(channel: [*c]u8) -> c_int;
+extern fn quill_channel_send(item: [*c]u8) -> void;
+extern fn quill_stream_send(item: [*c]u8) -> void: [io];
+extern fn quill_stream_end(channel: [*c]u8, broken: bool) -> void: [io];
+extern fn quill_channel_end(channel: [*c]u8, broken: bool) -> void;
+extern fn quill_channel_receive(channel: [*c]u8) -> c_int;
+extern fn quill_channel_left(channel: [*c]u8) -> bool;
+extern fn quill_channel_taken() -> [*c]u8;
+extern fn quill_channel_done() -> void;
+extern fn quill_channel_wait(runtime: [*c]u8, channel: [*c]u8, sends: bool) -> void: suspends;
+
+// What the runtime answers when a call asks to send or receive
+fn check(answer: c_int) -> !void {
+    if (answer == 3) {
+        return error.Closed;
+    }
+    if (answer == 4) {
+        return error.Canceled;
+    }
+    if (answer == 5) {
+        return error.Deadlock;
+    }
+}
+
+fn wait_for_room(io: Io, channel: [*c]u8) -> !void: suspends {
+    answer: c_int = quill_channel_room(channel);
+    while (answer == 1) {
+        quill_channel_wait(io.runtime, channel, true);
+        answer = quill_channel_room(channel);
+    }
+    try check(answer);
+}
+
+// Carries values from one call to another. What a call sends is delivered when it succeeds, so nothing
+// is ever received that a rollback then undoes, and what's received by a call that fails goes back.
+pub fn Channel(T: type) -> type {
+    return struct {
+        channel: [[*c]u8, private],
+        // Always empty: what's sent is in the runtime's memory, and this says what it is
+        kept: [own<[]T>, private],
+        gpa: [Allocator, private],
+
+        // `capacity` is how many delivered items can wait to be received before a send waits too
+        pub fn init(gpa: Allocator, capacity: i64) -> ![Self, from<gpa>]: [heap.allocates] {
+            channel: [*c]u8 = quill_channel_open(gpa, capacity, false);
+            if (channel == null) {
+                return error.OutOfMemory;
+            }
+            return .{ .channel = channel, .kept = try gpa.alloc(T, 0), .gpa = gpa };
+        }
+
+        // What nobody received goes with it. Items that need cleanup can't be left in it: `take` them.
+        pub fn deinit(self: [Self, frees]) -> void {
+            quill_channel_free(self.channel);
+            self.gpa.free(self.kept);
+        }
+
+        // What was sent and not received, in an owned slice
+        pub fn take(self: [Self, moves]) -> ![own<[]T>, out<self>]: [heap.allocates] {
+            n: i64 = 0;
+            while (quill_channel_left(self.channel)) {
+                item: T = self.kept.load(quill_channel_taken());
+                quill_channel_done();
+                if (n == self.kept.len) {
+                    try self.gpa.realloc(self.kept, n + n / 2 + 8);
+                }
+                self.kept.put(n, item);
+                n += 1;
+            }
+            quill_channel_free(self.channel);
+            try self.gpa.realloc(self.kept, n);
+            return self.kept;
+        }
+
+        pub fn send(self: &Self, io: Io, item: [T, moves, into<self>]) -> !void: [suspends, heap.allocates] {
+            try wait_for_room(io, self.channel);
+            sent: [*c]u8 = self.kept.store(self.channel, item);
+            if (sent == null) {
+                return error.OutOfMemory;
+            }
+            quill_channel_send(sent);
+        }
+
+        // The oldest item sent, once there is one, or null when there won't be another
+        pub fn receive(self: &Self, io: Io) -> !?[T, out<self>]: suspends {
+            answer: c_int = quill_channel_receive(self.channel);
+            while (answer == 1) {
+                quill_channel_wait(io.runtime, self.channel, false);
+                answer = quill_channel_receive(self.channel);
+            }
+            if (answer == 2) {
+                return null;
+            }
+            try check(answer);
+            item: T = self.kept.load(quill_channel_taken());
+            quill_channel_done();
+            return item;
+        }
+
+        // Nothing more will be sent, so once what was is received, `receive` gives null
+        pub fn close(self: &Self, io: Io) -> void {
+            quill_channel_end(self.channel, false);
+        }
+
+        // Something went wrong, so whoever receives fails with `error.Closed`
+        pub fn abort(self: &Self, io: Io) -> void {
+            quill_channel_end(self.channel, true);
+        }
+    };
+}
+
+// A `Channel` that delivers at once, which nothing undoes: a send is `io`, and what's sent can't own
+// anything or refer to anything, since that could be undone
+pub fn Stream(T: type) -> type {
+    return struct {
+        channel: [[*c]u8, private],
+        // Always empty: what's sent is in the runtime's memory, and this says what it is
+        kept: [own<[]T>, private],
+        gpa: [Allocator, private],
+
+        // `capacity` is how many delivered items can wait to be received before a send waits too
+        pub fn init(gpa: Allocator, capacity: i64) -> ![Self, from<gpa>]: [heap.allocates] {
+            channel: [*c]u8 = quill_channel_open(gpa, capacity, true);
+            if (channel == null) {
+                return error.OutOfMemory;
+            }
+            return .{ .channel = channel, .kept = try gpa.alloc(T, 0), .gpa = gpa };
+        }
+
+        // What nobody received goes with it
+        pub fn deinit(self: [Self, frees]) -> void {
+            quill_channel_free(self.channel);
+            self.gpa.free(self.kept);
+        }
+
+        pub fn send(self: &Self, io: Io, item: T) -> !void: [suspends, io, heap.allocates] {
+            try wait_for_room(io, self.channel);
+            sent: [*c]u8 = self.kept.store(self.channel, item);
+            if (sent == null) {
+                return error.OutOfMemory;
+            }
+            quill_stream_send(sent);
+        }
+
+        // The oldest item sent, once there is one, or null when there won't be another
+        pub fn receive(self: &Self, io: Io) -> !?[T, out<self>]: suspends {
+            answer: c_int = quill_channel_receive(self.channel);
+            while (answer == 1) {
+                quill_channel_wait(io.runtime, self.channel, false);
+                answer = quill_channel_receive(self.channel);
+            }
+            if (answer == 2) {
+                return null;
+            }
+            try check(answer);
+            item: T = self.kept.load(quill_channel_taken());
+            quill_channel_done();
+            return item;
+        }
+
+        // Nothing more will be sent, so once what was is received, `receive` gives null
+        pub fn close(self: &Self, io: Io) -> void: [io] {
+            quill_stream_end(self.channel, false);
+        }
+
+        // Something went wrong, so whoever receives fails with `error.Closed`
+        pub fn abort(self: &Self, io: Io) -> void: [io] {
+            quill_stream_end(self.channel, true);
+        }
+    };
 }

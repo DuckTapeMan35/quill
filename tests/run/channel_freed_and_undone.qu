@@ -1,0 +1,23 @@
+// exit: 0
+// A channel freed by a call that fails is still there, with what was in it
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+
+fn finish(jobs: [Channel(i64), frees], fails: bool) -> !void {
+    jobs.deinit();
+    if (fails) {
+        return error.No;
+    }
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 2);
+    try jobs.send(io, 3);
+    n: i64 = 0;
+    finish(jobs, true) catch {
+        n = try jobs.receive(io) orelse 0;
+        jobs.deinit();
+    };
+    return n - 3;
+}

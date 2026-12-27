@@ -315,6 +315,8 @@ pub const Builtin = union(enum) {
     allocator: []const u8, // `Allocator.init(self)`: the type that allocates
     take: []const u8, // `xs.take(i)` in the standard library: the item type
     put: []const u8,
+    load: []const u8, // `xs.load(at)` in `std.io.Channel`: an item from the runtime's memory
+    store: []const u8, // `xs.store(channel, item)`: the runtime's memory for a copy of it
     start: []const u8, // `io.async(fetch, ...)`: the function the call runs
     concurrent: []const u8, // `io.concurrent(fetch, ...)`
     await_call: []const u8, // `f.await()` for a `std.io.Future(fetch)`
@@ -333,6 +335,8 @@ pub const FnDecl = struct {
     builtin: ?Builtin = null,
     link_name: ?[]const u8 = null, // an extern's name as C knows it, whichever file declares it
     made: bool = false, // a copy for type arguments, whose call effects are worked out
+    sends: bool = false, // it, or what it calls, sends to a channel
+    receives: bool = false,
     recurses: bool = false, // it suspends, and what it calls can call it again
     module: []const u8 = "", // the file that declares it, as `std.io`
 

@@ -133,6 +133,7 @@ pub fn check(
                 try s.report(try s.print("unknown struct effect `{s}`", .{e.name}), "the only struct effect is `own`");
             }
         }
+        if (std.mem.startsWith(u8, st.name, "std.io.Stream(")) try s.check_streamed(st);
         for (st.fields) |field| {
             const t = try s.value(try s.print("`{s}`", .{field.name}), field.effects) orelse continue;
             if (t.wrapper != .own and s.holds_refs(t)) try s.report(
@@ -485,6 +486,29 @@ const System = struct {
             try s.report(try s.print("{s} has no type", .{what}), "give it one, e.g. `[own<Bar>, keeps]`");
         }
         return found;
+    }
+
+    // What's sent on a stream stays sent when the call that sent it is undone, and with it what it made
+    fn check_streamed(s: *System, st: StructDecl) Allocator.Error!void {
+        const item = for (st.fields) |f| {
+            if (std.mem.eql(u8, f.name, "kept")) break s.items_of((s.declared_type(f.effects) orelse return).name) orelse return;
+        } else return;
+        if (!s.needs_cleanup(item, &.{}) and !s.refers(item, &.{})) return;
+        try s.report(
+            try s.print("a stream can't carry `{f}`: what's sent stays sent, and what it owns or refers to can be undone", .{item}),
+            "use a `std.io.Channel`, which delivers when the call that sends succeeds",
+        );
+    }
+
+    fn refers(s: *System, t: Type, inside: []const []const u8) bool {
+        if (t.static) return false;
+        if (t.wrapper == .ref or t.wrapper == .refmut or t.is(syntax.allocator_type)) return true;
+        if (s.items_of(t.name)) |item| return s.refers(item, inside);
+        const st = s.find_struct(t.name) orelse return false;
+        if (contains(inside, st.name)) return false;
+        const deeper = std.mem.concat(s.arena, []const u8, &.{ inside, &.{st.name} }) catch return true;
+        for (st.fields) |f| if (s.refers(s.declared_type(f.effects) orelse continue, deeper)) return true;
+        return false;
     }
 
     fn check_array(s: *System, what: []const u8, t: Type) Allocator.Error!void {

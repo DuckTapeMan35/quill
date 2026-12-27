@@ -1,0 +1,18 @@
+// error: can't write `a` while `nodes` borrows it
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+
+Node = struct {
+    value: i64 = 0,
+};
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    a: Node = .{};
+    nodes: Channel(&Node) = try Channel(&Node).init(gpa, 2);
+    try nodes.send(io, &a);
+    a.value = 3;
+    n: &Node = try nodes.receive(io) orelse &a;
+    nodes.deinit();
+    return n.value;
+}

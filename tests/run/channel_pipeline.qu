@@ -1,0 +1,59 @@
+// exit: 0
+// Each stage starts at once and waits for the one before, in many loops at the same time
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+
+fn produce(io: Io, out: &Channel(i64), n: i64) -> !void: [suspends, std.heap.allocates] {
+    for (0..n) |i| {
+        try out.send(io, i);
+        if (i % 7 == 0) {
+            std.io.sleep(io, 1000);
+        }
+    }
+    out.close(io);
+}
+
+fn double(io: Io, from: &Channel(i64), out: &Channel(i64)) -> !void: [suspends, std.heap.allocates] {
+    while (try from.receive(io)) |x| {
+        try out.send(io, x * 2);
+    }
+    out.close(io);
+}
+
+fn sum(io: Io, from: &Channel(i64)) -> !i64: suspends {
+    total: i64 = 0;
+    while (try from.receive(io)) |x| {
+        total += x;
+    }
+    return total;
+}
+
+fn pipe(io: Io, gpa: Allocator, n: i64, out: &mut i64) -> !void: [suspends, std.heap.allocates] {
+    a: Channel(i64) = try Channel(i64).init(gpa, 4);
+    b: Channel(i64) = try Channel(i64).init(gpa, 4);
+    try produce(io, &a, n);
+    try double(io, &a, &b);
+    total: i64 = try sum(io, &b);
+    a.deinit();
+    b.deinit();
+    out.* = total;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    results: ~[]i64 = try gpa.alloc(i64, 300);
+    for (results) |&mut r| {
+        r.* = 0;
+    }
+    for (results) |&mut r| {
+        try pipe(io, gpa, 50, r);
+    }
+    bad: i64 = 0;
+    for (results) |r| {
+        if (r != 2450) {
+            bad += 1;
+        }
+    }
+    gpa.free(results);
+    return bad;
+}

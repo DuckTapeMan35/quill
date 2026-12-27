@@ -1,0 +1,24 @@
+// exit: 7
+// `return` can give what a call that gives nothing gives, and passes its error on
+fn a(n: i64) -> !void {
+    if (n == 1) {
+        return error.One;
+    }
+}
+
+fn b(n: i64) -> !void {
+    return try a(n);
+}
+
+fn c() -> void {}
+
+fn d() -> void {
+    return c();
+}
+
+fn main() -> i64 {
+    d();
+    b(2) catch return 1;
+    b(1) catch return 7;
+    return 2;
+}

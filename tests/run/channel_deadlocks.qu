@@ -1,0 +1,68 @@
+// exit: 0
+// A call waiting for what can't come fails, and what it had received goes back
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+
+fn add_up(io: Io, jobs: &Channel(i64)) -> !i64: suspends {
+    total: i64 = 0;
+    while (try jobs.receive(io)) |j| {
+        total += j;
+    }
+    return total;
+}
+
+fn never_closed(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    jobs: Channel(i64) = try Channel(i64).init(gpa, 4);
+    try jobs.send(io, 5);
+    try jobs.send(io, 6);
+    n: i64 = add_up(io, &jobs) catch |e| switch (e) {
+        error.Deadlock => 100,
+        else => 1,
+    };
+    first: i64 = try jobs.receive(io) orelse 0;
+    second: i64 = try jobs.receive(io) orelse 0;
+    jobs.deinit();
+    return n + first * 10 + second - 156;
+}
+
+// What `ask` sends is delivered once it's done, and it isn't until it has its answer
+fn ask(io: Io, to: &Channel(i64), from: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    try to.send(io, 20);
+    return try from.receive(io) orelse 0;
+}
+
+fn answer(io: Io, from: &Channel(i64), to: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    n: i64 = try from.receive(io) orelse 0;
+    try to.send(io, n + 1);
+    return n;
+}
+
+fn both(io: Io, a: &Channel(i64), b: &Channel(i64)) -> !i64: [suspends, std.heap.allocates] {
+    x: i64 = try ask(io, a, b);
+    y: i64 = try answer(io, a, b);
+    return x + y;
+}
+
+fn replied(io: Io, gpa: Allocator) -> !i64: [suspends, std.heap.allocates] {
+    a: Channel(i64) = try Channel(i64).init(gpa, 2);
+    b: Channel(i64) = try Channel(i64).init(gpa, 2);
+    n: i64 = both(io, &a, &b) catch |e| switch (e) {
+        error.Deadlock => 50,
+        else => 1,
+    };
+    a.deinit();
+    b.deinit();
+    return n - 50;
+}
+
+fn main(gpa: Allocator, io: Io) -> !i64: [suspends, std.heap.allocates] {
+    if (try never_closed(io, gpa) != 0) {
+        return 1;
+    }
+    if (try replied(io, gpa) != 0) {
+        return 2;
+    }
+    // One call after another can't wait for each other either
+    return try never_closed(std.io.blocking(), gpa);
+}

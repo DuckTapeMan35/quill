@@ -145,6 +145,8 @@ const runtime_decls =
     \\declare i1 @quill_wait(ptr, ptr)
     \\declare void @quill_join(ptr)
     \\declare void @quill_discard(ptr)
+    \\declare void @quill_cancel(ptr)
+    \\declare ptr @quill_channel_item(ptr, i64)
     \\declare void @quill_start(ptr)
     \\declare void @quill_run(ptr)
     \\declare ptr @quill_io_default()
@@ -972,13 +974,14 @@ const Gen = struct {
         }) orelse return;
         if (f.builtin.? == .allocator) return g.allocator_init(f, t.structure);
         if (f.builtin.? == .take or f.builtin.? == .put) return g.slot_fn(f, t);
+        if (f.builtin.? == .load or f.builtin.? == .store) return g.message_fn(f, t);
         const size = try g.size_of(t);
         const alignment = try g.align_of(t);
         // The runtime is given the allocator where it is
         g.interface = try g.slot("allocator", .allocator);
         try g.emit("store {{ ptr, ptr }} %p.self, ptr {s}", .{g.interface});
         switch (f.builtin.?) {
-            .allocator, .take, .put, .start, .concurrent, .await_call, .cancel => unreachable,
+            .allocator, .take, .put, .load, .store, .start, .concurrent, .await_call, .cancel => unreachable,
             .create => {
                 const p = try g.allocate(size, alignment, "{ ptr, i16 }", "ptr null");
                 try g.store_fields(null, g.find_struct(t.structure), p);
@@ -1111,6 +1114,31 @@ const Gen = struct {
             try g.save(.{ .ptr = at, .ty = t, .shared = true });
             try g.emit("store {s} %p.item, ptr {s}", .{ try g.llvm(t), at });
             try g.terminate("ret void", .{});
+        }
+        try g.out.appendSlice(g.arena, try g.print("define {s} {s}({s}) {{\nentry:\n{s}{s}}}\n\n", .{
+            try g.return_llvm(f), try g.symbol(f), try g.param_list(f, true), g.allocas.items, g.body.items,
+        }));
+    }
+
+    // `xs.load(at)` gives the item at `at`, and `xs.store(channel, item)` copies one into memory the runtime
+    // gives, or gives null when it has none
+    fn message_fn(g: *Gen, f: *const FnDecl, t: Ty) Allocator.Error!void {
+        if (f.builtin.? == .load) {
+            const v = try g.load(.{ .ptr = "%p.i", .ty = t, .shared = true });
+            try g.terminate("ret {s} {s}", .{ try g.llvm(t), v.text });
+        } else {
+            const at = try g.fresh("t");
+            try g.emit("{s} = call ptr @quill_channel_item(ptr %p.i, i64 {s})", .{ at, try g.size_of(t) });
+            const missing = try g.fresh("t");
+            try g.emit("{s} = icmp eq ptr {s}, null", .{ missing, at });
+            const none = try g.fresh("none");
+            const some = try g.fresh("some");
+            try g.terminate("br i1 {s}, label {s}, label {s}", .{ missing, none, some });
+            try g.label(some);
+            try g.emit("store {s} %p.item, ptr {s}", .{ try g.llvm(t), at });
+            try g.terminate("br label {s}", .{none});
+            try g.label(none);
+            try g.terminate("ret ptr {s}", .{at});
         }
         try g.out.appendSlice(g.arena, try g.print("define {s} {s}({s}) {{\nentry:\n{s}{s}}}\n\n", .{
             try g.return_llvm(f), try g.symbol(f), try g.param_list(f, true), g.allocas.items, g.body.items,
@@ -1392,6 +1420,7 @@ const Gen = struct {
         const ret = try g.return_llvm(runs);
         const future = try g.fresh("future");
         try g.emit("{s} = extractvalue {s} {s}, 0", .{ future, try g.llvm(p.tys[0]), p.values[0].text });
+        if (p.f.builtin.? == .cancel and runs.can_fail()) try g.emit("call void @quill_cancel(ptr {s})", .{future});
         const point = try g.save_here();
         try g.wait(point, try g.must_wait(future), try g.fresh("ended"));
         var r: ?[]const u8 = null;
@@ -1806,6 +1835,10 @@ const Gen = struct {
             if (earlier.declares) |x| if (contains(m.uses, g.aliases.find(x))) return true;
             for (m.changes) |x| if (contains(earlier.uses, x)) return true;
             for (earlier.changes) |x| if (contains(m.uses, x)) return true;
+            // What each sends stays in order, and so does what each receives
+            if ((earlier.f.sends and m.f.sends) or (earlier.f.receives and m.f.receives)) {
+                for (m.uses) |x| if (contains(earlier.uses, x)) return true;
+            }
             if (earlier.f.does_io() and m.f.does_io()) return true;
             if (m.f.does_io() and earlier.f.can_fail()) return true;
             for (earlier.f.effects) |e| {
@@ -1855,6 +1888,10 @@ const Gen = struct {
                 try g.terminate("br i1 {s}, label {s}, label {s}", .{ ok, succeeded, failed });
                 try g.label(failed);
                 try g.emit("call void @quill_discard(ptr {s})", .{st.running.link});
+                for (started.items[i + 1 ..]) |later| if (later.p.f.can_fail()) try g.emit(
+                    "call void @quill_cancel(ptr {s})",
+                    .{later.running.link},
+                );
                 for (started.items[i + 1 ..]) |later| {
                     _ = try g.await_ended(later.p.f, later.p.ret, later.running);
                     try g.emit("call void @quill_discard(ptr {s})", .{later.running.link});
@@ -2070,7 +2107,7 @@ const Gen = struct {
             only = s;
         }
         const m = try g.member_of(only orelse return null) orelse return null;
-        if (m.declares != null or m.f.does_io()) return null;
+        if (m.declares != null or m.f.does_io() or m.f.sends or m.f.receives) return null;
         for (m.f.effects) |e| if (g.commuting.get(e.name)) |commutes| if (!commutes) return null;
 
         var named: std.ArrayList([]const u8) = .empty;
@@ -2305,6 +2342,8 @@ const Gen = struct {
         if (kind(value_node) == .identifier) if (g.caught_code(g.text(value_node))) |code| return g.ret_error(code);
         const t = try g.ty_of_effects(f.returns) orelse return;
         const v = try g.expr(value_node, t) orelse return;
+        // `return try flush(b);`, where `flush` gives nothing
+        if (t == .void) return g.return_with(if (f.can_fail()) "0" else null);
         if (!f.can_fail()) return g.return_with(v.text);
         const r = try g.fresh("t");
         try g.emit("{s} = insertvalue {s} zeroinitializer, {s} {s}, 0", .{ r, ret, try g.llvm(t), v.text });
@@ -3652,6 +3691,8 @@ const Gen = struct {
             .realloc => |t| if (eql(method, "realloc") and same(try g.item_ty(t) orelse continue, item)) return f.name,
             .take => |t| if (eql(method, "take") and same(try g.item_ty(t) orelse continue, item)) return f.name,
             .put => |t| if (eql(method, "put") and same(try g.item_ty(t) orelse continue, item)) return f.name,
+            .load => |t| if (eql(method, "load") and same(try g.item_ty(t) orelse continue, item)) return f.name,
+            .store => |t| if (eql(method, "store") and same(try g.item_ty(t) orelse continue, item)) return f.name,
             else => {},
         };
         return null;

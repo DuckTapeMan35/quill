@@ -1,0 +1,10 @@
+// error: freeing `self.kept` gives back only its memory, so its items may leak
+std = @import("std");
+Io = std.io.Io;
+Channel = std.io.Channel;
+
+fn main(gpa: Allocator, io: Io) -> !void: [suspends, std.heap.allocates] {
+    names: Channel(~[]u8) = try Channel(~[]u8).init(gpa, 2);
+    try names.send(io, try gpa.dupe(u8, "one"));
+    names.deinit();
+}

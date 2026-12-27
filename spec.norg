@@ -726,6 +726,8 @@
     defines can say its uses commute, `effect<spreads<network>, commutes>`, and then calls that only
     share it may run together. `io` that all comes from waiting or from effects that commute keeps no
     order of its own; any other `io` does.
+  - Calls that share a channel run together when one sends and the other receives. Two that send to it,
+    or two that receive from it, keep their order, so who gets what never depends on timing.
   - A call starts as soon as what it needs is ready, and is waited for before anything it could affect
     or be affected by: a use of what it gives or changes, a change to what it uses, a call that shares
     an ordered effect with it, or the end of the code it's in.
@@ -759,8 +761,8 @@
     happened.
   - Each running call has its own log. One that succeeds joins its caller's transaction when it's
     waited for, so a caller that fails later undoes it too.
-  - Not built yet: stopping a cancelled call at its next wait. No wait can fail yet, so a call that's
-    cancelled runs to its end and is undone then.
+  - Waiting to send or receive on a channel ends with the cancel. A sleep can't fail yet, so a cancelled
+    call that sleeps does so to its end.
 
 ** Asking for it
   - `io.async`, `io.concurrent`, `fut.await` and `fut.cancel` are kept for what plain calls can't
@@ -776,8 +778,8 @@
     consume it. Starting a call does what the call does, so the code that starts it declares the
     call's effects. Not built yet: lending a started call anything (`static` data is fine), starting
     an irrevocable call, failing while a future is running (the call couldn't be undone, so it's
-    awaited first), and returning a future or keeping one in a struct. `cancel` is `await` until a
-    wait can fail. The warning is given when the very next statement awaits the future.
+    awaited first), and returning a future or keeping one in a struct. `cancel` ends a wait for a channel,
+    and otherwise waits as `await` does. The warning is given when the very next statement awaits the future.
 
 ** Frames
   - A plain call's frame is part of its caller's, since the caller waits for it before its code ends.
@@ -793,13 +795,36 @@
     empty one.
 
 ** Channels and locks
-  - A channel carries values from one call to another, moving the owned ones. By default what's sent
-    is delivered once nothing can undo the call that sent it, as staged files change, so nothing a
-    rollback undoes is ever received. So a call can't send a request and wait for its reply within
-    one transaction, and a producer started in a call that can still fail delivers when that call is
-    done. A receive that waits for what can only be delivered after its own call is done fails with
-    `error.Deadlock`. A channel made as immediate delivers at once, and a send on it is `io` that
-    nothing undoes, which is how a producer streams to its consumer.
+  @code quill
+    jobs: std.io.Channel(Job) = try std.io.Channel(Job).init(gpa, 16);
+    produce(io, &jobs) catch {
+        jobs.abort(io);
+    };
+    try consume(io, &jobs, &mut report);
+    jobs.deinit();
+  @end
+  - A `std.io.Channel(T)` carries values from one call to another, moving the owned ones: `try
+    jobs.send(io, job)`, and `while (try jobs.receive(io)) |job| { ... }`. It's shared with `&`.
+  - What a call sends is delivered when that call succeeds, to the call that made it and whatever that
+    one calls: as far up as the sender has succeeded. If a call further up fails, everything that
+    received it is undone too, so nothing is ever received that a rollback undoes. What a failed call
+    received goes back, in its old place.
+  - A producer that's done says `jobs.close(io)`, and once the channel is empty `receive` gives null.
+    `close` is delivered like a send, so null means the producer succeeded. `jobs.abort(io)` says that
+    something went wrong: `receive` fails with `error.Closed`, even with items left, and so does a send
+    to a channel that has ended either way.
+  - A send waits while the channel holds its capacity in items others could receive. What a call sent
+    itself doesn't count, so a call can always send as much as it likes, and capacity is a soft limit.
+  - When every call is waiting and nothing is due, a send that waits goes past the limit, and with
+    none waiting to send, each `receive` fails with `error.Deadlock`: nobody closed the channel, two
+    calls wait for each other, or a call waits for the answer to what it sent itself, which isn't
+    delivered before it's done. A call sleeping elsewhere puts this off until it wakes.
+  - `std.io.Stream(T)` has the same methods and delivers at once, which is how a consumer works while its
+    producer is still running. Nothing undoes a send, `close` or `abort` on it, so they're `io`, and a
+    call that sends more than once is irrevocable, `-> $void`. What it carries can't own or refer to
+    anything, since what the sender made can still be undone.
+  - `deinit` drops what nobody received. Items that need cleanup can't be left: `jobs.take()` gives them
+    all in an owned slice instead.
   - Locks are for state that's shared on purpose, like a counter or a cache: borrows already keep
     everything else apart. A lock taken in a call is held until the call commits or rolls back, as in
     a database, so no call sees a change that may still be undone. A deadlock fails one of the calls
