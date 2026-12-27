@@ -1,6 +1,6 @@
 // error: `b` doesn't borrow from `a`, but `pick` returns a reference from `a`
 
-fn pick(a: &Bar, b: &Bar) -> &Bar from<a> {
+fn pick(a: &Bar, b: &Bar) -> [&Bar, from<a>] {
     return b;
 }
 

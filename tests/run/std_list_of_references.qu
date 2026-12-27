@@ -33,7 +33,7 @@ fn move_last(a: &mut List(&Node), b: [&mut List(&Node), into<a>], gpa: Allocator
     }
 }
 
-fn first(l: &List(Cursor)) -> Cursor out<l> {
+fn first(l: &List(Cursor)) -> [Cursor, out<l>] {
     return l.get(0);
 }
 

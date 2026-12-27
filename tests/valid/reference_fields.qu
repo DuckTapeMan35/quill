@@ -4,7 +4,7 @@ fn advance(c: &mut Cursor) -> void {
     c.list.len += 1;
 }
 
-fn start(list: &mut List) -> Cursor from<list> {
+fn start(list: &mut List) -> [Cursor, from<list>] {
     return .{ .list = list };
 }
 

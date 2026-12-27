@@ -24,7 +24,7 @@ pub fn HashMap(K: type, V: type, Context: type) -> type {
         }
 
         // The values, in the order they were put in
-        pub fn take_values(self: [Self, moves], gpa: Allocator) -> !own<[]V> out<self> {
+        pub fn take_values(self: [Self, moves], gpa: Allocator) -> ![own<[]V>, out<self>] {
             values: own<[]V> = try self.values.take(gpa);
             self.keys.deinit(gpa);
             gpa.free(self.index);
@@ -35,11 +35,11 @@ pub fn HashMap(K: type, V: type, Context: type) -> type {
             return self.keys.len;
         }
 
-        pub fn keys_in_order(self: &Self) -> &[]K from<self> {
+        pub fn keys_in_order(self: &Self) -> [&[]K, from<self>] {
             return self.keys.items();
         }
 
-        pub fn values_in_order(self: &Self) -> &[]V from<self> {
+        pub fn values_in_order(self: &Self) -> [&[]V, from<self>] {
             return self.values.items();
         }
 
@@ -52,7 +52,7 @@ pub fn HashMap(K: type, V: type, Context: type) -> type {
         }
 
         // Puts `value` in for `key`, and gives back the one that was there
-        pub fn fetch_put(self: &mut Self, gpa: Allocator, key: [K, into<self>], value: [V, moves, into<self>]) -> !?V out<self> {
+        pub fn fetch_put(self: &mut Self, gpa: Allocator, key: [K, into<self>], value: [V, moves, into<self>]) -> !?[V, out<self>] {
             if (self.find(key)) |at| {
                 return self.values.replace(at, value);
             }
@@ -60,7 +60,7 @@ pub fn HashMap(K: type, V: type, Context: type) -> type {
             return null;
         }
 
-        pub fn get(self: &Self, key: K) -> ?V out<self> {
+        pub fn get(self: &Self, key: K) -> ?[V, out<self>] {
             if (self.find(key)) |at| {
                 return self.values.get(at);
             }
@@ -79,7 +79,7 @@ pub fn HashMap(K: type, V: type, Context: type) -> type {
         }
 
         // Takes `key` out, and gives back its value. The last key and value take their place.
-        pub fn fetch_remove(self: &mut Self, key: K) -> ?V out<self> {
+        pub fn fetch_remove(self: &mut Self, key: K) -> ?[V, out<self>] {
             if (self.keys.len == 0) {
                 return null;
             }

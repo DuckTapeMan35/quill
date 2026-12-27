@@ -1,5 +1,5 @@
 // error: `v.head` is a `&mut` read through `v`, which is only `&`
-fn first(list: &mut List) -> &mut Item from<list> {
+fn first(list: &mut List) -> [&mut Item, from<list>] {
     v: &List = &list;
     return v.head;
 }

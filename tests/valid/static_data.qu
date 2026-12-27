@@ -35,7 +35,7 @@ fn local_static() -> static<&[]u8> {
 }
 
 // Static data outlives any loan, so it can be returned where `from<n>` is declared
-fn name_or_default(n: &Named) -> &[]u8 from<n> {
+fn name_or_default(n: &Named) -> [&[]u8, from<n>] {
     fallback: static<&[]u8> = "anonymous";
     if (n.has_name) {
         return n.name;

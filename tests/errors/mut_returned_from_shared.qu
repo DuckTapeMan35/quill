@@ -1,6 +1,6 @@
 // error: `bad` returns `&mut` from `b`, which is only borrowed with `&`
 
-extern fn bad(b: &Bar) -> &mut Bar from<b>;
+extern fn bad(b: &Bar) -> [&mut Bar, from<b>];
 
 Bar = struct {
     x: i64 = 0,

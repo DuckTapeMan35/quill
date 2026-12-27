@@ -1,9 +1,9 @@
 // A reference read from a field carries the loan of the reference it was read through
-fn head(list: &List) -> &Item from<list> {
+fn head(list: &List) -> [&Item, from<list>] {
     return list.head;
 }
 
-fn last(w: &mut Wrapper) -> &mut Item from<w> {
+fn last(w: &mut Wrapper) -> [&mut Item, from<w>] {
     v: &mut Wrapper = &mut w;
     return v.list.last;
 }

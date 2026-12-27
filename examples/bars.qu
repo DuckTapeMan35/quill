@@ -28,7 +28,7 @@ List = struct {
     head: Item,
 };
 
-fn first(list: &List) -> &Item from<list> {
+fn first(list: &List) -> [&Item, from<list>] {
     return &list.head;
 }
 

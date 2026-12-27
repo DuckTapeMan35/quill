@@ -10,6 +10,6 @@ Kept = struct {
     own: Node,
 };
 
-fn inner(k: &Kept) -> &Node out<k> {
+fn inner(k: &Kept) -> [&Node, out<k>] {
     return &k.own;
 }

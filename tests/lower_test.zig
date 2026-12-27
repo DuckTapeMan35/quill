@@ -180,7 +180,7 @@ test "$ is irrevocable" {
 }
 
 test "a returned reference" {
-    try expect_lowered("extern fn peek(b: &Bar) -> &Bar from<b>;", .{
+    try expect_lowered("extern fn peek(b: &Bar) -> [&Bar, from<b>];", .{
         .name = "peek",
         .params = &.{.{ .name = "b", .effects = &.{.{ .name = "ref", .args = &.{"Bar"} }} }},
         .returns = &.{ .{ .name = "ref", .args = &.{"Bar"} }, .{

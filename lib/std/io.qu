@@ -87,7 +87,7 @@ pub Writer = struct {
     used: [i64, private] = 0,
     waiting: [bool, private] = false,
 
-    pub fn init(buffer: &mut []u8) -> Writer from<buffer> {
+    pub fn init(buffer: &mut []u8) -> [Writer, from<buffer>] {
         return .{ .buffer = buffer };
     }
 

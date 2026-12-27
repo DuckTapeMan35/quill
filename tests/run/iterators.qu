@@ -17,7 +17,7 @@ Evens = struct {
     }
 };
 
-fn evens(items: &[]i64) -> Evens from<items> {
+fn evens(items: &[]i64) -> [Evens, from<items>] {
     return .{ .items = items };
 }
 

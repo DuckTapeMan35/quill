@@ -3,6 +3,6 @@ Bar = struct {
     x: i64 = 0,
 };
 
-fn both(a: &Bar) -> [1]&Bar from<a> {
+fn both(a: &Bar) -> [[1]&Bar, from<a>] {
     return .{ a };
 }

@@ -35,7 +35,7 @@ pub Arena = struct {
     chunks: own<[]Chunk>,
     end: i64 = 0, // how much of the last chunk is used
 
-    pub fn init(parent: Allocator) -> !Arena from<parent>: [allocates] {
+    pub fn init(parent: Allocator) -> ![Arena, from<parent>]: [allocates] {
         return .{ .parent = parent, .chunks = try parent.alloc(Chunk, 0) };
     }
 
@@ -150,11 +150,11 @@ pub FixedBuffer = struct {
     buffer: &mut []u8,
     end: i64 = 0,
 
-    pub fn init(buffer: &mut []u8) -> FixedBuffer from<buffer> {
+    pub fn init(buffer: &mut []u8) -> [FixedBuffer, from<buffer>] {
         return .{ .buffer = buffer };
     }
 
-    pub fn allocator(self: &mut FixedBuffer) -> Allocator from<self> {
+    pub fn allocator(self: &mut FixedBuffer) -> [Allocator, from<self>] {
         return Allocator.init(self);
     }
 

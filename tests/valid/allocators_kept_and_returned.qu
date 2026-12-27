@@ -7,7 +7,7 @@ Holder = struct {
     count: i64 = 0,
 };
 
-fn keep(fixed: &mut std.heap.FixedBuffer) -> Holder from<fixed> {
+fn keep(fixed: &mut std.heap.FixedBuffer) -> [Holder, from<fixed>] {
     return .{ .gpa = fixed.allocator() };
 }
 

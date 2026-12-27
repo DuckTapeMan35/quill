@@ -4,7 +4,7 @@ Node = struct {
     next: ?&Node = null,
 };
 
-fn f(l: &Node) -> &Node from<l> {
+fn f(l: &Node) -> [&Node, from<l>] {
     a: Node = .{};
     return &a;
 }

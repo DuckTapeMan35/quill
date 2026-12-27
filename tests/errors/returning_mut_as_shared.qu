@@ -1,7 +1,7 @@
 // error: `view` returns `&`, but `m` is a `&mut` reference
 // errors: 2
 
-fn view(m: &mut Bar) -> &Bar from<m> {
+fn view(m: &mut Bar) -> [&Bar, from<m>] {
     return m;
 }
 

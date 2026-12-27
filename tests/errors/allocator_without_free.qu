@@ -10,7 +10,7 @@ Bump = struct {
         return false;
     }
 
-    pub fn allocator(self: &mut Bump) -> Allocator from<self> {
+    pub fn allocator(self: &mut Bump) -> [Allocator, from<self>] {
         return Allocator.init(self);
     }
 };

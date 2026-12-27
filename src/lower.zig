@@ -64,6 +64,7 @@ pub fn call_key(arena: Allocator, in: []const u8, path: []const u8, at: u32) All
 pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Program {
     var l: Lowerer = .{ .arena = arena, .modules = ms };
     try l.types.put(l.arena, syntax.allocator_type, {});
+    for (ms.list) |m| try l.check_brackets(m.tree.rootNode());
     for (ms.list) |m| try l.collect_bundles(m.tree.rootNode());
     for (ms.list) |m| try l.collect_structs(m.tree.rootNode());
     var structs: std.ArrayList(StructDecl) = .empty;
@@ -367,6 +368,27 @@ const Lowerer = struct {
             if (old.line == d.line and old.column == d.column and eql(old.path, d.path) and eql(old.message, d.message)) return;
         }
         try l.diagnostics.append(l.arena, d);
+    }
+
+    // Without brackets, `-> T out<self>` would look like it returns two things
+    fn check_brackets(l: *Lowerer, node: ts.Node) Allocator.Error!void {
+        var effects: std.ArrayList([]const u8) = .empty;
+        var first: ?ts.Node = null;
+        var i: u32 = 0;
+        while (node.namedChild(i)) |child| : (i += 1) {
+            const field = node.fieldNameForNamedChild(i) orelse "";
+            if (kind(child) == .effect and (eql(field, "effects") or eql(field, "value"))) {
+                if (first == null) first = child;
+                try effects.append(l.arena, l.text(child));
+            }
+            try l.check_brackets(child);
+        }
+        if (effects.items.len < 2) return;
+        try l.report(first.?, try std.fmt.allocPrint(
+            l.arena,
+            "more than one effect goes in brackets: `[{s}]`",
+            .{try std.mem.join(l.arena, ", ", effects.items)},
+        ));
     }
 
     fn global(l: *Lowerer, item: ts.Node) Allocator.Error![]const u8 {

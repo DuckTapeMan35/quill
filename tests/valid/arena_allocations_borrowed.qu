@@ -19,7 +19,7 @@ fn f(alloc: Allocator) -> !i64: [std.heap.allocates] {
     return n;
 }
 
-fn make(a: [Allocator, arena]) -> !&mut Node from<a>: [std.heap.allocates] {
+fn make(a: [Allocator, arena]) -> ![&mut Node, from<a>]: [std.heap.allocates] {
     n: &mut Node = try a.create(Node);
     n.value = 7;
     return n;

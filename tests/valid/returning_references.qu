@@ -1,8 +1,8 @@
-fn same(b: &Bar) -> &Bar from<b> {
+fn same(b: &Bar) -> [&Bar, from<b>] {
     return b;
 }
 
-fn first(list: &Bar) -> &Bar from<list> {
+fn first(list: &Bar) -> [&Bar, from<list>] {
     r: &Bar = &list;
     return r;
 }

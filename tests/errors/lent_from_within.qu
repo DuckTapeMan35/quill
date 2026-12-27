@@ -10,7 +10,7 @@ Ring = struct {
     first: &Node,
 };
 
-fn first(r: &Ring) -> &Node from<r> {
+fn first(r: &Ring) -> [&Node, from<r>] {
     return r.first;
 }
 

@@ -1,6 +1,6 @@
 // error: `from<b>` must name a reference parameter, but `b` is passed by value
 
-extern fn bad(b: [own<Bar>, keeps]) -> &Bar from<b>;
+extern fn bad(b: [own<Bar>, keeps]) -> [&Bar, from<b>];
 
 Bar = struct {
     x: i64 = 0,

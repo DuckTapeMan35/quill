@@ -10,7 +10,7 @@ fn Counting(T: type) -> type {
         end: i64 = 0,
         made: T = 0,
 
-        pub fn allocator(self: &mut Self) -> Allocator from<self> {
+        pub fn allocator(self: &mut Self) -> [Allocator, from<self>] {
             return Allocator.init(self);
         }
 

@@ -9,7 +9,7 @@ List = struct {
     size: i64 = 0,
 };
 
-fn head(list: &mut List) -> &mut Item from<list> {
+fn head(list: &mut List) -> [&mut Item, from<list>] {
     return list.head;
 }
 

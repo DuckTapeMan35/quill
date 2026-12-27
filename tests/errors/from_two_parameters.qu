@@ -12,7 +12,7 @@ Bag = struct {
     gpa: Allocator,
 };
 
-fn bag(gpa: Allocator, n: &Node) -> Bag from<n, gpa> {
+fn bag(gpa: Allocator, n: &Node) -> [Bag, from<n, gpa>] {
     return .{ .of = n, .gpa = gpa };
 }
 

@@ -61,7 +61,9 @@
   @end
 
   - `x: [e1, e2]`: effects on parameter `x`
-  - `x: e`: a single effect can drop the brackets
+  - `x: e`: a single effect can drop the brackets, and more than one can't, wherever effects are written:
+    `-> T out<self>` would look like it returns two things, so it's `-> [T, out<self>]`. `?` and `!` go
+    outside: `-> !?[T, out<self>]`.
   - `-> T: [e1, e2]`: the returned value's effects, then the call's, as a name comes before its effects
   - `-> !T`: shorthand for `-> T: [fails]`; `$` marks an irrevocable call the same way
   - `-> ?T`: the returned value may be null, i.e. `T` plus `nullable`
@@ -79,8 +81,8 @@
   - `~T`: shorthand for `own<T>`
   - A single call effect needs no brackets: `-> !void: io` is `-> void: [io, fails]`.
 
-  Effects that relate two values name the other one: `-> &Item from<list>` borrows `list`,
-  `-> &Item out<list>` is something `list` holds, and `item: [&Item, into<list>]` may be kept in `list`.
+  Effects that relate two values name the other one: `-> [&Item, from<list>]` borrows `list`,
+  `-> [&Item, out<list>]` is something `list` holds, and `item: [&Item, into<list>]` may be kept in `list`.
   Each can name several: `from<nodes, gpa>`.
 
 * Files and imports
@@ -572,7 +574,7 @@
 ** References that outlive the call
    - `r: &Bar = &x;` and `r: &mut Bar = &mut x;` create local references, which follow the same rules as
      reference parameters.
-   - A returned reference must say what it borrows from: `-> &Item from<list>`, where `list` is a
+   - A returned reference must say what it borrows from: `-> [&Item, from<list>]`, where `list` is a
      reference parameter. The result then carries a *loan* on whatever the caller passed as `list`.
    - `from<x>` must name a reference parameter, or one passed by value that holds references, like an
      `Allocator` or a `Cursor`, whose loans the result then carries. A `&mut` result needs `x` to be `&mut`.
@@ -580,7 +582,7 @@
      `peek(&bar)` a `&` one. What an arena's allocator makes is the one exception: it's new memory,
      so it can be `&mut` while the arena is only borrowed.
    - `from<nodes, gpa>` borrows from both. A struct that also keeps the allocator it's given says so.
-   - `out<list>` is for what `list` holds references to: `fn pop(self: &mut Self) -> ?T out<self>`. The
+   - `out<list>` is for what `list` holds references to: `fn pop(self: &mut Self) -> ?[T, out<self>]`. The
      result borrows what those references point at, so `list` can change or be freed while it's used.
      Returning part of `list`'s own memory this way is an error.
    - `into<list>` on a parameter lets the call keep it: `item: [&Item, into<list>]`. From then on, what the
@@ -631,7 +633,7 @@
      Each value carries the loan: `c: Cursor = .{ .list = &mut list };` borrows `list` as
      `r: &mut List = &mut list;` would, until the last use of `c` or `c.list`.
    - Returning a struct that holds a reference needs `from<...>` or `out<...>`, like a returned reference:
-     `-> Cursor from<list>`. The caller's result borrows the argument passed as `list`.
+     `-> [Cursor, from<list>]`. The caller's result borrows the argument passed as `list`.
    - Copying a struct reborrows its references: after `d: Cursor = c;`, `d.list` borrows `c.list`,
      so `c` is locked while `d` is still used. A `&` field copies freely; a `&mut` one is taken
      exclusively.
@@ -640,7 +642,7 @@
    - Passing a struct that holds a `&mut` by value uses that `&mut` exclusively, as passing `&mut list`
      would.
    @code quill
-   fn start(list: &mut List) -> Cursor from<list> {
+   fn start(list: &mut List) -> [Cursor, from<list>] {
        return .{ .list = list };
    }
    @end
@@ -949,7 +951,7 @@
      allocator.
    - An `Allocator` refers to what allocates, like a `&` to it. One that's there for the whole run, like
      the system's pages or `main`'s, is `static<Allocator>` and borrows nothing. One made from a value
-     says so, `-> Allocator from<self>`, and what it borrows can't change, move or be freed while the
+     says so, `-> [Allocator, from<self>]`, and what it borrows can't change, move or be freed while the
      allocator is still used. Copies, and structs that keep one, carry the loan like a reference field.
    - Any struct with these methods can allocate, as `Allocator.init(self)`. The runtime calls them, so
      they must be exactly these, and the compiler makes the table it calls them through:

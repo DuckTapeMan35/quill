@@ -219,6 +219,7 @@ module.exports = grammar({
     nullable_marker: (_) => '?',
 
     // `?` marks a value that may be null, wherever the value's effects are written.
+    // More than one effect needs brackets, which is checked after parsing, to say so better.
     _effects: ($) => seq(
       optional(field('nullable', $.nullable_marker)),
       choice($.effect_list, repeat1($.effect)),

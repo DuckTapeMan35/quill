@@ -4,14 +4,14 @@ Bar = struct {
     x: i64 = 0,
 };
 
-fn find(a: &Bar) -> !&Bar from<a> {
+fn find(a: &Bar) -> ![&Bar, from<a>] {
     if (a.x == 0) {
         return error.NotFound;
     }
     return a;
 }
 
-fn other(b: &Bar) -> &Bar from<b> {
+fn other(b: &Bar) -> [&Bar, from<b>] {
     return b;
 }
 

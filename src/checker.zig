@@ -422,7 +422,7 @@ const Checker = struct {
         for (refs) |r| {
             if (r.kind == .ref_mut) kind = .ref_mut;
         }
-        const help = "name the reference parameter it borrows from, e.g. `-> &Item from<list>`";
+        const help = "name the reference parameter it borrows from, e.g. `-> [&Item, from<list>]`";
         for (f.returns) |e| {
             if (lends(e)) break;
         } else {

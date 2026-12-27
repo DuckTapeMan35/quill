@@ -1,0 +1,33 @@
+// error: more than one effect goes in brackets: `[&Bar, from<a>]`
+// errors: 4
+Bar = struct {
+    x: i64 = 0,
+};
+
+fn pick(a: &Bar) -> &Bar from<a> {
+    return a;
+}
+
+fn maybe(a: &Bar) -> ?&Bar from<a> {
+    return a;
+}
+
+// It's an error even in a function that makes types and that nothing uses
+pub fn Box(T: type) -> type {
+    return struct {
+        item: T,
+
+        pub fn get(self: &Self) -> T out<self> {
+            return self.item;
+        }
+    };
+}
+
+fn close(b: own<*Bar> frees, gpa: Allocator) -> void {
+    gpa.destroy(b);
+}
+
+fn main() -> i64 {
+    a: Bar = .{};
+    return pick(&a).x;
+}

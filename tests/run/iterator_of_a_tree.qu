@@ -37,7 +37,7 @@ Walk = struct {
     }
 };
 
-fn walk(gpa: Allocator, nodes: &List(Node), root: i64) -> !Walk from<nodes, gpa>: std.heap.allocates {
+fn walk(gpa: Allocator, nodes: &List(Node), root: i64) -> ![Walk, from<nodes, gpa>]: std.heap.allocates {
     waiting: List(i64) = try List(i64).init(gpa);
     w: Walk = .{ .nodes = nodes, .waiting = waiting, .gpa = gpa };
     try w.go_down(root);

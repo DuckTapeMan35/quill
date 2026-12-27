@@ -1,5 +1,5 @@
 // error: `v.cursor.list` is a `&mut` read through `v`, which is only `&`
-fn get(w: &mut Wrapper) -> Cursor from<w> {
+fn get(w: &mut Wrapper) -> [Cursor, from<w>] {
     v: &Wrapper = &w;
     return v.cursor;
 }
