@@ -26,6 +26,7 @@ extern fn quill_build_end(build: [*c]u8) -> bool: [io];
 extern fn quill_task_file_size(task: [*c]u8, file: i64) -> i64;
 extern fn quill_task_file_read(task: [*c]u8, file: i64, into: [*c]u8, count: usize) -> i64;
 extern fn quill_task_file_write(task: [*c]u8, name: [*c]const u8, len: usize, bytes: [*c]const u8, count: usize) -> i64;
+extern fn quill_task_compile(task: [*c]u8, name: [*c]const u8, len: usize, root: [*c]const u8, root_len: usize) -> i64;
 
 // Reading and writing files through `Run`. The build knows of each, and no two nodes write the same one,
 // so nodes that only do this can run in any order that gives each what it's given.
@@ -39,6 +40,10 @@ pub fn reading(task: symbol<[*c]u8>, file: symbol<i64>, into: symbol<[*c]u8>, co
 
 pub fn writing(task: symbol<[*c]u8>, name: symbol<[*c]const u8>, len: symbol<usize>, bytes: symbol<[*c]const u8>, count: symbol<usize>) -> void: effect<spreads<files>, commutes> {
     quill_task_file_write(task, name, len, bytes, count);
+}
+
+pub fn compiling(task: symbol<[*c]u8>, name: symbol<[*c]const u8>, len: symbol<usize>, root: symbol<[*c]const u8>, root_len: symbol<usize>) -> void: effect<spreads<files>, commutes> {
+    quill_task_compile(task, name, len, root, root_len);
 }
 
 // What a call added to a build will return
@@ -152,15 +157,33 @@ pub Run = struct {
         return bytes;
     }
 
-    // Writes `quill-out/name`. A file is one node's: writing one another node wrote fails.
     pub fn write(self: &Run, name: &[]u8, bytes: &[]u8) -> !File: files {
-        file: i64 = quill_task_file_write(self.task, name.ptr, @intCast(name.len), bytes.ptr, @intCast(bytes.len));
-        if (file == -17) {
-            return error.AlreadyWritten;
-        }
-        if (file < 0) {
-            try fs.check(@intCast(-file));
-        }
-        return .{ .id = file };
+        return try written(quill_task_file_write(self.task, name.ptr, @intCast(name.len), bytes.ptr, @intCast(bytes.len)));
     }
 };
+
+fn written(file: i64) -> !File {
+    if (file == -10000) {
+        return error.CompileFailed;
+    }
+    if (file == -17) {
+        return error.AlreadyWritten;
+    }
+    if (file < 0) {
+        try fs.check(@intCast(-file));
+    }
+    return .{ .id = file };
+}
+
+pub Program = struct {
+    name: static<&[]u8>,
+    root: static<&[]u8>, // the file with its `main`
+};
+
+// A node that compiles a program to `quill-out/bin/name`:
+// `b.add(Build.compile, .{ .name = "game", .root = "src/main.qu" })`
+pub fn compile(run: &mut Run, program: Program) -> !File: files {
+    name: static<&[]u8> = program.name;
+    root: static<&[]u8> = program.root;
+    return try written(quill_task_compile(run.task, name.ptr, @intCast(name.len), root.ptr, @intCast(root.len)));
+}

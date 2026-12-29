@@ -191,7 +191,7 @@
   - Every `create`, `alloc`, `dupe` and `realloc`, on any allocator, does `std.heap.allocates`,
     whose uses commute. Giving memory back doesn't.
   - `std.fs` reads and changes files, and does `std.fs.files` (see Files).
-  - `std.Build` describes and runs a build (see Building).
+  - `std.Build` describes and runs a build.
   - `std.fmt.int` and `std.fmt.float` write a number as text at the start of a buffer, and fail with
     `error.NoSpaceLeft` when it doesn't fit.
     These are spreading effects defined in Quill, so a program that imports `std` says them, like
@@ -1394,9 +1394,13 @@
   - Nodes that say `$` run last. A node after one of them says `$` too, or can't fail.
   - *Files.* `run.write(name, bytes)` writes `quill-out/name` and gives a `File`, and `run.read(file)`
     reads one. Each file is written by one node. This is `Build.files`, which commutes.
+  - *Programs.* `b.add(Build.compile, .{ .name = "game", .root = "src/main.qu" })` compiles a program to
+    `quill-out/bin/game`, with the compiler that runs the build. If it's refused, the node fails with
+    `error.CompileFailed`, and the executable that was there stays. `root` is read from disk, so it can't
+    be a file that another node of the same build writes.
   - A program can make a `std.Build` of its own, and run it with `b.run(io, "goal")`, which is
     irrevocable since what its nodes do may be.
-  - Not built yet: compiling and testing programs as nodes, the cache, `--mode` and `-D` options for
+  - Not built yet: testing programs as nodes, the cache, `--mode`, libraries and `-D` options for
     `build.qu`, and packages.
 
 * Examples

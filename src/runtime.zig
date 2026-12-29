@@ -742,19 +742,23 @@ export fn quill_fs_exists(ptr: [*]const u8, len: usize) bool {
     return true;
 }
 
-// Writes `bytes` beside `path` to be put in its place, after what's there now with `append`. The
-// errno, or 0.
-export fn quill_fs_write(ptr: [*]const u8, len: usize, bytes: [*]const u8, count: usize, append: bool) i32 {
-    const path = path_of(ptr, len);
+// `/a/.b.quill-7-1` for `/a/b`: a name nothing else uses
+fn temp_beside(path: []const u8) [:0]u8 {
     const slash = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| i + 1 else 0;
     const n = @atomicRmw(u64, &staged_count, .Add, 1, .monotonic) + 1;
-    const temp = std.fmt.allocPrintSentinel(
+    return std.fmt.allocPrintSentinel(
         gpa,
         "{s}.{s}.quill-{d}-{d}",
         .{ path[0..slash], path[slash..], linux.getpid(), n },
         0,
     ) catch out_of_memory();
-    const staged: Staged = .{ .path = path, .temp = temp };
+}
+
+// Writes `bytes` beside `path` to be put in its place, after what's there now with `append`. The
+// errno, or 0.
+export fn quill_fs_write(ptr: [*]const u8, len: usize, bytes: [*]const u8, count: usize, append: bool) i32 {
+    const path = path_of(ptr, len);
+    const staged: Staged = .{ .path = path, .temp = temp_beside(path) };
     if (write_temp(staged, bytes[0..count], append)) |code| {
         staged.discard();
         return code;
@@ -2061,17 +2065,25 @@ export fn quill_build_plan(b: *Build, goal: [*]const u8, len: usize) bool {
     return plan(b, goal[0..len]);
 }
 
-// For the goal the program was run with
 export fn quill_build_plan_asked(b: *Build) bool {
-    var buffer: [4096]u8 = undefined;
+    var buffer: [8192]u8 = undefined;
+    return plan(b, argument(&buffer, 1) orelse "");
+}
+
+// `quill build` runs its program with the goal, then the compiler's own path
+fn argument(buffer: []u8, n: usize) ?[:0]const u8 {
     const rc = linux.openat(linux.AT.FDCWD, "/proc/self/cmdline", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-    if (failure(rc) != 0) return plan(b, "");
+    if (failure(rc) != 0) return null;
     defer _ = linux.close(@intCast(rc));
-    const got = linux.read(@intCast(rc), &buffer, buffer.len);
-    if (failure(got) != 0) return plan(b, "");
-    var args = std.mem.splitScalar(u8, buffer[0..got], 0);
-    _ = args.next();
-    return plan(b, args.next() orelse "");
+    const got = linux.read(@intCast(rc), buffer.ptr, buffer.len);
+    if (failure(got) != 0) return null;
+    var at: usize = 0;
+    for (0..n + 1) |i| {
+        const end = std.mem.indexOfScalarPos(u8, buffer[0..got], at, 0) orelse return null;
+        if (i == n) return buffer[at..end :0];
+        at = end + 1;
+    }
+    unreachable;
 }
 
 fn plan(b: *Build, goal: []const u8) bool {
@@ -2238,11 +2250,66 @@ export fn quill_task_file_read(t: *Task, file: usize, into: [*]u8, count: usize)
 
 const build_dir = "quill-out/";
 
-// Writes what a node made under `quill-out`, where each file is one node's. The file, or minus the errno.
+// Writes what a node made under `quill-out`. The file, or minus the errno.
 export fn quill_task_file_write(t: *Task, name: [*]const u8, len: usize, bytes: [*]const u8, count: usize) i64 {
+    const file = claim_file(t, name[0..len]);
+    if (file < 0) return file;
+    const path = file_at(t, @intCast(file));
+    const code = quill_fs_write(path.ptr, path.len, bytes, count, false);
+    return if (code != 0) -code else file;
+}
+
+const compile_failed: i64 = -10000; // which is no errno
+
+// Has the compiler build `root` as `quill-out/bin/name`. The file, or minus the errno.
+export fn quill_task_compile(t: *Task, name: [*]const u8, len: usize, root: [*]const u8, root_len: usize) i64 {
+    const under = std.mem.concat(gpa, u8, &.{ "bin/", name[0..len] }) catch out_of_memory();
+    defer gpa.free(under);
+    const file = claim_file(t, under);
+    if (file < 0) return file;
+    const path = gpa.dupeSentinel(u8, file_at(t, @intCast(file)), 0) catch out_of_memory();
+    const staged: Staged = .{ .path = path, .temp = temp_beside(path) };
+    const from = gpa.dupeSentinel(u8, root[0..root_len], 0) catch out_of_memory();
+    defer gpa.free(from);
+    var buffer: [8192]u8 = undefined;
+    const compiler = argument(&buffer, 2) orelse "quill";
+    const code = run_program(&.{ compiler, "build", from, "-o", staged.temp.? });
+    if (code != 0) {
+        staged.discard();
+        return if (code > 0) compile_failed else code;
+    }
+    stage(staged);
+    log(.{ .staged = staged });
+    return file;
+}
+
+extern fn posix_spawnp(pid: *c_int, file: [*:0]const u8, actions: ?*const anyopaque, attributes: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) c_int;
+extern var environ: [*:null]const ?[*:0]const u8;
+
+// Its exit code, or minus the errno of not running it
+fn run_program(args: []const [:0]const u8) i64 {
+    const argv = gpa.allocSentinel(?[*:0]const u8, args.len, null) catch out_of_memory();
+    defer gpa.free(argv);
+    for (args, argv) |a, *to| to.* = a.ptr;
+    var pid: c_int = undefined;
+    const code = posix_spawnp(&pid, args[0].ptr, null, null, argv.ptr, environ);
+    if (code != 0) return -code;
+    var status: i32 = undefined;
+    while (true) {
+        const waited = failure(linux.waitpid(pid, &status, 0));
+        if (waited == 0) break;
+        if (waited != @backingInt(linux.E.INTR)) return -waited;
+    }
+    const ended_as: u32 = @bitCast(status);
+    return if (linux.W.IFEXITED(ended_as)) linux.W.EXITSTATUS(ended_as) else 1;
+}
+
+// `quill-out/name`, with its directories made, for a node that's about to write it: each file is one
+// node's. The file, or minus the errno.
+fn claim_file(t: *Task, name: []const u8) i64 {
     const root = path_of(build_dir, build_dir.len);
     defer gpa.free(root);
-    const given = std.mem.concat(gpa, u8, &.{ root, "/", name[0..len] }) catch out_of_memory();
+    const given = std.mem.concat(gpa, u8, &.{ root, "/", name }) catch out_of_memory();
     defer gpa.free(given);
     const path = path_of(given.ptr, given.len);
     defer gpa.free(path);
@@ -2264,8 +2331,7 @@ export fn quill_task_file_write(t: *Task, name: [*]const u8, len: usize, bytes: 
         if (code == 0) log(.{ .made = parent }) else gpa.free(parent);
         if (code != 0 and code != @backingInt(linux.E.EXIST)) return -code;
     };
-    const code = quill_fs_write(path.ptr, path.len, bytes, count, false);
-    return if (code != 0) -code else @intCast(file);
+    return @intCast(file);
 }
 
 export fn quill_stuck() noreturn {

@@ -169,6 +169,8 @@ pub fn build(b: *std.Build) void {
         run_tests.setCwd(b.path("."));
         // The .qu programs are read at run time, so the cache can't tell when they change
         if (std.mem.eql(u8, name, "programs") or std.mem.eql(u8, name, "run")) run_tests.has_side_effects = true;
+        // Builds have the installed compiler compile their programs
+        if (std.mem.eql(u8, name, "run")) run_tests.step.dependOn(b.getInstallStep());
         test_step.dependOn(&run_tests.step);
     }
 }

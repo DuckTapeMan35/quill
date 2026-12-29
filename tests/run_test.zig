@@ -210,7 +210,12 @@ test "a `build.qu` becomes a program that runs the goal it's given" {
     const ran = [_]struct { goal: []const u8, stdout: []const u8, stderr: []const u8 = "", code: u8 = 0 }{
         .{ .goal = "", .stdout = "hello, everyone" },
         .{ .goal = "quill", .stdout = "hello, quill" },
-        .{ .goal = "other", .stdout = "", .stderr = "error: the build has no goal `other`: it has `default`, `quill`\n", .code = 1 },
+        .{
+            .goal = "other",
+            .stdout = "",
+            .stderr = "error: the build has no goal `other`: it has `default`, `quill`, `program`, `broken`\n",
+            .code = 1,
+        },
     };
     for (ran) |r| {
         const result = try std.process.run(alloc, io, .{ .argv = &.{ "./build", r.goal }, .cwd = .{ .path = dir } });
@@ -237,4 +242,31 @@ test "a `build.qu` that isn't one is refused" {
         const said = try std.mem.join(alloc, "\n", result.rejected);
         try std.testing.expect(std.mem.indexOf(u8, said, r[1]) != null);
     }
+}
+
+test "a node compiles a program, or fails with what the compiler said" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const dir = ".zig-cache/quill-run/compiles";
+    const cwd: std.process.Child.Cwd = .{ .path = dir };
+    const compiler = "../../../zig-out/bin/quill";
+    try std.Io.Dir.cwd().createDirPath(io, dir);
+    const built = try quill.compile.compile(alloc, io, tools, "tests/build/build.qu", dir ++ "/build", .{ .describes = true });
+    try std.testing.expectEqual(.built, std.meta.activeTag(built));
+
+    const compiled = try std.process.run(alloc, io, .{ .argv = &.{ "./build", "program", compiler }, .cwd = cwd });
+    try std.testing.expectEqualStrings("", compiled.stderr);
+    try std.testing.expectEqual(0, compiled.term.exited);
+    const ran = try std.process.run(alloc, io, .{ .argv = &.{"quill-out/bin/hello"}, .cwd = cwd });
+    try std.testing.expectEqualStrings("hello, world\n", ran.stdout);
+
+    // `hello` is compiled again here, and stays as it was
+    const failed = try std.process.run(alloc, io, .{ .argv = &.{ "./build", "broken", compiler }, .cwd = cwd });
+    try std.testing.expectEqual(1, failed.term.exited);
+    try std.testing.expect(std.mem.indexOf(u8, failed.stderr, "divides by zero") != null);
+    try std.testing.expect(std.mem.indexOf(u8, failed.stderr, "failed: CompileFailed") != null);
+    try std.Io.Dir.cwd().access(io, dir ++ "/quill-out/bin/hello", .{});
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, dir ++ "/quill-out/bin/broken", .{}));
 }

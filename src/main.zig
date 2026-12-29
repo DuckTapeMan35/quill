@@ -3,7 +3,7 @@ const Io = std.Io;
 const quill = @import("quill");
 
 const usage =
-    \\usage: quill <command> <file> [--mode debug|safe|fast] [-I dir] [-L dir] [-l library]
+    \\usage: quill <command> <file> [--mode debug|safe|fast] [-o file] [-I dir] [-L dir] [-l library]
     \\       quill build [goal]
     \\       quill fmt [--check] <file>...
     \\
@@ -16,6 +16,7 @@ const usage =
     \\  --mode debug  not optimized, and panics when an integer overflows: what's built if none is given
     \\         safe   optimized, and still panics
     \\         fast   optimized, and integers that overflow wrap
+    \\  -o     where to put the executable
     \\  -I     look for `@cInclude`d headers in this directory too
     \\  -L     look for libraries in this directory, when linking and when the program runs
     \\  -l     link this C library: `-l raylib` is `libraylib`
@@ -28,6 +29,7 @@ const Flags = struct {
     library_dirs: std.ArrayList([]const u8) = .empty,
     libraries: std.ArrayList([]const u8) = .empty,
     mode: quill.compile.Mode = .debug,
+    out: ?[]const u8 = null,
 };
 
 const Command = enum { parse, check, build };
@@ -49,6 +51,12 @@ fn main_impl(init: std.process.Init) !void {
             i += 1;
             if (i == args.len) break;
             flags.mode = std.meta.stringToEnum(quill.compile.Mode, args[i]) orelse break;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "-o")) {
+            i += 1;
+            if (i == args.len) break;
+            flags.out = args[i];
             continue;
         }
         const list = if (std.mem.startsWith(u8, arg, "-I"))
@@ -152,15 +160,19 @@ fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, fla
 }
 
 fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, flags: Flags) !void {
-    return compile(init, alloc, path, path[0 .. path.len - 3], flags, false);
+    return compile(init, alloc, path, flags.out orelse path[0 .. path.len - 3], flags, false);
 }
 
-// Compiles the program `build.qu` describes, and has it run `goal`
+// Compiles the program `build.qu` describes, and has it run `goal`, with this compiler for its nodes
 fn build_goal(init: std.process.Init, alloc: std.mem.Allocator, goal: []const u8, flags: Flags) !void {
     try Io.Dir.cwd().createDirPath(init.io, ".quill-cache");
     const program = ".quill-cache/build";
     try compile(init, alloc, "build.qu", program, flags, true);
-    var child = try std.process.spawn(init.io, .{ .argv = &.{ program, goal } });
+    var child = try std.process.spawn(init.io, .{ .argv = &.{
+        program,
+        goal,
+        try std.process.executablePathAlloc(init.io, alloc),
+    } });
     const term = try child.wait(init.io);
     if (!term.success()) return error.Reported;
 }
