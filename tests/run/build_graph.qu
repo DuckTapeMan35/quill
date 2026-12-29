@@ -1,0 +1,108 @@
+// exit: 0
+// stdout: 9 packed 1 2\n
+// Each node is given what others return, and each file is there for the nodes after the one that wrote it.
+// The slow ones run at the same time: one after another they'd take 12 seconds, past what a test is allowed.
+std = @import("std");
+Build = std.Build;
+Node = Build.Node;
+File = Build.File;
+Io = std.io.Io;
+
+Options = struct {
+    name: static<&[]u8>,
+    copies: i64 = 1,
+};
+
+fn two() -> i64 {
+    return 2;
+}
+
+fn twice(run: &mut Build.Run, n: i64) -> !i64 {
+    return n * 2;
+}
+
+fn sum(run: &mut Build.Run, a: i64, b: i64) -> i64: suspends {
+    std.io.sleep(run.io, 1000000);
+    return a + b;
+}
+
+fn slow(run: &mut Build.Run) -> void: suspends {
+    std.io.sleep(run.io, 1500000000);
+}
+
+fn pack(run: &mut Build.Run, options: Options) -> !File: Build.files {
+    return try run.write(options.name, "packed ");
+}
+
+fn copy(run: &mut Build.Run, from: File, to: static<&[]u8>) -> !File: [Build.files, std.heap.allocates] {
+    bytes: ~[]u8 = try run.read(from);
+    out: File = try run.write(to, &bytes);
+    run.gpa.free(bytes);
+    return out;
+}
+
+fn show(run: &mut Build.Run, n: i64, file: File) -> !void: [Build.files, std.heap.allocates, std.io.stdout, io] {
+    bytes: ~[]u8 = try run.read(file);
+    std.io.print_int(n);
+    std.io.print(" ");
+    std.io.print(&bytes);
+    run.gpa.free(bytes);
+}
+
+fn clean(io: Io) -> !void: [std.fs.files, io] {
+    try std.fs.remove("quill-out/test/graph/a.bin");
+    try std.fs.remove("quill-out/test/graph/b.bin");
+}
+
+fn count(n: &mut i64) -> void {
+    n.* += 1;
+}
+
+fn show_count(n: &i64) -> void: [std.io.stdout, io] {
+    std.io.print_int(n.*);
+    std.io.print(" ");
+}
+
+fn show_count_and_end(n: &i64) -> void: [std.io.stdout, io] {
+    std.io.print_int(n.*);
+    std.io.print("\n");
+}
+
+// Nodes made by a function of the program
+fn slow_ones(b: &mut Build, last: Build.AnyNode) -> void {
+    for (0..8) |i| {
+        b.needs(last, b.add(slow));
+    }
+}
+
+fn main(io: Io) -> $void: [suspends, std.fs.files] {
+    b: ~Build = Build.init();
+    total: Node(i64) = b.add(sum, b.add(twice, b.add(two)), 5);
+    packed: Node(File) = b.add(pack, .{ .name = "test/graph/a.bin" });
+    copied: Node(File) = b.add(copy, packed, "test/graph/b.bin");
+    shown: Node(void) = b.add(show, total, copied);
+    slow_ones(&mut b, shown);
+
+    n: Build.Resource(i64) = b.resource(i64, 0);
+    counted: Node(void) = b.add(show_count, n);
+    ended: Node(void) = b.add(show_count_and_end, n);
+    b.needs(counted, shown);
+    b.needs(ended, counted);
+    // Either may go first, but they don't run at the same time
+    one: Node(void) = b.add(count, n);
+    other: Node(void) = b.add(count, n);
+    b.apart(one, other);
+    b.needs(counted, one);
+    b.needs(ended, other);
+    b.before(shown, one);
+    b.before(counted, other);
+    // This one isn't needed, so nothing says where it goes
+    never: Node(void) = b.add(count, n);
+    b.before(never, one);
+    b.goal("show", ended);
+    b.run(io, "show") catch {
+        return error.Unexpected;
+    };
+    b.deinit();
+    try clean(io);
+}

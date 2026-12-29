@@ -95,6 +95,8 @@
     can only be used by the file that declares its struct, to read it, write it or give it
     in a struct literal.
   - `pub show = @import("show.qu");` passes an import on: `shapes.show.putchar(...)`.
+  - A file named after a `pub` struct it declares is also that struct, as Zig's `Build.zig` is: with
+    `Build` in `Build.qu`, `std.Build` is the struct, and `std.Build.Node` is something else in the file.
   - `Writer = std.io.Writer;` is an alias: another name for a declaration, as Zig's
     `const Writer = std.io.Writer;`. It can name a function, struct, state, effect, bundle, trait or
     function that makes a type, and is used as that would be: `Flush<_ -> written>`, `List(i64)`,
@@ -183,14 +185,15 @@
     built, and `std` from `std.qu`. A file can import only inside its own package, and `std` from
     anywhere. No file of the program can be named `std` or `std.something`.
   - It's split by what it does, and says so with effects a program is held to like its own:
-    - `std.io.print`, `print_int` and `print_float` write to standard output and do `std.io.stdout`;
-      `std.io.eprint` writes to standard error and does `std.io.stderr`.
-    - `std.io.sleep(io, ns)` waits, and suspends (see Async).
-    - Every `create`, `alloc`, `dupe` and `realloc`, on any allocator, does `std.heap.allocates`,
-      whose uses commute. Giving memory back doesn't.
-    - `std.fs` reads and changes files, and does `std.fs.files` (see Files).
-    - `std.fmt.int` and `std.fmt.float` write a number as text at the start of a buffer, and fail with
-      `error.NoSpaceLeft` when it doesn't fit.
+  - `std.io.print`, `print_int` and `print_float` write to standard output and do `std.io.stdout`;
+    `std.io.eprint` writes to standard error and does `std.io.stderr`.
+  - `std.io.sleep(io, ns)` waits, and suspends (see Async).
+  - Every `create`, `alloc`, `dupe` and `realloc`, on any allocator, does `std.heap.allocates`,
+    whose uses commute. Giving memory back doesn't.
+  - `std.fs` reads and changes files, and does `std.fs.files` (see Files).
+  - `std.Build` describes and runs a build (see Building).
+  - `std.fmt.int` and `std.fmt.float` write a number as text at the start of a buffer, and fail with
+    `error.NoSpaceLeft` when it doesn't fit.
     These are spreading effects defined in Quill, so a program that imports `std` says them, like
     `-> void: [std.io.stdout, io]`.
   - `std.io.Writer` buffers standard output. It's declared `out: [std.io.Writer, std.io.Flush]`, its
@@ -683,6 +686,8 @@
     and `exists` seeing what the program has changed so far. Where a call fails, the files are as they
     were; once nothing can undo the call, they change, when the memory it freed is given back. Paths are
     absolute and normalized first, so `x.txt` and `./x.txt` are one file.
+  - A call started with `io.async` sees what its caller has changed, and its caller sees what it changed
+    once it's awaited.
   - A new file's bytes are written beside it, synced, and renamed over it then, so another program sees
     the old file or the new one, never part of either. What could stop that (a directory in the way, a
     missing directory) is found when the change is made, while the call can still fail.
@@ -1341,6 +1346,58 @@
   Rust-style: `error:`, a location, and a `help:` line wherever the compiler can suggest a fix. Lowering
   and codegen errors give a line and column; the checker's name the function, and will give a line and
   column too. A warning is written the same way, with `warning:`, and doesn't stop the build.
+
+* Building (partly built)
+  `quill build` runs the build that `build.qu` describes, which is a graph of calls:
+
+  @code quill
+  fn pack(run: &mut Build.Run, image: File) -> !File: [Build.files, std.heap.allocates] {
+      bytes: ~[]u8 = try run.read(image);
+      packed: File = try run.write("sprites.bin", &bytes);
+      run.gpa.free(bytes);
+      return packed;
+  }
+
+  pub fn build(b: &mut Build) -> void {
+      sprites: Node(File) = b.add(pack, b.file("assets/sprites.png"));
+      b.goal("sprites", sprites);
+  }
+  @end
+
+  - `build` only says what the build is, so it can't do `io`: nodes do. It can use functions that take
+    the build and add nodes, and a call that fails leaves the build as it was before it.
+  - *Nodes.* `b.add(f, ...)` records a call to `f`, a function declared at the top of a file, and gives a
+    `Node(T)` for the `T` it returns. Another call takes that node where it wants a `T`. If the first
+    parameter of `f` is a `&mut Build.Run`, the build gives it that itself. What a node is given and
+    returns can't own or refer to anything, except `static` data.
+  - *Constraints* say what must be true, not when each node runs:
+    - a node runs after those whose results it's given;
+    - `b.needs(x, y)` runs `y` before `x`, and brings it into the build;
+    - `b.before(x, y)` runs `x` before `y` if both are in the build;
+    - `b.apart(x, y)` never runs both at the same time, and either may go first;
+    - two nodes that share an effect that keeps its order, or `io`, need one of these between them.
+  - *Resources.* `b.resource(Db, .{ ... })` is a value nodes share: a function that takes `&Db` or
+    `&mut Db` is lent it. If one of two nodes changes it, something must say which goes first. It holds
+    its first value again each time the build runs.
+  - *States as constraints.* A node that takes `db: [&mut Db, Schema<migrated>]` runs while the resource
+    is `migrated`. The build brings in the nodes that take it there, by the fewest steps, and then those
+    that take it to a state it can end in. It leaves each state once, and if two nodes would do for a
+    step, `b.needs` says which.
+  - *Goals.* `b.goal("release", x)` makes `x` part of what `quill build release` runs, with all it needs.
+    `quill build` runs the goal `default`, or without one, every node that can be undone.
+  - A graph that can't be run, because it goes in a circle or leaves an order to chance, is refused
+    before any node runs.
+  - *Running.* Each node runs as soon as what it waits for has succeeded, alongside the others. The
+    build is one transaction: if a node fails, those after it in the build's order are cancelled, and
+    what the others did is undone. The failure that's said is the first in that order, so it's the same
+    each time.
+  - Nodes that say `$` run last. A node after one of them says `$` too, or can't fail.
+  - *Files.* `run.write(name, bytes)` writes `quill-out/name` and gives a `File`, and `run.read(file)`
+    reads one. Each file is written by one node. This is `Build.files`, which commutes.
+  - A program can make a `std.Build` of its own, and run it with `b.run(io, "goal")`, which is
+    irrevocable since what its nodes do may be.
+  - Not built yet: compiling and testing programs as nodes, the cache, `--mode` and `-D` options for
+    `build.qu`, and packages.
 
 * Examples
   `examples/raylib` draws bouncing balls with raylib. A window there is owned, a frame has states so it

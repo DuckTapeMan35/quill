@@ -4,11 +4,13 @@ const quill = @import("quill");
 
 const usage =
     \\usage: quill <command> <file> [--mode debug|safe|fast] [-I dir] [-L dir] [-l library]
+    \\       quill build [goal]
     \\       quill fmt [--check] <file>...
     \\
     \\  parse  print the syntax tree
     \\  check  check the program's effects
-    \\  build  compile the program to an executable beside it
+    \\  build  compile the program to an executable beside it. Without a file, run a goal of the build
+    \\         that `build.qu` describes, or without a goal, all of it that can be undone.
     \\  fmt    lay the files out as the standard library is, or with `--check`, say which aren't
     \\
     \\  --mode debug  not optimized, and panics when an integer overflows: what's built if none is given
@@ -37,7 +39,7 @@ fn main_impl(init: std.process.Init) !void {
 
     const args = try init.minimal.args.toSlice(alloc);
     if (args.len >= 3 and std.mem.eql(u8, args[1], "fmt")) return format(init, alloc, args[2..]);
-    const command = if (args.len >= 3) std.meta.stringToEnum(Command, args[1]) else null;
+    const command = if (args.len >= 2) std.meta.stringToEnum(Command, args[1]) else null;
     var path: ?[]const u8 = null;
     var flags: Flags = .{};
     var i: usize = 2;
@@ -68,6 +70,8 @@ fn main_impl(init: std.process.Init) !void {
             i += 1;
             try list.append(alloc, args[i]);
         } else break;
+    } else if (command == .build and (path == null or !std.mem.endsWith(u8, path.?, ".qu"))) {
+        return build_goal(init, alloc, path orelse "", flags);
     } else if (command != null and path != null) switch (command.?) {
         .parse => return parse(init, alloc, path.?),
         .check => return check(init, alloc, path.?, flags),
@@ -148,15 +152,20 @@ fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, fla
 }
 
 fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, flags: Flags) !void {
-    const out = if (std.mem.endsWith(
-        u8,
-        path,
-        ".qu",
-    )) path[0 .. path.len - 3] else try std.fmt.allocPrint(
-        alloc,
-        "{s}.out",
-        .{path},
-    );
+    return compile(init, alloc, path, path[0 .. path.len - 3], flags, false);
+}
+
+// Compiles the program `build.qu` describes, and has it run `goal`
+fn build_goal(init: std.process.Init, alloc: std.mem.Allocator, goal: []const u8, flags: Flags) !void {
+    try Io.Dir.cwd().createDirPath(init.io, ".quill-cache");
+    const program = ".quill-cache/build";
+    try compile(init, alloc, "build.qu", program, flags, true);
+    var child = try std.process.spawn(init.io, .{ .argv = &.{ program, goal } });
+    const term = try child.wait(init.io);
+    if (!term.success()) return error.Reported;
+}
+
+fn compile(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, out: []const u8, flags: Flags, describes: bool) !void {
     const libraries: quill.compile.Libraries = .{ .dirs = flags.library_dirs.items, .names = flags.libraries.items };
     switch (try quill.compile.compile(
         alloc,
@@ -164,7 +173,7 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, fla
         try tools(init, alloc, flags),
         path,
         out,
-        .{ .mode = flags.mode, .libraries = libraries },
+        .{ .mode = flags.mode, .libraries = libraries, .describes = describes },
     )) {
         .built => |warnings| for (warnings) |w| std.debug.print("{s}\n", .{w}),
         .rejected => |found| {

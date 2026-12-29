@@ -1,0 +1,166 @@
+// A build is a graph of calls. `b.add(f, ...)` records one, and gives a `Node` for what it will return,
+// which another call can be given in its place. What else is said of the nodes is what has to be true of
+// the build, not when each runs: that's worked out before any of them does.
+//
+//     fn pack(run: &mut Build.Run, image: Build.File) -> !Build.File: [Build.files, std.heap.allocates] {
+//         ...
+//     }
+//
+//     pub fn build(b: &mut Build) -> void {
+//         sprites: Build.Node(Build.File) = b.add(pack, b.file("sprites.png"));
+//         b.goal("sprites", sprites);
+//     }
+fs = @import("fs.qu");
+heap = @import("heap.qu");
+io = @import("io.qu");
+
+extern fn quill_build_open() -> [*c]u8;
+extern fn quill_build_free(build: [*c]u8) -> void;
+extern fn quill_build_relate(build: [*c]u8, kind: u8, x: i64, y: i64) -> void;
+extern fn quill_build_goal(build: [*c]u8, name: [*c]const u8, len: usize, node: i64) -> void;
+extern fn quill_build_file(build: [*c]u8, path: [*c]const u8, len: usize) -> i64;
+extern fn quill_build_plan(build: [*c]u8, goal: [*c]const u8, len: usize) -> bool: [io];
+extern fn quill_build_plan_asked(build: [*c]u8) -> bool: [io];
+extern fn quill_build_run(runs_on: io.Io, build: [*c]u8) -> void: [suspends, io];
+extern fn quill_build_end(build: [*c]u8) -> bool: [io];
+extern fn quill_task_file_size(task: [*c]u8, file: i64) -> i64;
+extern fn quill_task_file_read(task: [*c]u8, file: i64, into: [*c]u8, count: usize) -> i64;
+extern fn quill_task_file_write(task: [*c]u8, name: [*c]const u8, len: usize, bytes: [*c]const u8, count: usize) -> i64;
+
+// Reading and writing files through `Run`. The build knows of each, and no two nodes write the same one,
+// so nodes that only do this can run in any order that gives each what it's given.
+pub fn measuring(task: symbol<[*c]u8>, file: symbol<i64>) -> void: effect<spreads<files>, commutes> {
+    quill_task_file_size(task, file);
+}
+
+pub fn reading(task: symbol<[*c]u8>, file: symbol<i64>, into: symbol<[*c]u8>, count: symbol<usize>) -> void: effect<spreads<files>, commutes> {
+    quill_task_file_read(task, file, into, count);
+}
+
+pub fn writing(task: symbol<[*c]u8>, name: symbol<[*c]const u8>, len: symbol<usize>, bytes: symbol<[*c]const u8>, count: symbol<usize>) -> void: effect<spreads<files>, commutes> {
+    quill_task_file_write(task, name, len, bytes, count);
+}
+
+// What a call added to a build will return
+pub fn Node(T: type) -> type {
+    return struct {
+        id: [i64, private],
+    };
+}
+
+// Any `Node(T)`, whatever its call returns
+pub AnyNode = struct {
+    id: [i64, private],
+};
+
+// A value nodes share, which each of them borrows with `&T` or `&mut T` while it runs
+pub fn Resource(T: type) -> type {
+    return struct {
+        id: [i64, private],
+    };
+}
+
+// A file of the program's, or one a node wrote
+pub File = struct {
+    id: [i64, private],
+};
+
+pub Build = struct: own {
+    build: [[*c]u8, private],
+
+    pub fn init() -> ~Build {
+        return .{ .build = quill_build_open() };
+    }
+
+    pub fn deinit(self: [~Build, frees]) -> void {
+        quill_build_free(self.build);
+    }
+
+    // The file at `path`, from the directory the build runs in
+    pub fn file(self: &mut Build, path: &[]u8) -> File {
+        return .{ .id = quill_build_file(self.build, path.ptr, @intCast(path.len)) };
+    }
+
+    // `x` runs after `y`, and brings it into the build
+    pub fn needs(self: &mut Build, x: AnyNode, y: AnyNode) -> void {
+        quill_build_relate(self.build, 0, x.id, y.id);
+    }
+
+    // `x` runs before `y` if both are in the build
+    pub fn before(self: &mut Build, x: AnyNode, y: AnyNode) -> void {
+        quill_build_relate(self.build, 1, x.id, y.id);
+    }
+
+    // `x` and `y` don't run at the same time, and either may go first
+    pub fn apart(self: &mut Build, x: AnyNode, y: AnyNode) -> void {
+        quill_build_relate(self.build, 2, x.id, y.id);
+    }
+
+    // What building `name` runs, with all it needs. A goal can have several nodes.
+    pub fn goal(self: &mut Build, name: &[]u8, node: AnyNode) -> void {
+        quill_build_goal(self.build, name.ptr, @intCast(name.len), node.id);
+    }
+
+    // Runs a goal, or the one called `default` when `name` is empty, or without one, all that can be
+    // undone. If a node fails, what the others did is undone. Says what went wrong on standard error.
+    pub fn run(self: &mut Build, runs_on: io.Io, name: &[]u8) -> $void: suspends {
+        if (!quill_build_plan(self.build, name.ptr, @intCast(name.len))) {
+            return error.InvalidBuild;
+        }
+        try self.run_planned(runs_on);
+    }
+
+    // Runs the goal the program was given as its first argument
+    pub fn run_asked(self: &mut Build, runs_on: io.Io) -> $void: suspends {
+        if (!quill_build_plan_asked(self.build)) {
+            return error.InvalidBuild;
+        }
+        try self.run_planned(runs_on);
+    }
+
+    fn run_planned(self: &mut Build, runs_on: io.Io) -> $void: suspends {
+        quill_build_run(runs_on, self.build);
+        if (!quill_build_end(self.build)) {
+            return error.BuildFailed;
+        }
+    }
+};
+
+// What the build gives a node's function, if its first parameter asks for one
+pub Run = struct {
+    task: [[*c]u8, private],
+    gpa: Allocator,
+    io: io.Io,
+
+    // What `file` holds, in memory from `run.gpa`
+    pub fn read(self: &Run, file: File) -> !~[]u8: [files, heap.allocates] {
+        size: i64 = quill_task_file_size(self.task, file.id);
+        if (size < 0) {
+            try fs.check(@intCast(-size));
+        }
+        bytes: ~[]u8 = try self.gpa.alloc(u8, size);
+        for (bytes) |&mut b| {
+            b.* = 0;
+        }
+        got: i64 = quill_task_file_read(self.task, file.id, bytes.ptr, @intCast(bytes.len));
+        if (got < 0) {
+            try fs.check(@intCast(-got));
+        }
+        if (got < size) {
+            try self.gpa.realloc(bytes, got);
+        }
+        return bytes;
+    }
+
+    // Writes `quill-out/name`. A file is one node's: writing one another node wrote fails.
+    pub fn write(self: &Run, name: &[]u8, bytes: &[]u8) -> !File: files {
+        file: i64 = quill_task_file_write(self.task, name.ptr, @intCast(name.len), bytes.ptr, @intCast(bytes.len));
+        if (file == -17) {
+            return error.AlreadyWritten;
+        }
+        if (file < 0) {
+            try fs.check(@intCast(-file));
+        }
+        return .{ .id = file };
+    }
+};

@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const graph = @import("graph.zig");
 const Allocator = std.mem.Allocator;
 
 const checks = builtin.mode == .debug;
@@ -50,6 +51,10 @@ const Entry = union(enum) {
     received: *Item, // undone by putting it back
     opened: *Channel, // undone by freeing it
     closed: *Channel, // freed once nothing can undo it
+    began: *Build, // undone by freeing it
+    grew: Build.Size, // undone by making it that size again
+    dropped: *Build, // freed once nothing can undo it
+    made: [:0]u8, // a directory, undone by removing it if it's empty
 };
 
 const Copy = []align(16) u8;
@@ -107,6 +112,8 @@ const Log = struct {
     futures: ?*Future = null, // what it started and hasn't awaited, latest first
     kept: std.ArrayList(Kept) = .empty, // oldest first
     verdict: Verdict = .none,
+    staged: std.ArrayList(Staged) = .empty, // the files its entries change, which calls it started see too
+    task: ?*Task = null, // the build's node this is the log of
 
     fn deinit(l: *Log) void {
         l.entries.deinit(gpa);
@@ -114,6 +121,7 @@ const Log = struct {
         l.marks.deinit(gpa);
         l.latest.deinit(gpa);
         l.kept.deinit(gpa);
+        l.staged.deinit(gpa);
     }
 };
 
@@ -147,7 +155,11 @@ fn wrap(a: *const Allocator) Interface {
     return .{ .state = @ptrCast(@constCast(a)), .vtable = &zig_vtable };
 }
 
-const zig_vtable: VTable = .{ .alloc = zig_alloc, .resize = zig_resize, .free = zig_free };
+const zig_vtable: VTable = .{
+    .alloc = zig_alloc,
+    .resize = zig_resize,
+    .free = zig_free,
+};
 
 fn zig_alloc(state: *anyopaque, len: usize, alignment: usize) callconv(.c) ?[*]u8 {
     const a: *const Allocator = @ptrCast(@alignCast(state));
@@ -252,7 +264,14 @@ const Recursive = struct {
 fn futex_wait(word: *const u32, expected: u32, ns: ?u64) void {
     var t: linux.timespec = undefined;
     if (ns) |n| t = .{ .sec = @intCast(n / std.time.ns_per_s), .nsec = @intCast(n % std.time.ns_per_s) };
-    _ = linux.futex(word, .{ .cmd = .WAIT, .private = true }, expected, .{ .timeout = if (ns != null) &t else null }, null, 0);
+    _ = linux.futex(
+        word,
+        .{ .cmd = .WAIT, .private = true },
+        expected,
+        .{ .timeout = if (ns != null) &t else null },
+        null,
+        0,
+    );
 }
 
 // The kernel reads `n` as signed, so more than an `i32` holds would wake one
@@ -355,7 +374,7 @@ const Cancel = struct {
             .created => i == c.made,
             .destroyed => |b| @intFromPtr(b.memory) == c.start,
             .write => |w| @intFromPtr(w.addr) >= c.start and @intFromPtr(w.addr) < c.end,
-            .undo, .staged, .sent, .received, .opened, .closed => false,
+            .undo, .staged, .sent, .received, .opened, .closed, .began, .grew, .dropped, .made => false,
         };
     }
 };
@@ -385,13 +404,18 @@ fn close_call() void {
     while (i < entries.items.len) : (i += 1) switch (entries.items[i]) {
         .destroyed => |block| release(block),
         .undo => |*u| u.discard(),
-        .staged => |s| s.commit(),
+        .staged => |s| {
+            unstage(s);
+            s.commit();
+        },
         .sent => |item| {
             deliver(item, .{});
             forget(item);
         },
         .received => |item| forget(item),
         .closed => |c| destroy(c),
+        .dropped => |b| b.free(),
+        .made => |path| gpa.free(path),
         else => {},
     };
     entries.shrinkRetainingCapacity(base);
@@ -508,11 +532,21 @@ export fn quill_undo(mark: usize) void {
             .created => |block| release(block),
             // It was never freed, so dropping the entry is the whole undo
             .destroyed => {},
-            .staged => |s| s.discard(),
+            .staged => |s| {
+                unstage(s);
+                s.discard();
+            },
             .sent => |item| take_back(item),
             .received => |item| put_back(item),
             .opened => |c| destroy(c),
             .closed => {},
+            .began => |b| b.free(),
+            .grew => |size| size.build.shrink(size),
+            .dropped => {},
+            .made => |path| {
+                _ = linux.unlinkat(linux.AT.FDCWD, path, linux.AT.REMOVEDIR);
+                gpa.free(path);
+            },
         }
     }
     close_call();
@@ -621,34 +655,54 @@ fn path_of(ptr: [*]const u8, len: usize) [:0]u8 {
     return out.toOwnedSliceSentinel(gpa, 0) catch out_of_memory();
 }
 
-// What the program sees at `path`: the latest change it hasn't made yet, or the file itself, named
-// here with the 0 the kernel needs
-const View = union(enum) { staged: [:0]const u8, file: [:0]u8, removed };
+var staging: Lock = .{};
 
-fn view(path: []const u8) View {
-    var i = entries.items.len;
+fn stage(s: Staged) void {
+    staging.acquire();
+    defer staging.release();
+    current.staged.append(gpa, s) catch out_of_memory();
+}
+
+fn unstage(s: Staged) void {
+    staging.acquire();
+    defer staging.release();
+    var i = current.staged.items.len;
     while (i > 0) {
         i -= 1;
-        const s = switch (entries.items[i]) {
-            .staged => |s| s,
-            else => continue,
-        };
-        if (!std.mem.eql(u8, s.path, path)) continue;
-        return if (s.temp) |t| .{ .staged = t } else .removed;
+        if (current.staged.items[i].path.ptr == s.path.ptr) {
+            _ = current.staged.orderedRemove(i);
+            return;
+        }
     }
-    return .{ .file = gpa.dupeSentinel(u8, path, 0) catch out_of_memory() };
+}
+
+// Where the program finds what's at `path`: the latest change not made yet, by this call, the nodes a
+// build ran before it or the calls that started it, or else the file itself. Null once it's removed.
+fn view(path: []const u8) ?[:0]u8 {
+    staging.acquire();
+    defer staging.release();
+    var l: ?*const Log = current;
+    const at = while (l) |x| : (l = x.parent) {
+        if (latest_in(x, path)) |s| break s.temp orelse return null;
+        if (x.task) |t| if (t.latest_before(path)) |s| break s.temp orelse return null;
+    } else path;
+    return gpa.dupeSentinel(u8, at, 0) catch out_of_memory();
+}
+
+fn latest_in(l: *const Log, path: []const u8) ?Staged {
+    var i = l.staged.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (std.mem.eql(u8, l.staged.items[i].path, path)) return l.staged.items[i];
+    }
+    return null;
 }
 
 fn open_view(given: []const u8) i32 {
     const path = path_of(given.ptr, given.len);
     defer gpa.free(path);
-    const v = view(path);
-    defer if (v == .file) gpa.free(v.file);
-    const f: [:0]const u8 = switch (v) {
-        .staged => |t| t,
-        .file => |f| f,
-        .removed => return -@as(i32, @backingInt(linux.E.NOENT)),
-    };
+    const f = view(path) orelse return -@as(i32, @backingInt(linux.E.NOENT));
+    defer gpa.free(f);
     const rc = linux.openat(linux.AT.FDCWD, f, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (failure(rc) != 0) return -failure(rc);
     return @intCast(rc);
@@ -707,7 +761,10 @@ export fn quill_fs_write(ptr: [*]const u8, len: usize, bytes: [*]const u8, count
     }
     if (marks.items.len == 0) {
         staged.commit();
-    } else log(.{ .staged = staged });
+    } else {
+        stage(staged);
+        log(.{ .staged = staged });
+    }
     return 0;
 }
 
@@ -769,6 +826,7 @@ export fn quill_fs_remove(ptr: [*]const u8, len: usize) i32 {
         staged.free();
         return failure(rc);
     }
+    stage(staged);
     log(.{ .staged = staged });
     return 0;
 }
@@ -838,7 +896,11 @@ fn bump_free(_: *anyopaque, _: [*]u8, len: usize, _: usize) callconv(.c) void {
     bump_used -= len;
 }
 
-const bump_vtable: VTable = .{ .alloc = bump_alloc, .resize = bump_resize, .free = bump_free };
+const bump_vtable: VTable = .{
+    .alloc = bump_alloc,
+    .resize = bump_resize,
+    .free = bump_free,
+};
 
 test "an allocator runs outside the calls that ask it, and undo frees what it gave" {
     bump_used = 0;
@@ -904,9 +966,11 @@ const Link = extern struct {
 const running: u32 = 0;
 const waited_for: u32 = 1;
 const ended: u32 = 2;
+const in_build: u32 = 3; // a node, which nothing waits for by itself
 
 // Resuming a frame is LLVM's to do, so the program hands over a function that does it
 var resume_frame: ?*const fn (Frame) callconv(.c) void = null;
+var destroy_frame: ?*const fn (Frame) callconv(.c) void = null;
 var scheduling: Lock = .{};
 var ready: std.ArrayList(Waiting) = .empty;
 var next_ready: usize = 0;
@@ -938,8 +1002,9 @@ export fn quill_io_default() *Runtime {
 extern fn pthread_create(thread: *usize, attr: ?*const anyopaque, start: *const fn (?*anyopaque) callconv(.c) ?*anyopaque, arg: ?*anyopaque) c_int;
 
 // The other threads of the pool, which run until the program ends
-export fn quill_start(run: *const fn (Frame) callconv(.c) void) void {
+export fn quill_start(run: *const fn (Frame) callconv(.c) void, destroy_ended: *const fn (Frame) callconv(.c) void) void {
     resume_frame = run;
+    destroy_frame = destroy_ended;
     stack_start = @frameAddress();
     var set: linux.cpu_set_t = @splat(0);
     const cores: usize = if (linux.sched_getaffinity(0, @sizeOf(linux.cpu_set_t), &set) == 0) linux.CPU_COUNT(set) else 1;
@@ -1106,6 +1171,7 @@ export fn quill_finished(link: *Link) void {
     const stops = link == main_link;
     const was = @atomicRmw(u32, &link.state, .Xchg, ended, .acq_rel);
     if (was == waited_for) make_ready(.{ .frame = link.waiter.?, .log = link.waiter_log });
+    if (was == in_build) node_ended(@fieldParentPtr("link", link));
     if (stops) wake(std.math.maxInt(i32));
 }
 
@@ -1123,6 +1189,12 @@ export fn quill_join(link: *Link) void {
 fn take_entries(own: *Log) void {
     const shift = saved.items.len;
     saved.appendSlice(gpa, own.saved.items) catch out_of_memory();
+    {
+        staging.acquire();
+        defer staging.release();
+        current.staged.appendSlice(gpa, own.staged.items) catch out_of_memory();
+        own.staged.clearRetainingCapacity();
+    }
     for (own.entries.items) |e| {
         var entry = e;
         if (entry == .write) {
@@ -1245,6 +1317,12 @@ fn give_back() void {
     const k = current.kept.pop().?;
     const own = k.future.link.own orelse return;
     own.entries.appendSlice(gpa, entries.items[k.start..]) catch out_of_memory();
+    for (own.entries.items) |e| if (e == .staged) {
+        unstage(e.staged);
+        staging.acquire();
+        defer staging.release();
+        own.staged.append(gpa, e.staged) catch out_of_memory();
+    };
     for (own.entries.items) |*e| if (e.* == .write) {
         const w = &e.write;
         const bytes = saved.items[w.at..][0..w.size];
@@ -1312,6 +1390,7 @@ fn unfuture(future: *Future) void {
 // A call started on its own hands its frame to the `Io`, which runs it on a thread of its own; the
 // blocking `Io` runs it at once
 export fn quill_yield(frame: Frame, io: *Runtime) bool {
+    if (current.task) |t| t.frame = frame;
     if (io.kind == .blocking) return false;
     const w: Waiting = .{ .frame = frame, .log = current };
     let_go();
@@ -1798,6 +1877,10 @@ export fn quill_channel_wait(frame: Frame, _: *Runtime, c: *Channel, sends: bool
 export fn quill_cancel(link: *Link) void {
     scheduling.acquire();
     defer scheduling.release();
+    cancel_task(link);
+}
+
+fn cancel_task(link: *Link) void {
     const own = link.own orelse return;
     own.canceled = true;
     var it = channels;
@@ -1807,6 +1890,382 @@ export fn quill_cancel(link: *Link) void {
             if (is_canceled(c.waits.items[i].waiting.log)) resume_wait(c, i, .none) else i += 1;
         }
     }
+}
+
+// A build: the calls added to it, what they share, and which go before which. `graph.zig` works out an
+// order, and each call then runs as one started on its own does, as soon as what it waits for has
+// succeeded. When one fails, those after it in the order are cancelled or never run, and those before it
+// go on, so what a build says went wrong is the same however its nodes ran.
+const Build = struct {
+    nodes: std.ArrayList(*graph.Node) = .empty,
+    resources: std.ArrayList(*graph.Resource) = .empty,
+    relations: std.ArrayList(graph.Relation) = .empty,
+    goals: std.ArrayList(graph.Goal) = .empty,
+    files: std.ArrayList(*BuildFile) = .empty,
+    // Of the plan being run
+    arena: std.heap.ArenaAllocator = .init(heap),
+    order: []const *graph.Node = &.{},
+    tasks: []Task = &.{},
+    io: *Runtime = undefined,
+    log: *Log = undefined,
+    depth: usize = 0,
+    waiter: Frame = undefined,
+    running: usize = 0,
+    limit: usize = 0, // where in the order the first node that failed is
+
+    const Size = struct { build: *Build, nodes: usize, resources: usize, relations: usize, goals: usize, files: usize };
+
+    // Before anything is added, so a call that fails leaves the build as it was
+    fn grow(b: *Build) void {
+        if (marks.items.len > 0) log(.{ .grew = .{
+            .build = b,
+            .nodes = b.nodes.items.len,
+            .resources = b.resources.items.len,
+            .relations = b.relations.items.len,
+            .goals = b.goals.items.len,
+            .files = b.files.items.len,
+        } });
+    }
+
+    fn shrink(b: *Build, to: Size) void {
+        while (b.nodes.items.len > to.nodes) {
+            const n = b.nodes.pop().?;
+            gpa.free(n.given);
+            gpa.destroy(n);
+        }
+        while (b.resources.items.len > to.resources) {
+            const r = b.resources.pop().?;
+            gpa.free(r.value);
+            gpa.free(r.memory);
+            gpa.destroy(r);
+        }
+        while (b.goals.items.len > to.goals) gpa.free(b.goals.pop().?.name);
+        while (b.files.items.len > to.files) {
+            const f = b.files.pop().?;
+            gpa.free(f.path);
+            gpa.destroy(f);
+        }
+        b.relations.shrinkRetainingCapacity(to.relations);
+    }
+
+    fn free(b: *Build) void {
+        b.shrink(.{ .build = b, .nodes = 0, .resources = 0, .relations = 0, .goals = 0, .files = 0 });
+        b.nodes.deinit(gpa);
+        b.resources.deinit(gpa);
+        b.relations.deinit(gpa);
+        b.goals.deinit(gpa);
+        b.files.deinit(gpa);
+        b.arena.deinit();
+        gpa.destroy(b);
+    }
+};
+
+const BuildFile = struct { path: []u8, written: bool = false };
+
+const Task = struct {
+    link: Link,
+    build: *Build,
+    node: *graph.Node,
+    waits_for: usize,
+    began: bool = false,
+    frame: ?Frame = null,
+    code: u16 = 0,
+    out: []align(16) u8 = &.{},
+
+    // What the nodes this one comes after have done to `path`, which stays as it is while this runs
+    fn latest_before(t: *const Task, path: []const u8) ?Staged {
+        var i = t.node.position;
+        while (i > 0) {
+            i -= 1;
+            const n = t.build.order[i];
+            if (!n.reaches.isSet(t.node.index)) continue;
+            if (latest_in(t.build.tasks[n.index].link.own.?, path)) |s| return s;
+        }
+        return null;
+    }
+};
+
+const Start = *const fn (*Runtime, *Task, *u16, *Link) callconv(.c) Frame;
+
+export fn quill_build_open() *Build {
+    const b = gpa.create(Build) catch out_of_memory();
+    b.* = .{};
+    if (marks.items.len > 0) log(.{ .began = b });
+    return b;
+}
+
+export fn quill_build_free(b: *Build) void {
+    if (marks.items.len > 0) log(.{ .dropped = b }) else b.free();
+}
+
+export fn quill_build_add(b: *Build, spec: *const graph.Spec, given: [*]const u8) usize {
+    b.grow();
+    const n = gpa.create(graph.Node) catch out_of_memory();
+    const copy = gpa.alignedAlloc(u8, .@"16", spec.given) catch out_of_memory();
+    @memcpy(copy, given[0..spec.given]);
+    n.* = .{ .spec = spec, .given = copy, .index = b.nodes.items.len };
+    for (spec.uses.items()) |u| {
+        const known = if (u.resource == 0) b.nodes.items.len else b.resources.items.len;
+        if (n.target(u) >= known) @panic("a node was given one of another build");
+    }
+    b.nodes.append(gpa, n) catch out_of_memory();
+    return n.index;
+}
+
+export fn quill_build_resource(b: *Build, value: [*]const u8, size: usize, name: [*:0]const u8, path: [*:0]const u8, line: usize) usize {
+    b.grow();
+    const r = gpa.create(graph.Resource) catch out_of_memory();
+    r.* = .{
+        .value = gpa.dupe(u8, value[0..size]) catch out_of_memory(),
+        .memory = gpa.alignedAlloc(u8, .@"16", size) catch out_of_memory(),
+        .name = std.mem.span(name),
+        .path = std.mem.span(path),
+        .line = line,
+    };
+    b.resources.append(gpa, r) catch out_of_memory();
+    return b.resources.items.len - 1;
+}
+
+export fn quill_build_relate(b: *Build, kind: u8, x: usize, y: usize) void {
+    if (x >= b.nodes.items.len or y >= b.nodes.items.len) @panic("a build was told about a node of another");
+    b.grow();
+    b.relations.append(gpa, .{ .kind = @fromBackingInt(@intCast(kind)), .x = x, .y = y }) catch out_of_memory();
+}
+
+export fn quill_build_goal(b: *Build, name: [*]const u8, len: usize, node: usize) void {
+    if (node >= b.nodes.items.len) @panic("a build was told about a node of another");
+    b.grow();
+    b.goals.append(gpa, .{ .name = gpa.dupe(u8, name[0..len]) catch out_of_memory(), .node = node }) catch out_of_memory();
+}
+
+export fn quill_build_file(b: *Build, path: [*]const u8, len: usize) usize {
+    b.grow();
+    return add_file(b, path[0..len], false);
+}
+
+fn add_file(b: *Build, path: []const u8, written: bool) usize {
+    const f = gpa.create(BuildFile) catch out_of_memory();
+    f.* = .{ .path = gpa.dupe(u8, path) catch out_of_memory(), .written = written };
+    b.files.append(gpa, f) catch out_of_memory();
+    return b.files.items.len - 1;
+}
+
+fn say(comptime fmt: []const u8, args: anytype) void {
+    const text = std.fmt.allocPrint(gpa, fmt, args) catch out_of_memory();
+    defer gpa.free(text);
+    _ = write_all(std.posix.STDERR_FILENO, text);
+}
+
+// Works out what runs for `goal`, or says why nothing can
+export fn quill_build_plan(b: *Build, goal: [*]const u8, len: usize) bool {
+    return plan(b, goal[0..len]);
+}
+
+// For the goal the program was run with
+export fn quill_build_plan_asked(b: *Build) bool {
+    var buffer: [4096]u8 = undefined;
+    const rc = linux.openat(linux.AT.FDCWD, "/proc/self/cmdline", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+    if (failure(rc) != 0) return plan(b, "");
+    defer _ = linux.close(@intCast(rc));
+    const got = linux.read(@intCast(rc), &buffer, buffer.len);
+    if (failure(got) != 0) return plan(b, "");
+    var args = std.mem.splitScalar(u8, buffer[0..got], 0);
+    _ = args.next();
+    return plan(b, args.next() orelse "");
+}
+
+fn plan(b: *Build, goal: []const u8) bool {
+    _ = b.arena.reset(.free_all);
+    b.order = &.{};
+    var p: graph.Plan = .{
+        .arena = b.arena.allocator(),
+        .nodes = b.nodes.items,
+        .resources = b.resources.items,
+        .relations = b.relations.items,
+        .goals = b.goals.items,
+    };
+    p.make(goal) catch out_of_memory();
+    for (p.problems.items) |problem| say("error: {s}\n", .{problem});
+    if (p.problems.items.len > 0) return false;
+    b.order = p.order.items;
+    return true;
+}
+
+// Runs what was planned. Whether the call must wait for it.
+export fn quill_build_run(frame: Frame, io: *Runtime, b: *Build) bool {
+    b.tasks = gpa.alloc(Task, b.nodes.items.len) catch out_of_memory();
+    for (b.tasks, b.nodes.items) |*t, n| t.* = .{
+        .link = .{ .waiter = null, .waiter_log = current, .own = null, .state = in_build },
+        .build = b,
+        .node = n,
+        .waits_for = n.before,
+    };
+    for (b.order) |n| b.tasks[n.index].out = gpa.alignedAlloc(u8, .@"16", n.spec.size) catch out_of_memory();
+    for (b.files.items) |f| f.written = false;
+    for (b.resources.items) |r| @memcpy(r.memory, r.value);
+    b.io = io;
+    b.log = current;
+    b.depth = marks.items.len;
+    b.waiter = frame;
+    b.limit = b.order.len;
+    current.shared = if (current.children == 0) b.depth else @max(current.shared, b.depth);
+    if (io.kind == .blocking) {
+        for (b.order) |n| if (n.position < b.limit) begin_node(&b.tasks[n.index]);
+        return false;
+    }
+    // One more than there are, until all that can begin have
+    b.running = 1;
+    let_go();
+    if (!begin_nodes(b)) return true;
+    switch_to(b.log);
+    return false;
+}
+
+// Begins what has nothing left to wait for, in place of what has just ended. Whether everything has.
+fn begin_nodes(b: *Build) bool {
+    var able: std.ArrayList(*Task) = .empty;
+    defer able.deinit(gpa);
+    scheduling.acquire();
+    for (b.order[0..b.limit]) |n| {
+        const t = &b.tasks[n.index];
+        if (t.began or t.waits_for > 0) continue;
+        t.began = true;
+        able.append(gpa, t) catch out_of_memory();
+    }
+    b.running += able.items.len;
+    scheduling.release();
+    for (able.items) |t| begin_node(t);
+    scheduling.acquire();
+    defer scheduling.release();
+    b.running -= 1;
+    return b.running == 0;
+}
+
+fn begin_node(t: *Task) void {
+    const b = t.build;
+    const own = gpa.create(Log) catch out_of_memory();
+    own.* = .{ .parent = b.log, .depth = b.depth, .task = t };
+    {
+        scheduling.acquire();
+        defer scheduling.release();
+        b.log.children += 1;
+        t.began = true;
+        t.link.own = own;
+        // One before it failed since it was chosen
+        own.canceled = t.node.position >= b.limit;
+    }
+    const was = current;
+    switch_to(own);
+    _ = quill_begin();
+    if (checks) tally(&started, .up);
+    const start: Start = @ptrCast(t.node.spec.start.?);
+    _ = start(b.io, t, &t.code, &t.link);
+    switch_to(was);
+}
+
+// What it did is in its own log, which nodes after it only read
+fn node_ended(t: *Task) void {
+    const b = t.build;
+    scheduling.acquire();
+    if (t.code == 0) {
+        for (t.node.after.items) |n| b.tasks[n.index].waits_for -= 1;
+    } else {
+        b.limit = @min(b.limit, t.node.position);
+        for (b.order[t.node.position + 1 ..]) |n| cancel_task(&b.tasks[n.index].link);
+    }
+    scheduling.release();
+    if (b.io.kind == .blocking) return;
+    if (begin_nodes(b)) make_ready(.{ .frame = b.waiter, .log = b.log });
+}
+
+// Takes what each node did as the caller's, which undoes it all if one failed. Whether none did.
+export fn quill_build_end(b: *Build) bool {
+    const failed = b.limit < b.order.len;
+    for (b.order) |n| {
+        const t = &b.tasks[n.index];
+        if (!t.began) continue;
+        destroy_frame.?(t.frame.?);
+        if (t.code == 0) quill_join(&t.link) else quill_discard(&t.link);
+    }
+    if (failed) {
+        const n = b.order[b.limit];
+        const names = n.spec.errors.?.items();
+        say("error: {f} failed: {s}\n", .{ n, names[b.tasks[n.index].code - 1].items() });
+    }
+    for (b.tasks) |t| gpa.free(t.out);
+    gpa.free(b.tasks);
+    b.tasks = &.{};
+    return !failed;
+}
+
+// For the code that calls a node's function: what it was given, and where it puts what it returns
+export fn quill_task_given(t: *Task) [*]const u8 {
+    return t.node.given.ptr;
+}
+
+export fn quill_task_out(t: *Task) [*]u8 {
+    return t.out.ptr;
+}
+
+export fn quill_task_io(t: *Task) *Runtime {
+    return t.build.io;
+}
+
+export fn quill_task_result(t: *Task, node: usize) [*]const u8 {
+    return t.build.tasks[node].out.ptr;
+}
+
+export fn quill_task_resource(t: *Task, resource: usize) [*]u8 {
+    return t.build.resources.items[resource].memory.ptr;
+}
+
+fn file_at(t: *Task, file: usize) []const u8 {
+    scheduling.acquire();
+    defer scheduling.release();
+    if (file >= t.build.files.items.len) @panic("a node was given a file of another build");
+    return t.build.files.items[file].path;
+}
+
+export fn quill_task_file_size(t: *Task, file: usize) i64 {
+    const path = file_at(t, file);
+    return quill_fs_size(path.ptr, path.len);
+}
+
+export fn quill_task_file_read(t: *Task, file: usize, into: [*]u8, count: usize) i64 {
+    const path = file_at(t, file);
+    return quill_fs_read(path.ptr, path.len, into, count);
+}
+
+const build_dir = "quill-out/";
+
+// Writes what a node made under `quill-out`, where each file is one node's. The file, or minus the errno.
+export fn quill_task_file_write(t: *Task, name: [*]const u8, len: usize, bytes: [*]const u8, count: usize) i64 {
+    const root = path_of(build_dir, build_dir.len);
+    defer gpa.free(root);
+    const given = std.mem.concat(gpa, u8, &.{ root, "/", name[0..len] }) catch out_of_memory();
+    defer gpa.free(given);
+    const path = path_of(given.ptr, given.len);
+    defer gpa.free(path);
+    if (path.len <= root.len + 1 or !std.mem.startsWith(u8, path, root) or path[root.len] != '/') {
+        return -@as(i64, @backingInt(linux.E.ACCES));
+    }
+    const file = blk: {
+        scheduling.acquire();
+        defer scheduling.release();
+        for (t.build.files.items) |f| {
+            if (f.written and std.mem.eql(u8, f.path, path)) return -@as(i64, @backingInt(linux.E.EXIST));
+        }
+        break :blk add_file(t.build, path, true);
+    };
+    var i = root.len;
+    while (i < path.len) : (i += 1) if (path[i] == '/') {
+        const parent = gpa.dupeSentinel(u8, path[0..i], 0) catch out_of_memory();
+        const code = failure(linux.mkdirat(linux.AT.FDCWD, parent, 0o755));
+        if (code == 0) log(.{ .made = parent }) else gpa.free(parent);
+        if (code != 0 and code != @backingInt(linux.E.EXIST)) return -code;
+    };
+    const code = quill_fs_write(path.ptr, path.len, bytes, count, false);
+    return if (code != 0) -code else @intCast(file);
 }
 
 export fn quill_stuck() noreturn {

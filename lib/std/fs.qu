@@ -34,16 +34,16 @@ pub fn reading(path: symbol<[*c]const u8>, path_len: symbol<usize>, into: symbol
 
 // `path` holds `bytes`, whatever it held before
 pub fn write(path: &[]u8, bytes: &[]u8) -> !void: [files, io] {
-    try failed(quill_fs_write(path.ptr, @intCast(path.len), bytes.ptr, @intCast(bytes.len), false));
+    try check(quill_fs_write(path.ptr, @intCast(path.len), bytes.ptr, @intCast(bytes.len), false));
 }
 
 // `bytes` go after what `path` holds, which is made if it isn't there
 pub fn append(path: &[]u8, bytes: &[]u8) -> !void: [files, io] {
-    try failed(quill_fs_write(path.ptr, @intCast(path.len), bytes.ptr, @intCast(bytes.len), true));
+    try check(quill_fs_write(path.ptr, @intCast(path.len), bytes.ptr, @intCast(bytes.len), true));
 }
 
 pub fn remove(path: &[]u8) -> !void: [files, io] {
-    try failed(quill_fs_remove(path.ptr, @intCast(path.len)));
+    try check(quill_fs_remove(path.ptr, @intCast(path.len)));
 }
 
 pub fn exists(path: &[]u8) -> bool: [files, io] {
@@ -54,7 +54,7 @@ pub fn exists(path: &[]u8) -> bool: [files, io] {
 pub fn read(gpa: Allocator, path: &[]u8) -> !~[]u8: [files, io, heap.allocates] {
     size: i64 = quill_fs_size(path.ptr, @intCast(path.len));
     if (size < 0) {
-        try failed(@intCast(-size));
+        try check(@intCast(-size));
     }
     bytes: ~[]u8 = try gpa.alloc(u8, size);
     for (bytes) |&mut b| {
@@ -62,7 +62,7 @@ pub fn read(gpa: Allocator, path: &[]u8) -> !~[]u8: [files, io, heap.allocates] 
     }
     got: i64 = quill_fs_read(path.ptr, @intCast(path.len), bytes.ptr, @intCast(bytes.len));
     if (got < 0) {
-        try failed(@intCast(-got));
+        try check(@intCast(-got));
     }
     // It may have changed since it was measured
     if (got < size) {
@@ -72,7 +72,7 @@ pub fn read(gpa: Allocator, path: &[]u8) -> !~[]u8: [files, io, heap.allocates] 
 }
 
 // What an errno from the runtime means, or nothing when it's 0
-fn failed(code: c_int) -> !void {
+pub fn check(code: c_int) -> !void {
     if (code == 0) {
         return;
     }

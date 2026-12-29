@@ -1,0 +1,13 @@
+std = @import("std");
+Build = std.Build;
+
+pub fn write_name(run: &mut Build.Run, name: static<&[]u8>) -> !Build.File: Build.files {
+    return try run.write("names/last", name);
+}
+
+pub fn greet(run: &mut Build.Run, name: Build.File) -> !void: [Build.files, std.heap.allocates, std.io.stdout, io] {
+    bytes: ~[]u8 = try run.read(name);
+    std.io.print("hello, ");
+    std.io.print(&bytes);
+    run.gpa.free(bytes);
+}

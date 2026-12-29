@@ -1,0 +1,23 @@
+// error: a node says which state `d` starts in, but `shut` says any
+std = @import("std");
+
+Lock = states {
+    open: [start, end],
+    shut: end,
+};
+
+Door = struct {
+    shut: bool = false,
+};
+
+fn shutting(d: symbol<&mut Door>) -> void: Lock<open -> shut> {
+    d.shut = true;
+}
+
+fn shut(d: [&mut Door, Lock<_ -> shut>]) -> void {
+    d.shut = true;
+}
+
+pub fn build(b: &mut std.Build) -> void {
+    b.add(shut, b.resource(Door, .{}));
+}

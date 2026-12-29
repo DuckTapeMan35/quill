@@ -1,0 +1,13 @@
+// error: `show` takes `bool` as `x`, but the node it's given returns `i64`
+std = @import("std");
+
+fn two() -> i64 {
+    return 2;
+}
+
+fn show(x: bool) -> void {
+}
+
+pub fn build(b: &mut std.Build) -> void {
+    b.add(show, b.add(two));
+}

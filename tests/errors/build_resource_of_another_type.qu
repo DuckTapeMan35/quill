@@ -1,0 +1,10 @@
+// error: `count` takes `std.Build.Resource(i64)` as `n`, but it's given `std.Build.Resource(bool)`
+std = @import("std");
+
+fn count(n: &mut i64) -> void {
+    n.* += 1;
+}
+
+pub fn build(b: &mut std.Build) -> void {
+    b.add(count, b.resource(bool, true));
+}

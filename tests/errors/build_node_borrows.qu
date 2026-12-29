@@ -1,0 +1,9 @@
+// error: `show` is given `name` when the build runs it, so it can't be a `&[]u8`, which owns or refers to something
+std = @import("std");
+
+fn show(name: &[]u8) -> void {
+}
+
+pub fn build(b: &mut std.Build) -> void {
+    b.add(show, "a");
+}

@@ -1,0 +1,18 @@
+// error: `Lock` has no `start` state, so nothing says which one a resource begins in
+std = @import("std");
+
+Lock = states {
+    open,
+    shut,
+};
+
+Door = struct {
+    shut: bool = false,
+};
+
+fn knock(d: [&Door, Lock<shut>]) -> void {
+}
+
+pub fn build(b: &mut std.Build) -> void {
+    b.add(knock, b.resource(Door, .{}));
+}

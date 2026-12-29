@@ -1,0 +1,111 @@
+// exit: 0
+// stderr: error: the build has no goal `missing`, or any other\nerror: the build has no goal `missing`: it has `circle`\nerror: no node can go first: `check` (tests/run/build_refused.qu:70) needs `check` (tests/run/build_refused.qu:71), `check` (tests/run/build_refused.qu:71) needs `check` (tests/run/build_refused.qu:72), `check` (tests/run/build_refused.qu:70) goes before `check` (tests/run/build_refused.qu:72)\nerror: `say` (tests/run/build_refused.qu:79) and `say` (tests/run/build_refused.qu:80) both do `std.io.stdout`: say which goes first with `b.before` or `b.needs`, or `b.apart` if it doesn't matter\nerror: `change` (tests/run/build_refused.qu:86) and `look` (tests/run/build_refused.qu:87) share the `i64` (tests/run/build_refused.qu:85), and one of them changes it: say which goes first with `b.before` or `b.needs`, or `b.apart` if it doesn't matter\nerror: `check` (tests/run/build_refused.qu:91) can fail after `send` (tests/run/build_refused.qu:90), which can't be undone: a node after one that says `$` says it too, or can't fail\nerror: `find` (tests/run/build_refused.qu:97) needs the `Door` (tests/run/build_refused.qu:96) to be `Lock<lost>`, and nothing takes it there\nerror: `knock` (tests/run/build_refused.qu:99) needs the `Door` (tests/run/build_refused.qu:96) to be `Lock<shut>`, and nothing takes it there\nerror: the build would leave the `Door` (tests/run/build_refused.qu:96) `Lock<shut>`, which it can't end in\nerror: `shut` (tests/run/build_refused.qu:102) and `shut_too` (tests/run/build_refused.qu:104) both take the `Door` (tests/run/build_refused.qu:96) from `Lock<open>` to `Lock<shut>`: say which with `b.needs`\n
+// What's wrong with a graph is said before any of it runs
+std = @import("std");
+Build = std.Build;
+Node = Build.Node;
+Io = std.io.Io;
+
+Lock = states {
+    open: [start, end],
+    shut,
+    lost: end,
+};
+
+Door = struct {
+    shut: bool = false,
+};
+
+fn shutting(d: symbol<&mut Door>) -> void: Lock<open -> shut> {
+    d.shut = true;
+}
+
+fn shut(d: [&mut Door, Lock<open -> shut>]) -> void {
+    d.shut = true;
+}
+
+fn shut_too(d: [&mut Door, Lock<open -> shut>]) -> void {
+    d.shut = true;
+}
+
+fn knock(d: [&Door, Lock<shut>]) -> void {
+}
+
+fn find(d: [&Door, Lock<lost>]) -> void {
+}
+
+fn say() -> void: [std.io.stdout, io] {
+    std.io.print("never");
+}
+
+fn send() -> $void: [std.io.stdout, io] {
+    std.io.print("never");
+}
+
+fn check() -> !void {
+}
+
+fn change(n: &mut i64) -> void {
+    n.* += 1;
+}
+
+fn look(n: &i64) -> void {
+}
+
+// Whether the build is refused
+fn refused(io: Io, b: &mut Build, goal: &[]u8) -> $bool: suspends {
+    b.run(io, goal) catch |e| switch (e) {
+        error.InvalidBuild => {
+            return true;
+        },
+        else => return e,
+    };
+    return false;
+}
+
+fn main(io: Io) -> $i64: suspends {
+    b: ~Build = Build.init();
+    ok: bool = try refused(io, &mut b, "missing");
+
+    x: Node(void) = b.add(check);
+    y: Node(void) = b.add(check);
+    z: Node(void) = b.add(check);
+    b.needs(x, y);
+    b.before(x, z);
+    b.needs(y, z);
+    b.goal("circle", x);
+    ok = ok && try refused(io, &mut b, "missing") && try refused(io, &mut b, "circle");
+
+    first: Node(void) = b.add(say);
+    second: Node(void) = b.add(say);
+    b.goal("print", first);
+    b.goal("print", second);
+    ok = ok && try refused(io, &mut b, "print");
+
+    n: Build.Resource(i64) = b.resource(i64, 0);
+    b.goal("share", b.add(change, n));
+    b.goal("share", b.add(look, n));
+    ok = ok && try refused(io, &mut b, "share");
+
+    sent: Node(void) = b.add(send);
+    checked: Node(void) = b.add(check);
+    b.needs(checked, sent);
+    b.goal("send", checked);
+    ok = ok && try refused(io, &mut b, "send");
+
+    door: Build.Resource(Door) = b.resource(Door, .{});
+    b.goal("find", b.add(find, door));
+    ok = ok && try refused(io, &mut b, "find");
+    knocked: Node(void) = b.add(knock, door);
+    b.goal("knock", knocked);
+    ok = ok && try refused(io, &mut b, "knock");
+    b.add(shut, door);
+    ok = ok && try refused(io, &mut b, "knock");
+    b.add(shut_too, door);
+    ok = ok && try refused(io, &mut b, "knock");
+    b.deinit();
+    if (ok) {
+        return 0;
+    }
+    return 1;
+}

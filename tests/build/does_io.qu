@@ -1,0 +1,5 @@
+std = @import("std");
+
+pub fn build(b: &mut std.Build) -> void: [std.io.stdout, io] {
+    std.io.print("building");
+}

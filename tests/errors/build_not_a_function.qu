@@ -1,0 +1,7 @@
+// error: `n` isn't a function declared at the top of a file, so a node can't call it
+std = @import("std");
+
+pub fn build(b: &mut std.Build) -> void {
+    n: i64 = 1;
+    b.add(n);
+}

@@ -1,0 +1,80 @@
+// exit: 0
+// stdout: start migrate seed query stop | start query stop | \n
+// A node says what state it needs something in, and the build finds the nodes that take it there, and
+// then to a state it can end in
+std = @import("std");
+Build = std.Build;
+Node = Build.Node;
+Io = std.io.Io;
+
+Server = states {
+    stopped: [start, end],
+    running,
+};
+
+Schema = states {
+    empty: start,
+    migrated: end,
+};
+
+Db = struct {
+    up: bool = false,
+    tables: i64 = 0,
+    rows: i64 = 0,
+};
+
+fn starting(db: symbol<&mut Db>) -> void: Server<stopped -> running> {
+    db.up = true;
+}
+
+fn stopping(db: symbol<&mut Db>) -> void: Server<running -> stopped> {
+    db.up = false;
+}
+
+fn migrating(db: symbol<&mut Db>) -> void: Schema<empty -> migrated> {
+    db.tables = 1;
+}
+
+fn begin(db: [&mut Db, Server<stopped -> running>]) -> void: [std.io.stdout, io] {
+    std.io.print("start ");
+    db.up = true;
+}
+
+fn stop(db: [&mut Db, Server<running -> stopped>]) -> void: [std.io.stdout, io] {
+    std.io.print("stop | ");
+    db.up = false;
+}
+
+fn migrate(db: [&mut Db, Server<running>, Schema<empty -> migrated>]) -> void: [std.io.stdout, io] {
+    std.io.print("migrate ");
+    db.tables = 1;
+}
+
+fn seed(db: [&mut Db, Server<running>, Schema<migrated>]) -> void: [std.io.stdout, io] {
+    std.io.print("seed ");
+    db.rows = 3;
+}
+
+fn query(db: [&Db, Server<running>]) -> i64: [std.io.stdout, io] {
+    std.io.print("query ");
+    return db.rows;
+}
+
+fn main(io: Io) -> $void: [suspends, std.io.stdout] {
+    b: ~Build = Build.init();
+    db: Build.Resource(Db) = b.resource(Db, .{});
+    // In no order: only what each needs says when it runs
+    stopped: Node(void) = b.add(stop, db);
+    queried: Node(i64) = b.add(query, db);
+    seeded: Node(void) = b.add(seed, db);
+    b.add(migrate, db);
+    b.add(begin, db);
+    b.before(seeded, queried);
+    b.goal("test", queried);
+    b.goal("test", seeded);
+    b.goal("query", queried);
+    try b.run(io, "test");
+    try b.run(io, "query");
+    std.io.print("\n");
+    b.deinit();
+}

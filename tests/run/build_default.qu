@@ -1,0 +1,44 @@
+// exit: 0
+// stdout: 3 3 \n
+// Without a goal, all that can be undone runs. Nodes that are `apart` never run at the same time, so none
+// loses what another counted, and a resource holds its first value again each time the build runs.
+std = @import("std");
+Build = std.Build;
+Node = Build.Node;
+Io = std.io.Io;
+
+fn count(run: &mut Build.Run, n: &mut i64) -> void: suspends {
+    seen: i64 = n.*;
+    std.io.sleep(run.io, 5000000);
+    n.* = seen + 1;
+}
+
+fn show(n: &i64) -> void: [std.io.stdout, io] {
+    std.io.print_int(n.*);
+    std.io.print(" ");
+}
+
+fn send() -> $void: std.io.stdout {
+    std.io.print("sent");
+}
+
+fn main(io: Io) -> $void: [suspends, std.io.stdout] {
+    b: ~Build = Build.init();
+    n: Build.Resource(i64) = b.resource(i64, 0);
+    b.add(send);
+    shown: Node(void) = b.add(show, n);
+    one: Node(void) = b.add(count, n);
+    two: Node(void) = b.add(count, n);
+    three: Node(void) = b.add(count, n);
+    b.apart(one, two);
+    b.apart(two, three);
+    b.apart(three, one);
+    b.before(one, shown);
+    b.before(two, shown);
+    b.before(three, shown);
+    try b.run(io, "");
+    // One after another
+    try b.run(std.io.blocking(), "");
+    std.io.print("\n");
+    b.deinit();
+}

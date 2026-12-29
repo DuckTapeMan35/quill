@@ -1,0 +1,89 @@
+// exit: 0
+// stdout: 1as it was\n
+// stderr: error: `broken` (tests/run/build_fails.qu:69) failed: Broken\n
+// When a node fails, what the others did is undone, and what's after it never runs
+std = @import("std");
+Build = std.Build;
+Node = Build.Node;
+File = Build.File;
+Io = std.io.Io;
+
+fn write(run: &mut Build.Run, name: static<&[]u8>) -> !File: Build.files {
+    return try run.write(name, "written");
+}
+
+fn write_beside(path: static<&[]u8>) -> !void: [std.fs.files, io] {
+    try std.fs.write(path, "changed");
+}
+
+fn broken(run: &mut Build.Run, from: File) -> !File: [Build.files, std.heap.allocates] {
+    bytes: ~[]u8 = try run.read(from);
+    if (bytes.len == 7) {
+        return error.Broken;
+    }
+    run.gpa.free(bytes);
+    return from;
+}
+
+// After `broken` in the build's order, so its failure isn't the one that's said, whichever is last
+fn broken_too(run: &mut Build.Run) -> !void: suspends {
+    std.io.sleep(run.io, 20000000);
+    return error.Other;
+}
+
+fn after(file: File) -> void: [std.io.stdout, io] {
+    std.io.print("never");
+}
+
+fn waits(run: &mut Build.Run, n: &mut i64) -> void: suspends {
+    n.* += 1;
+    std.io.sleep(run.io, 20000000);
+}
+
+fn announce() -> $void: [std.io.stdout, io] {
+    std.io.print("never");
+}
+
+fn look(n: &i64) -> void: [std.io.stdout, io] {
+    std.io.print_int(n.*);
+}
+
+fn run_all(io: Io, b: &mut Build) -> $i64: suspends {
+    failed: i64 = 0;
+    b.run(io, "all") catch |e| switch (e) {
+        error.BuildFailed => {
+            failed += 1;
+        },
+        else => return e,
+    };
+    return failed;
+}
+
+fn main(gpa: Allocator, io: Io) -> $void: [suspends, std.io.stdout, std.fs.files, std.heap.allocates] {
+    try std.fs.write("/tmp/quill-build-fails", "as it was");
+    b: ~Build = Build.init();
+    n: Build.Resource(i64) = b.resource(i64, 0);
+    written: Node(File) = b.add(write, "test/fails/a.bin");
+    beside: Node(void) = b.add(write_beside, "/tmp/quill-build-fails");
+    waited: Node(void) = b.add(waits, n);
+    failed: Node(File) = b.add(broken, written);
+    later: Node(void) = b.add(broken_too);
+    used: Node(void) = b.add(after, failed);
+    said: Node(void) = b.add(announce);
+    b.before(beside, used);
+    b.goal("all", beside);
+    b.goal("all", waited);
+    b.goal("all", later);
+    b.goal("all", used);
+    b.goal("all", said);
+    std.io.print_int(try run_all(io, &mut b));
+    b.deinit();
+    if (std.fs.exists("quill-out/test/fails/a.bin")) {
+        std.io.print(" left");
+    }
+    bytes: ~[]u8 = try std.fs.read(gpa, "/tmp/quill-build-fails");
+    std.io.print(&bytes);
+    gpa.free(bytes);
+    std.io.print("\n");
+    try std.fs.remove("/tmp/quill-build-fails");
+}

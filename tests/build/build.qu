@@ -1,0 +1,14 @@
+std = @import("std");
+steps = @import("steps.qu");
+Build = std.Build;
+Node = Build.Node;
+
+// Groups of nodes are functions too
+fn greeting(b: &mut Build, name: static<&[]u8>) -> !Node(void) {
+    return b.add(steps.greet, b.add(steps.write_name, name));
+}
+
+pub fn build(b: &mut Build) -> !void {
+    b.goal("default", try greeting(b, "everyone"));
+    b.goal("quill", try greeting(b, "quill"));
+}

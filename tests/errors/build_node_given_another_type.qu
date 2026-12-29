@@ -1,0 +1,9 @@
+// error: `show` takes `bool` as `x`, but it's given `i64`
+std = @import("std");
+
+fn show(x: bool) -> void {
+}
+
+pub fn build(b: &mut std.Build) -> void {
+    b.add(show, 3);
+}

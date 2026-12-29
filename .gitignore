@@ -29,3 +29,7 @@ tree_sitter_quill/src/parser.c
 tree_sitter_quill/src/grammar.json
 tree_sitter_quill/src/node-types.json
 tree_sitter_quill/src/tree_sitter/
+
+# quill
+.quill-cache/
+quill-out/

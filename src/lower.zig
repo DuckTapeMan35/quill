@@ -16,6 +16,10 @@ const StructDecl = syntax.StructDecl;
 const Use = syntax.Use;
 const Case = syntax.OnError.Case;
 
+const io_type = "std.io.Io";
+const build_type = "std.Build.Build";
+const future_type = "std.io.Future";
+
 pub const Diagnostic = struct {
     path: []const u8,
     line: u32,
@@ -2334,6 +2338,12 @@ const Lowerer = struct {
                     object,
                     method,
                 );
+                if (eql(v.type, build_type) and eql_any(method, &.{ "add", "resource" })) return l.build_call(
+                    out,
+                    node,
+                    object,
+                    method,
+                );
                 if (std.mem.startsWith(u8, v.type, "[]")) return l.slot_call(
                     out,
                     node,
@@ -3051,6 +3061,103 @@ const Lowerer = struct {
         return .{ .func = name, .args = args.items };
     }
 
+    // `b.add(pack, image)` records a call to `pack`, given `image` once the build runs it, and gives a
+    // `Node` for what it returns. `b.resource(Db, .{ ... })` gives a `Resource` for a `Db` that nodes share.
+    fn build_call(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, object: ts.Node, method: []const u8) Allocator.Error!?Call {
+        const arguments = node.childByFieldName("arguments").?;
+        const adds = eql(method, "add");
+        const first = first_given(arguments) orelse {
+            try l.report(arguments, if (adds)
+                "`add` takes the function a node calls, then what it's given"
+            else
+                "`resource` takes the type nodes share, then its value");
+            return null;
+        };
+        const about = if (adds)
+            try l.node_function(first) orelse return null
+        else
+            try l.type_given(first) orelse return null;
+        const name = try std.fmt.allocPrint(l.arena, "{s}.{s}({s})", .{ build_type, method, about });
+        var takes: std.ArrayList(Param) = .empty;
+        try takes.append(l.arena, .{
+            .name = "b",
+            .effects = try l.effect_list(&.{.{
+                .name = "refmut",
+                .args = &.{build_type},
+            }}),
+        });
+        var gives: []const u8 = undefined;
+        if (adds) {
+            const sig = l.signatures.get(about).?;
+            for (sig.params, 0..) |p, i| {
+                if (i == 0 and syntax.takes_run(p)) continue;
+                try takes.append(
+                    l.arena,
+                    .{
+                        .name = p.name,
+                        .effects = if (syntax.shared_type(p)) |t| try l.effect_list(&.{.{
+                            .name = try l.make_type(node, "std.Build.Resource", &.{t}),
+                        }}) else p.effects,
+                    },
+                );
+            }
+            gives = try l.make_type(node, "std.Build.Node", &.{if (l.type_of(sig.returns)) |v|
+                v.type
+            else if (sig.returns.len > 0)
+                sig.returns[0].name
+            else
+                "void"});
+        } else {
+            try takes.append(l.arena, .{ .name = "value", .effects = try l.effect_list(&.{.{ .name = about }}) });
+            gives = try l.make_type(node, "std.Build.Resource", &.{about});
+        }
+        try l.builtin(.{
+            .name = name,
+            .params = takes.items,
+            .returns = try l.effect_list(&.{.{ .name = gives }}),
+            .builtin = if (adds) .{ .node = about } else .{ .resource = about },
+        });
+        try l.instance_calls.put(
+            l.arena,
+            try call_key(l.arena, l.current, l.modules.of(node).path, node.startByte()),
+            .{ .name = name, .types = &.{0} },
+        );
+        var args: std.ArrayList(Arg) = .empty;
+        const holder = try l.reached(out, object, "methods are called on names, fields, items and what calls give") orelse return null;
+        const v = (try l.value_var(object)).?;
+        try args.append(l.arena, if (v.is_ref) .{ .value = holder } else .{ .ref_mut = holder });
+        var i: u32 = 0;
+        while (arguments.namedChild(i)) |a| : (i += 1) {
+            if (kind(a) == .comment or a.startByte() == first.startByte()) continue;
+            try args.append(l.arena, try l.operand(out, a) orelse return null);
+        }
+        if (args.items.len != takes.items.len) {
+            try l.report(arguments, try std.fmt.allocPrint(l.arena, "`{s}` takes {d} argument{s} here, but is given {d}", .{
+                about, takes.items.len - 1, if (takes.items.len == 2) "" else "s", args.items.len - 1,
+            }));
+            return null;
+        }
+        return .{ .func = name, .args = args.items };
+    }
+
+    fn node_function(l: *Lowerer, node: ts.Node) Allocator.Error!?[]const u8 {
+        const written = l.modules.text(node);
+        if (try l.modules.resolve(l.arena, l.modules.of(node), written)) |f| switch (f) {
+            .function => |name| if (try l.has_signature(name)) return name,
+            .problem => |p| {
+                try l.report(node, p);
+                return null;
+            },
+            else => {},
+        };
+        try l.report(node, try std.fmt.allocPrint(
+            l.arena,
+            "`{s}` isn't a function declared at the top of a file, so a node can't call it",
+            .{written},
+        ));
+        return null;
+    }
+
     fn warn(l: *Lowerer, node: ts.Node, message: []const u8) Allocator.Error!void {
         const p = node.startPoint();
         try l.warnings.append(l.arena, .{
@@ -3283,6 +3390,13 @@ const Lowerer = struct {
                     if (v != null and eql(v.?.type, io_type) and (eql(method, "async") or eql(method, "concurrent")) and nodes.items.len > 0) {
                         if (try l.started_function_quietly(nodes.items[0])) |f| {
                             func = try std.fmt.allocPrint(l.arena, "{s}.{s}({s})", .{ io_type, method, f });
+                            args.items = args.items[1..];
+                        }
+                    }
+                    if (v != null and eql(v.?.type, build_type) and eql_any(method, &.{ "add", "resource" }) and nodes.items.len > 0) {
+                        const about = if (eql(method, "add")) try l.node_function(nodes.items[0]) else try l.type_given(nodes.items[0]);
+                        if (about) |name| {
+                            func = try std.fmt.allocPrint(l.arena, "{s}.{s}({s})", .{ build_type, method, name });
                             args.items = args.items[1..];
                         }
                     }
@@ -3926,8 +4040,11 @@ fn smallest(low: i128, high: i128) syntax.Int {
     return .{ .bits = bits, .signed = true };
 }
 
-const io_type = "std.io.Io";
-const future_type = "std.io.Future";
+fn first_given(arguments: ts.Node) ?ts.Node {
+    var i: u32 = 0;
+    while (arguments.namedChild(i)) |a| : (i += 1) if (kind(a) != .comment) return a;
+    return null;
+}
 
 fn eql_any(x: []const u8, options: []const []const u8) bool {
     for (options) |o| if (eql(x, o)) return true;

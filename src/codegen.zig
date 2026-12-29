@@ -95,6 +95,7 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Pro
         },
         else => {},
     };
+    try g.node_calls();
     try g.entry_point();
     try g.out.appendSlice(arena, g.strings.items);
     return .{ .ir = g.out.items, .diagnostics = g.diagnostics.items, .coroutines = g.coroutines };
@@ -155,7 +156,14 @@ const runtime_decls =
     \\declare void @quill_discard(ptr)
     \\declare void @quill_cancel(ptr)
     \\declare ptr @quill_channel_item(ptr, i64)
-    \\declare void @quill_start(ptr)
+    \\declare void @quill_start(ptr, ptr)
+    \\declare i64 @quill_build_add(ptr, ptr, ptr)
+    \\declare i64 @quill_build_resource(ptr, ptr, i64, ptr, ptr, i64)
+    \\declare ptr @quill_task_given(ptr)
+    \\declare ptr @quill_task_out(ptr)
+    \\declare ptr @quill_task_io(ptr)
+    \\declare ptr @quill_task_result(ptr, i64)
+    \\declare ptr @quill_task_resource(ptr, i64)
     \\declare void @quill_run(ptr)
     \\declare ptr @quill_io_default()
     \\declare void @quill_stuck() noreturn
@@ -330,7 +338,11 @@ const Aliases = struct {
             .borrow => |b| try a.join(arena, b.ref, b.target),
             .capture, .unwrap => |cp| try a.join(arena, cp.name, cp.source),
             .let_call => |let| {
-                if (called(fns, let.call)) |f| if (lends(f)) for (let.call.args) |arg| try a.join(arena, let.name, arg.name());
+                if (called(fns, let.call)) |f| if (lends(f)) for (let.call.args) |arg| try a.join(
+                    arena,
+                    let.name,
+                    arg.name(),
+                );
                 try a.note_kept(arena, fns, let.call);
                 try a.note_handlers(arena, fns, let.call);
             },
@@ -439,6 +451,7 @@ const Gen = struct {
     vtables: std.StringArrayHashMapUnmanaged(void) = .empty,
     coroutines: bool = false,
     aliases: Aliases = .{}, // in the function being compiled
+    nodes: std.StringArrayHashMapUnmanaged(NodeCall) = .empty, // what builds call, by the name of the code that does
     commuting: std.StringHashMapUnmanaged(bool) = .empty, // each spreading effect, and whether its uses commute
 
     fn text(g: *Gen, node: ts.Node) []const u8 {
@@ -991,7 +1004,7 @@ const Gen = struct {
         g.interface = try g.slot("allocator", .allocator);
         try g.emit("store {{ ptr, ptr }} %p.self, ptr {s}", .{g.interface});
         switch (f.builtin.?) {
-            .allocator, .take, .put, .load, .store, .start, .concurrent, .await_call, .cancel => unreachable,
+            .allocator, .take, .put, .load, .store, .start, .concurrent, .await_call, .cancel, .node, .resource => unreachable,
             .create => {
                 const p = try g.allocate(size, alignment, "{ ptr, i16 }", "ptr null");
                 try g.store_fields(null, g.find_struct(t.structure), p);
@@ -1673,7 +1686,7 @@ const Gen = struct {
         if (f.suspends()) {
             try g.out.appendSlice(
                 g.arena,
-                "  call void @quill_start(ptr @\"quill.resume\")\n  %link = alloca { ptr, ptr, ptr, i32 }\n  call void @quill_link(ptr %link)\n",
+                "  call void @quill_start(ptr @\"quill.resume\", ptr @\"quill.destroy\")\n  %link = alloca { ptr, ptr, ptr, i32 }\n  call void @quill_link(ptr %link)\n",
             );
             const out = if (eql(ret, "void")) "null" else "%out";
             if (!eql(ret, "void")) try g.out.appendSlice(g.arena, try g.print("  %out = alloca {s}\n", .{ret}));
@@ -1713,7 +1726,8 @@ const Gen = struct {
         try g.out.appendSlice(g.arena, try g.print("  call void @quill_exit()\n  ret i32 {s}\n}}\n", .{code}));
         if (f.suspends()) try g.out.appendSlice(
             g.arena,
-            "\ndefine void @\"quill.resume\"(ptr %frame) {\nentry:\n  call void @llvm.coro.resume(ptr %frame)\n  ret void\n}\n",
+            "\ndefine void @\"quill.resume\"(ptr %frame) {\nentry:\n  call void @llvm.coro.resume(ptr %frame)\n  ret void\n}\n" ++
+                "\ndefine void @\"quill.destroy\"(ptr %frame) {\nentry:\n  call void @llvm.coro.destroy(ptr %frame)\n  ret void\n}\n",
         );
     }
 
@@ -3174,15 +3188,7 @@ const Gen = struct {
     // bytes, so a literal can also be given to C as it is.
     fn string(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
         const bytes = try syntax.unescape(g.arena, g.text(node)) orelse return null;
-        g.string_count += 1;
-        const name = try g.print("@str.{d}", .{g.string_count});
-        try g.strings.appendSlice(g.arena, try g.print("{s} = private unnamed_addr constant [{d} x i8] c\"", .{ name, bytes.len + 1 }));
-        for (bytes) |b| {
-            if (b >= ' ' and b <= '~' and b != '"' and b != '\\') {
-                try g.strings.append(g.arena, b);
-            } else try g.strings.appendSlice(g.arena, try g.print("\\{X:0>2}", .{b}));
-        }
-        try g.strings.appendSlice(g.arena, "\\00\"\n");
+        const name = try g.constant_bytes(bytes);
         if (want) |w| if (w == .c_pointer) return .{ .text = name, .ty = w };
         const with_ptr = try g.fresh("t");
         try g.emit("{s} = insertvalue {{ ptr, i64 }} poison, ptr {s}, 0", .{ with_ptr, name });
@@ -3498,6 +3504,15 @@ const Gen = struct {
 
     fn call(g: *Gen, node: ts.Node, on_error: OnError, want: ?Ty) Allocator.Error!?Value {
         const p = try g.prepare(node) orelse return null;
+        if (p.f.builtin) |b| switch (b) {
+            .node => return try g.add_node(node, p),
+            .resource => return try g.add_resource(node, p),
+            else => {},
+        };
+        return g.make_call(node, p, on_error, want);
+    }
+
+    fn make_call(g: *Gen, node: ts.Node, p: Prepared, on_error: OnError, want: ?Ty) Allocator.Error!?Value {
         const f = p.f;
         const args = p.args;
         const values = p.values;
@@ -3563,6 +3578,11 @@ const Gen = struct {
             return null;
         };
         const arg_nodes = node.childByFieldName("arguments").?;
+        const in_build = if (f.builtin) |b| b == .node or b == .resource else false;
+        if (in_build) {
+            const object = callee_node.childByFieldName("value").?;
+            receiver = .{ .node = object, .place = try g.place(object) orelse return null };
+        }
         var values: std.ArrayList(Value) = .empty;
         var tys: std.ArrayList(Ty) = .empty;
         // `alloc.alloc(i64, n)`: the type is part of the name, not an argument
@@ -3585,9 +3605,11 @@ const Gen = struct {
                 ordinal += 1;
                 break :blk if (keeps(p)) try g.address_of(a, pt) else try g.expr(a, pt);
             };
-            const v = given orelse return null;
+            var v = given orelse return null;
+            if (pt == .structure and eql(pt.structure, "std.Build.AnyNode")) v = try g.any_node(v, pt);
             try values.append(g.arena, v);
-            try tys.append(g.arena, pt);
+            // A node is given another in place of what it returns
+            try tys.append(g.arena, if (in_build) v.ty else pt);
             if (i > 0) try args.appendSlice(g.arena, ", ");
             try args.appendSlice(g.arena, try g.print("{s} {s}", .{ try g.llvm(pt), v.text }));
         }
@@ -3599,6 +3621,302 @@ const Gen = struct {
             .ret_ty = try g.ty_of_effects(f.returns) orelse Ty.void,
             .ret = try g.return_llvm(f),
         };
+    }
+
+    // A `Node(T)` as an `AnyNode`, which holds the same
+    fn any_node(g: *Gen, v: Value, any: Ty) Allocator.Error!Value {
+        const id = try g.fresh("t");
+        try g.emit("{s} = extractvalue {s} {s}, 0", .{ id, try g.llvm(v.ty), v.text });
+        return g.with_id(id, any);
+    }
+
+    fn with_id(g: *Gen, id: []const u8, t: Ty) Allocator.Error!Value {
+        const out = try g.fresh("t");
+        try g.emit("{s} = insertvalue {s} poison, i64 {s}, 0", .{ out, try g.llvm(t), id });
+        return .{ .text = out, .ty = t };
+    }
+
+    // The build the runtime knows, which is all a `std.Build` holds
+    fn build_in(g: *Gen, b: Value) Allocator.Error![]const u8 {
+        const build = try g.fresh("t");
+        try g.emit("{s} = load ptr, ptr {s}", .{ build, b.text });
+        return build;
+    }
+
+    // `b.add(f, ...)`: the runtime keeps what `f` is given, and what's known of the call
+    fn add_node(g: *Gen, node: ts.Node, p: Prepared) Allocator.Error!Value {
+        const f = g.find_fn(p.f.builtin.?.node).?;
+        const given = try g.given_ty(p.tys[1..]);
+        const record = try g.fresh("t");
+        try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca {s}\n", .{ record, given }));
+        for (p.values[1..], p.tys[1..], 0..) |v, t, i| {
+            const at = try g.fresh("t");
+            try g.emit("{s} = getelementptr {s}, ptr {s}, i32 0, i32 {d}", .{ at, given, record, i });
+            try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(t), v.text, at });
+        }
+        const spec = try g.node_spec(node, f, p.tys[1..]);
+        const id = try g.fresh("t");
+        try g.emit("{s} = call i64 @quill_build_add(ptr {s}, ptr {s}, ptr {s})", .{ id, try g.build_in(p.values[0]), spec, record });
+        return g.with_id(id, p.ret_ty);
+    }
+
+    fn add_resource(g: *Gen, node: ts.Node, p: Prepared) Allocator.Error!Value {
+        const value = try g.slot("shared", p.tys[1]);
+        try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(p.tys[1]), p.values[1].text, value });
+        const id = try g.fresh("t");
+        try g.emit("{s} = call i64 @quill_build_resource(ptr {s}, ptr {s}, i64 {s}, ptr {s}, ptr {s}, i64 {d})", .{
+            id,
+            try g.build_in(p.values[0]),
+            value,
+            try g.size_of(p.tys[1]),
+            try g.constant_bytes(g.text(first_argument(node).?)),
+            try g.constant_bytes(g.modules.of(node).path),
+            node.startPoint().row + 1,
+        });
+        return g.with_id(id, p.ret_ty);
+    }
+
+    // What a node is given, one after another
+    fn given_ty(g: *Gen, tys: []const Ty) Allocator.Error![]const u8 {
+        var fields: std.ArrayList(u8) = .empty;
+        for (tys, 0..) |t, i| {
+            if (i > 0) try fields.appendSlice(g.arena, ", ");
+            try fields.appendSlice(g.arena, try g.llvm(t));
+        }
+        return g.print("{{ {s} }}", .{fields.items});
+    }
+
+    // What the runtime is told of a node, laid out as `Spec` in `graph.zig`
+    fn node_spec(g: *Gen, node: ts.Node, f: *const FnDecl, tys: []const Ty) Allocator.Error![]const u8 {
+        const given = try g.given_ty(tys);
+        var name = try g.print("node.{s}", .{f.name});
+        for (tys) |t| name = try g.print("{s}{s}", .{ name, if (gives_node(t) != null) " node" else " value" });
+        if (!g.nodes.contains(name)) try g.nodes.put(g.arena, name, .{ .f = f, .tys = tys, .node = node });
+        var ordered: std.ArrayList([]const u8) = .empty;
+        for (f.effects) |e| {
+            const commutes = g.commuting.get(e.name) orelse continue;
+            if (!commutes) try ordered.append(g.arena, e.name);
+        }
+        if (f.does_io()) try ordered.append(g.arena, "io");
+        var uses: std.ArrayList([]const u8) = .empty;
+        var takes = f.params;
+        if (takes.len > 0 and syntax.takes_run(takes[0])) takes = takes[1..];
+        for (tys, takes, 0..) |t, p, i| {
+            const at = try g.print("i64 ptrtoint (ptr getelementptr ({s}, ptr null, i32 0, i32 {d}) to i64)", .{ given, i });
+            if (gives_node(t) != null) {
+                try uses.append(g.arena, try g.print("{s} {{ {s}, i64 0, i64 0, {s} }}", .{ use_ty, at, try g.no_states() }));
+                continue;
+            }
+            if (syntax.shared_type(p) == null) continue;
+            const changes: u1 = for (p.effects) |e| {
+                if (eql(e.name, "refmut")) break 1;
+            } else 0;
+            const before = uses.items.len;
+            for (p.effects) |e| for (g.program.machines) |m| if (eql(m.name, e.name)) try uses.append(
+                g.arena,
+                try g.print("{s} {{ {s}, i64 1, i64 {d}, {s} }}", .{ use_ty, at, changes, try g.use_states(e, m) }),
+            );
+            if (uses.items.len == before) try uses.append(
+                g.arena,
+                try g.print("{s} {{ {s}, i64 1, i64 {d}, {s} }}", .{ use_ty, at, changes, try g.no_states() }),
+            );
+        }
+        const returns = try g.ty_of_effects(f.returns) orelse Ty.void;
+        const start = node.startPoint();
+        g.string_count += 1;
+        const spec = try g.print("@node.{d}", .{g.string_count});
+        const fields = try g.print(
+            "{s}, {s}, i64 {d}, i64 {d}, i64 {d}, i64 {s}, i64 {s}, ptr @\"quill.async.{s}\", {s}, {s}, ptr @\"quill.errors\"",
+            .{
+                try g.constant_text(g.text(first_argument(node).?)),
+                try g.constant_text(g.modules.of(node).path),
+                start.row + 1,
+                @intFromBool(f.can_fail()),
+                @intFromBool(f.is_irrevocable()),
+                if (returns == .void) "0" else try g.print(known_size, .{try g.llvm(returns)}),
+                try g.print(known_size, .{given}),
+                name,
+                try g.constant_texts(ordered.items),
+                try g.constant_list(use_ty, uses.items),
+            },
+        );
+        try g.strings.appendSlice(g.arena, try g.print(
+            "{s} = private unnamed_addr constant {{ {s}, {s}, i64, i64, i64, i64, i64, ptr, {s}, {s}, ptr }} {{ {s} }}\n",
+            .{ spec, text_ty, text_ty, text_ty, text_ty, fields },
+        ));
+        return spec;
+    }
+
+    const known_size = "ptrtoint (ptr getelementptr ({s}, ptr null, i32 1) to i64)";
+    const text_ty = "{ ptr, i64 }";
+    const use_ty = "{ i64, i64, i64, { ptr, i64 }, { ptr, i64 }, { ptr, i64 }, { ptr, i64 }, { ptr, i64 } }";
+
+    fn no_states(g: *Gen) Allocator.Error![]const u8 {
+        const none = try g.constant_text("");
+        return g.print("{s}, {s}, {s}, {s}, {s}", .{ none, none, none, none, try g.constant_texts(&.{}) });
+    }
+
+    // `Schema<empty -> migrated>`, and where such a value may start and end
+    fn use_states(g: *Gen, e: Effect, m: syntax.Machine) Allocator.Error![]const u8 {
+        const said = e.args[0];
+        const arrow = std.mem.indexOf(u8, said, " -> ");
+        var starts: []const u8 = "";
+        var ends: std.ArrayList([]const u8) = .empty;
+        for (m.states) |state| for (state.effects) |x| {
+            if (eql(x.name, "start")) starts = state.name;
+            if (eql(x.name, "end")) try ends.append(g.arena, state.name);
+        };
+        const dot = std.mem.lastIndexOfScalar(u8, m.name, '.');
+        return g.print("{s}, {s}, {s}, {s}, {s}", .{
+            try g.constant_text(if (dot) |i| m.name[i + 1 ..] else m.name),
+            try g.constant_text(if (arrow) |i| said[0..i] else said),
+            try g.constant_text(if (arrow) |i| said[i + 4 ..] else said),
+            try g.constant_text(starts),
+            try g.constant_texts(ends.items),
+        });
+    }
+
+    fn constant_bytes(g: *Gen, bytes: []const u8) Allocator.Error![]const u8 {
+        g.string_count += 1;
+        const name = try g.print("@str.{d}", .{g.string_count});
+        try g.strings.appendSlice(g.arena, try g.print("{s} = private unnamed_addr constant [{d} x i8] c\"", .{ name, bytes.len + 1 }));
+        for (bytes) |b| {
+            if (b >= ' ' and b <= '~' and b != '"' and b != '\\') {
+                try g.strings.append(g.arena, b);
+            } else try g.strings.appendSlice(g.arena, try g.print("\\{X:0>2}", .{b}));
+        }
+        try g.strings.appendSlice(g.arena, "\\00\"\n");
+        return name;
+    }
+
+    fn constant_text(g: *Gen, bytes: []const u8) Allocator.Error![]const u8 {
+        return g.print("{s} {{ ptr {s}, i64 {d} }}", .{ text_ty, try g.constant_bytes(bytes), bytes.len });
+    }
+
+    fn constant_texts(g: *Gen, list: []const []const u8) Allocator.Error![]const u8 {
+        const items = try g.arena.alloc([]const u8, list.len);
+        for (list, items) |bytes, *item| item.* = try g.constant_text(bytes);
+        return g.constant_list(text_ty, items);
+    }
+
+    // Where constants of one type are, and how many
+    fn constant_list(g: *Gen, t: []const u8, items: []const []const u8) Allocator.Error![]const u8 {
+        g.string_count += 1;
+        const name = try g.print("@list.{d}", .{g.string_count});
+        try g.strings.appendSlice(g.arena, try g.print("{s} = private unnamed_addr constant [{d} x {s}] [{s}]\n", .{
+            name, items.len, t, try std.mem.join(g.arena, ", ", items),
+        }));
+        return g.print("{s} {{ ptr {s}, i64 {d} }}", .{ text_ty, name, items.len });
+    }
+
+    // For each function nodes call, and each way they're given what it takes, a call the runtime can start
+    fn node_calls(g: *Gen) Allocator.Error!void {
+        if (g.nodes.count() == 0) return;
+        for (g.nodes.keys(), g.nodes.values()) |name, call_made| {
+            const runs = try g.arena.create(FnDecl);
+            runs.* = .{
+                .name = name,
+                .params = &.{.{ .name = "task", .effects = &.{.{ .name = "[*c]u8" }} }},
+                .effects = if (call_made.f.suspends()) &.{
+                    .{ .name = "fails" },
+                    .{ .name = "suspends" },
+                } else &.{
+                    .{ .name = "fails" },
+                },
+                .body = &.{},
+                .sends = call_made.f.sends,
+            };
+            try g.node_call(runs, call_made);
+            try g.async_wrapper(runs);
+        }
+        const names = try g.constant_texts(g.errors.keys());
+        try g.strings.appendSlice(g.arena, try g.print("@\"quill.errors\" = private unnamed_addr constant {s}\n", .{names}));
+    }
+
+    fn node_call(g: *Gen, runs: *const FnDecl, call_made: NodeCall) Allocator.Error!void {
+        const f = call_made.f;
+        g.begin_function(runs);
+        g.ret_slot = "%ret";
+        try g.allocas.appendSlice(g.arena, "  %ret = alloca i16\n");
+        if (f.suspends()) try g.begin_coroutine("i16");
+        const record = try g.fresh("t");
+        try g.emit("{s} = call ptr @quill_task_given(ptr %p.task)", .{record});
+        const given = try g.given_ty(call_made.tys);
+        var values: std.ArrayList(Value) = .empty;
+        var tys: std.ArrayList(Ty) = .empty;
+        var args: std.ArrayList(u8) = .empty;
+        var n: usize = 0;
+        for (f.params, 0..) |p, i| {
+            const pt = try g.param_ty(p) orelse return;
+            const v: Value = if (i == 0 and syntax.takes_run(p)) try g.node_run() else blk: {
+                defer n += 1;
+                const at = try g.fresh("t");
+                try g.emit("{s} = getelementptr {s}, ptr {s}, i32 0, i32 {d}", .{ at, given, record, n });
+                const node = gives_node(call_made.tys[n]) != null;
+                const shared = syntax.shared_type(p) != null;
+                if (!node and !shared) break :blk try g.load(.{ .ptr = at, .ty = pt, .shared = true });
+                const id = try g.fresh("t");
+                try g.emit("{s} = load i64, ptr {s}", .{ id, at });
+                const where = try g.fresh("t");
+                try g.emit("{s} = call ptr @quill_task_{s}(ptr %p.task, i64 {s})", .{ where, if (node) "result" else "resource", id });
+                break :blk if (node) try g.load(.{ .ptr = where, .ty = pt, .shared = true }) else .{ .text = where, .ty = pt };
+            };
+            try values.append(g.arena, v);
+            try tys.append(g.arena, pt);
+            if (i > 0) try args.appendSlice(g.arena, ", ");
+            try args.appendSlice(g.arena, try g.print("{s} {s}", .{ try g.llvm(pt), v.text }));
+        }
+        const p: Prepared = .{
+            .f = f,
+            .args = args.items,
+            .values = values.items,
+            .tys = tys.items,
+            .ret_ty = try g.ty_of_effects(f.returns) orelse Ty.void,
+            .ret = try g.return_llvm(f),
+        };
+        const r = try g.make_call(call_made.node, p, if (f.can_fail()) .propagate else .cannot_fail, null) orelse return;
+        if (r.ty != .void) {
+            const out = try g.fresh("t");
+            try g.emit("{s} = call ptr @quill_task_out(ptr %p.task)", .{out});
+            try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(r.ty), r.text, out });
+        }
+        try g.return_with("0");
+        try g.label("%exit");
+        for (g.lent.keys(), g.lent.values()) |s, t| {
+            try g.emit("call void @quill_forget(ptr {s}, i64 {s})", .{ s, try g.size_of(t) });
+        }
+        const params = try g.param_list(runs, true);
+        if (f.suspends()) return g.end_coroutine(try g.symbol(runs), params, "i16");
+        const code = try g.fresh("t");
+        try g.emit("{s} = load i16, ptr %ret", .{code});
+        try g.terminate("ret i16 {s}", .{code});
+        try g.out.appendSlice(g.arena, try g.print("define i16 {s}({s}) {{\nentry:\n{s}{s}}}\n\n", .{
+            try g.symbol(runs), params, g.allocas.items, g.body.items,
+        }));
+    }
+
+    // The `Run` a node's function is lent: the node, the program's allocator, and what the build runs on
+    fn node_run(g: *Gen) Allocator.Error!Value {
+        const t: Ty = .{ .structure = "std.Build.Run" };
+        const run = try g.slot("run", t);
+        try g.lent.put(g.arena, run, t);
+        const written = try g.llvm(t);
+        const runtime = try g.fresh("t");
+        try g.emit("{s} = call ptr @quill_task_io(ptr %p.task)", .{runtime});
+        const heap = try g.fresh("t");
+        try g.emit("{s} = call ptr @quill_heap()", .{heap});
+        const gpa = try g.fresh("t");
+        try g.emit("{s} = load {{ ptr, ptr }}, ptr {s}", .{ gpa, heap });
+        for ([_][]const u8{
+            "ptr %p.task",
+            try g.print("{{ ptr, ptr }} {s}", .{gpa}),
+            try g.print("ptr {s}", .{runtime}),
+        }, 0..) |v, i| {
+            const at = try g.fresh("t");
+            try g.emit("{s} = getelementptr {s}, ptr {s}, i32 0, i32 {d}", .{ at, written, run, i });
+            try g.emit("store {s}, ptr {s}", .{ v, at });
+        }
+        return .{ .text = run, .ty = .{ .ref = try g.boxed(t) } };
     }
 
     // `T.less` in a copy made for `Point` is `Point.less`
@@ -3978,6 +4296,16 @@ fn same(a: Ty, b: Ty) bool {
     };
 }
 
+// A function a build calls: what each node gives it, and a call that adds one
+const NodeCall = struct { f: *const FnDecl, tys: []const Ty, node: ts.Node };
+
+// The `T` of a `std.Build.Node(T)`
+fn gives_node(t: Ty) ?[]const u8 {
+    const prefix = "std.Build.Node(";
+    if (t != .structure or !std.mem.startsWith(u8, t.structure, prefix)) return null;
+    return t.structure[prefix.len .. t.structure.len - 1];
+}
+
 fn is_io(t: Ty) bool {
     return t == .structure and eql(t.structure, "std.io.Io");
 }
@@ -3985,7 +4313,7 @@ fn is_io(t: Ty) bool {
 // Calls that the code calling them does in place, so they're never compiled as functions
 fn made_in_place(f: *const FnDecl) bool {
     return switch (f.builtin orelse return false) {
-        .start, .concurrent, .await_call, .cancel => true,
+        .start, .concurrent, .await_call, .cancel, .node, .resource => true,
         else => false,
     };
 }

@@ -1,0 +1,10 @@
+// error: nodes can't share a `Door`, since it owns or refers to something
+std = @import("std");
+
+Door = struct {
+    name: &[]u8,
+};
+
+pub fn build(b: &mut std.Build) -> void {
+    b.resource(Door, .{ .name = "a" });
+}

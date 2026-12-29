@@ -7,3 +7,4 @@ pub list = @import("list.qu");
 pub hash_map = @import("hash_map.qu");
 pub fmt = @import("fmt.qu");
 pub fs = @import("fs.qu");
+pub Build = @import("Build.qu");

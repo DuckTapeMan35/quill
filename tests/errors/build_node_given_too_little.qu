@@ -1,0 +1,9 @@
+// error: `show` takes 2 arguments here, but is given 1
+std = @import("std");
+
+fn show(run: &mut std.Build.Run, x: bool, y: i64) -> void {
+}
+
+pub fn build(b: &mut std.Build) -> void {
+    b.add(show, true);
+}

@@ -322,6 +322,8 @@ pub const Builtin = union(enum) {
     concurrent: []const u8, // `io.concurrent(fetch, ...)`
     await_call: []const u8, // `f.await()` for a `std.io.Future(fetch)`
     cancel: []const u8,
+    node: []const u8, // `b.add(pack, ...)` on a `std.Build`: the function the node calls
+    resource: []const u8, // `b.resource(Db, ...)`: the type nodes share
 };
 
 pub const FnDecl = struct {
@@ -512,3 +514,19 @@ const named = std.StaticStringMap(Int).initComptime(.{
     .{ "c_longlong", Int{ .bits = 64, .signed = true } },
     .{ "c_ulonglong", Int{ .bits = 64, .signed = false } },
 });
+
+// `run: &mut Build.Run`, which the build gives a node's function itself
+pub fn takes_run(p: Param) bool {
+    for (p.effects) |e| {
+        if ((std.mem.eql(u8, e.name, "refmut") or std.mem.eql(u8, e.name, "ref")) and std.mem.eql(u8, e.args[0], "std.Build.Run")) return true;
+    }
+    return false;
+}
+
+// `db: &mut Db`: a node is lent what's in a `Resource(Db)`
+pub fn shared_type(p: Param) ?[]const u8 {
+    for (p.effects) |e| {
+        if ((std.mem.eql(u8, e.name, "refmut") or std.mem.eql(u8, e.name, "ref")) and !std.mem.startsWith(u8, e.args[0], "[]")) return e.args[0];
+    }
+    return null;
+}

@@ -145,6 +145,22 @@ pub fn check(
     for (fns) |*f| {
         s.where = try s.print("fn {s}", .{f.name});
         s.current = f;
+        if (f.builtin) |b| switch (b) {
+            .node => |name| {
+                s.where = try s.print("fn {s}", .{name});
+                try s.check_node(s.find_fn(name).?, machines);
+                continue;
+            },
+            .resource => |name| {
+                const t: Type = .{ .name = name };
+                if (s.needs_cleanup(t, &.{}) or s.refers(t, &.{})) try s.report(
+                    try s.print("nodes can't share a `{f}`, since it owns or refers to something", .{t}),
+                    "share a value, like a number, a `static<&[]u8>` or a struct of them",
+                );
+                continue;
+            },
+            else => {},
+        };
         s.changed = .empty;
         for (f.uses) |use| try s.note_changes_in_use(use);
         for (f.locals) |local| if (local.value) |v| try s.note_changes(v);
@@ -268,6 +284,13 @@ fn c_pointee(name: []const u8) []const u8 {
 
 fn int_name(arena: Allocator, n: syntax.Int) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(arena, "{c}{d}", .{ @as(u8, if (n.signed) 'i' else 'u'), n.bits });
+}
+
+// The `T` of a `std.Build.Node(T)`
+fn node_type(t: Type) ?[]const u8 {
+    const prefix = "std.Build.Node(";
+    if (t.wrapper != .none or t.nullable or !std.mem.startsWith(u8, t.name, prefix)) return null;
+    return t.name[prefix.len .. t.name.len - 1];
 }
 
 fn is_tag(e: Expr) bool {
@@ -493,6 +516,44 @@ const System = struct {
         try s.report(
             try s.print("a stream can't carry `{f}`: what's sent stays sent, and what it owns or refers to can be undone", .{item}),
             "use a `std.io.Channel`, which delivers when the call that sends succeeds",
+        );
+    }
+
+    // A build keeps what a node is given until it runs, and what it returns until the build ends
+    fn check_node(s: *System, f: *const FnDecl, machines: []const syntax.Machine) Allocator.Error!void {
+        for (f.params, 0..) |p, i| {
+            if (i == 0 and syntax.takes_run(p)) continue;
+            if (syntax.shared_type(p) != null) {
+                for (p.effects) |e| for (machines) |m| if (std.mem.eql(u8, m.name, e.name)) try s.check_node_state(f, p, e, m);
+                continue;
+            }
+            const t = s.declared_type(p.effects) orelse continue;
+            if (!s.needs_cleanup(t, &.{}) and !s.refers(t, &.{})) continue;
+            try s.report(
+                try s.print(
+                    "`{s}` is given `{s}` when the build runs it, so it can't be a `{f}`, which owns or refers to something",
+                    .{ f.name, p.name, t },
+                ),
+                if (t.wrapper == .ref) "write `static<...>` for data that's there for the whole run, like a string literal" else null,
+            );
+        }
+        const t = s.declared_type(f.returns) orelse return;
+        if (!t.nullable and !s.needs_cleanup(t, &.{}) and !s.refers(t, &.{})) return;
+        try s.report(
+            try s.print("a node keeps what `{s}` returns for the nodes that use it, so it can't be a `{f}`", .{ f.name, t }),
+            "return a value, or write a file with `run.write` and return that",
+        );
+    }
+
+    fn check_node_state(s: *System, f: *const FnDecl, p: syntax.Param, e: Effect, m: syntax.Machine) Allocator.Error!void {
+        if (e.args.len > 0 and std.mem.startsWith(u8, e.args[0], "_ -> ")) try s.report(
+            try s.print("a node says which state `{s}` starts in, but `{s}` says any", .{ p.name, f.name }),
+            try s.print("write `{s}<a -> b>`", .{m.name}),
+        );
+        for (m.states) |state| for (state.effects) |x| if (std.mem.eql(u8, x.name, "start")) return;
+        try s.report(
+            try s.print("`{s}` has no `start` state, so nothing says which one a resource begins in", .{m.name}),
+            "mark one: `idle: start,`",
         );
     }
 
@@ -1228,6 +1289,8 @@ const System = struct {
         if (c.receiver) |r| if (try s.type_of(r.*, null)) |t| {
             _ = try s.present(t, "its methods can't be called");
         };
+        // What a node is given is what its function takes
+        const called = if (f.builtin) |b| (if (b == .node) b.node else f.name) else f.name;
         const offset: usize = if (c.receiver != null) 1 else 0;
         for (c.args, 0..) |a, i| {
             const param = if (i + offset < f.params.len) f.params[i + offset] else {
@@ -1237,9 +1300,19 @@ const System = struct {
             const want = s.declared_type(param.effects);
             const got = try s.type_of(a, want) orelse continue;
             const w = want orelse continue;
+            if (node_type(got)) |gives| {
+                if (w.is("std.Build.AnyNode")) continue;
+                if (f.builtin) |b| if (b == .node) {
+                    if (!std.mem.eql(u8, gives, w.base())) try s.report(
+                        try s.print("`{s}` takes `{f}` as `{s}`, but the node it's given returns `{s}`", .{ called, w, param.name, gives }),
+                        null,
+                    );
+                    continue;
+                };
+            }
             if (got.is_null() or got.nullable) {
                 if (!w.accepts(.{ .name = "null" })) try s.report(
-                    try s.print("`{s}` takes `{s}`, which can't be null, but it's given `{f}`", .{ f.name, param.name, got }),
+                    try s.print("`{s}` takes `{s}`, which can't be null, but it's given `{f}`", .{ called, param.name, got }),
                     if (got.nullable) unwrap_help else null,
                 );
                 if (got.is_null()) continue;
@@ -1247,14 +1320,14 @@ const System = struct {
             if (w.static and !got.static) try s.report(
                 try s.print(
                     "`{s}` takes `{s}` as static data, which is there for the whole run, but it's given `{f}`",
-                    .{ f.name, param.name, got },
+                    .{ called, param.name, got },
                 ),
                 "pass a string literal, or something that's static already",
             );
             if (w.arena and !got.arena) try s.report(
                 try s.print(
                     "`{s}` takes an arena's allocator as `{s}`, whose memory is borrowed from it, but it's given `{f}`",
-                    .{ f.name, param.name, got },
+                    .{ called, param.name, got },
                 ),
                 "an arena's allocator works where any allocator does, but not the other way round",
             );
@@ -1263,7 +1336,7 @@ const System = struct {
                 try s.report(
                     try s.print(
                         "`{s}` takes `{s}` as `{s}`, but it's given `{s}`",
-                        .{ f.name, w.base(), param.name, got.base() },
+                        .{ called, w.base(), param.name, got.base() },
                     ),
                     null,
                 );

@@ -1,0 +1,45 @@
+// exit: 0
+// stdout: read sent | read sent | \n
+// A call that adds nodes and then fails leaves the build as it was. What can't be undone goes last,
+// whatever it was added before.
+std = @import("std");
+Build = std.Build;
+Node = Build.Node;
+Io = std.io.Io;
+
+fn send() -> $void: std.io.stdout {
+    std.io.print("sent | ");
+}
+
+fn read() -> !void: [std.io.stdout, io] {
+    std.io.print("read ");
+}
+
+fn never() -> !void: [std.io.stdout, io] {
+    std.io.print("never");
+}
+
+fn extra(b: &mut Build, fail: bool) -> !void {
+    for (0..100) |i| {
+        x: Node(void) = b.add(never);
+        n: Build.Resource(i64) = b.resource(i64, 1);
+        file: Build.File = b.file("none");
+        b.needs(x, x);
+        b.goal("all", x);
+    }
+    if (fail) {
+        return error.Failed;
+    }
+}
+
+fn main(io: Io) -> $void: [suspends, std.io.stdout] {
+    b: ~Build = Build.init();
+    b.goal("all", b.add(send));
+    extra(&mut b, true) catch {};
+    b.goal("all", b.add(read));
+    extra(&mut b, true) catch {};
+    try b.run(io, "all");
+    try b.run(io, "all");
+    std.io.print("\n");
+    b.deinit();
+}

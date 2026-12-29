@@ -1,0 +1,10 @@
+// error: takes `std.Build.AnyNode` as `y`, but it's given `i64`
+std = @import("std");
+
+fn two() -> i64 {
+    return 2;
+}
+
+pub fn build(b: &mut std.Build) -> void {
+    b.needs(b.add(two), 3);
+}

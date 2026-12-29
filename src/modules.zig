@@ -24,6 +24,13 @@ pub const Module = struct {
         return std.fmt.allocPrint(arena, "{s}.{s}", .{ m.id, name });
     }
 
+    // A file named after a `pub` struct in it is that struct too: `std.Build` is `std.Build.Build`
+    fn own_struct(m: *const Module) ?[]const u8 {
+        const name = if (std.mem.lastIndexOfScalar(u8, m.id, '.')) |dot| m.id[dot + 1 ..] else m.id;
+        const d = m.decls.get(name) orelse return null;
+        return if (d.kind == .structure and d.public) name else null;
+    }
+
     // What `node` says in this file
     pub fn text(m: *const Module, node: ts.Node) []const u8 {
         return m.src[node.startByte()..node.endByte()];
@@ -126,7 +133,10 @@ pub const Modules = struct {
             if (at.imports.get(name)) |imported| {
                 if (crossed and !imported.public) return .{ .problem = try hidden(arena, name, at) };
                 at = ms.by_id(imported.id);
-                if (names.peek() == null) return .{ .module = at };
+                if (names.peek() == null) return if (at.own_struct()) |own| .{ .structure = try at.qualify(
+                    arena,
+                    own,
+                ) } else .{ .module = at };
                 continue;
             }
             const d = at.decls.get(name) orelse {
@@ -134,6 +144,11 @@ pub const Modules = struct {
                     return .{ .problem = try std.fmt.allocPrint(arena, "`{s}` from `{s}` can't be used yet: {s}", .{ name, at.path, why }) };
                 }
                 if (first) return null;
+                // `Build.init`, for the `Build` in `Build.qu`
+                if (at.own_struct()) |own| {
+                    const method = try std.fmt.allocPrint(arena, "{s}.{s}", .{ own, name });
+                    if (at.decls.contains(method)) return ms.resolve_through(arena, at, method, aliases);
+                }
                 return .{ .problem = try std.fmt.allocPrint(arena, "`{s}` declares no `{s}`", .{ at.path, name }) };
             };
             if (crossed and !d.public) return .{ .problem = try hidden(arena, name, at) };
@@ -245,11 +260,21 @@ pub const Loaded = union(enum) {
 // Reads `path`, then every file it imports, and every file those import. A file is read once
 // however many import it, and imports can go in circles, as in Zig.
 pub fn load(arena: Allocator, io: Io, path: []const u8, tools: Tools) !Loaded {
-    var l: Loader = .{ .arena = arena, .io = io, .tools = tools };
     const src = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max_size)) catch {
         return .{ .rejected = &.{try std.fmt.allocPrint(arena, "{s}: can't be read", .{path})} };
     };
-    try l.list.append(arena, .{ .id = "", .path = path, .src = src, .tree = try parse.parse(src), .package = .{ .name = "", .root = path } });
+    return load_source(arena, io, path, src, tools);
+}
+
+pub fn load_source(arena: Allocator, io: Io, path: []const u8, src: []const u8, tools: Tools) !Loaded {
+    var l: Loader = .{ .arena = arena, .io = io, .tools = tools };
+    try l.list.append(arena, .{
+        .id = "",
+        .path = path,
+        .src = src,
+        .tree = try parse.parse(src),
+        .package = .{ .name = "", .root = path },
+    });
     var next: usize = 0;
     while (next < l.list.items.len) : (next += 1) {
         const m = &l.list.items[next];

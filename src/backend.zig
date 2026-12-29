@@ -42,14 +42,19 @@ pub fn emit_object(alloc: std.mem.Allocator, ir: []const u8, path: [:0]const u8,
     const machine = llvm.LLVMCreateTargetMachine(target.?, llvm.LLVMGetTarget(program), cpu, features, level, .pic, .default);
     defer llvm.LLVMDisposeTargetMachine(machine);
 
-    // Debug builds aren't optimized, so the runtime's checks see every call as written. Suspending
-    // functions still have to be made into state machines, which LLVM only does for the ones called, so
-    // the rest go first.
-    const passes: ?[*:0]const u8 = if (mode != .debug) "default<O2>" else if (coroutines) "globaldce,coro-early,cgscc(coro-split),coro-cleanup" else null;
-    if (passes) |p| {
+    // What the program doesn't use of the runtime goes first. Debug builds aren't optimized, so the
+    // runtime's checks see every call as written. Suspending functions still have to be made into state
+    // machines, which LLVM only does for the ones called.
+    const passes: [*:0]const u8 = if (mode != .debug)
+        "globaldce,default<O2>"
+    else if (coroutines)
+        "globaldce,coro-early,cgscc(coro-split),coro-cleanup"
+    else
+        "globaldce";
+    {
         const options = llvm.LLVMCreatePassBuilderOptions();
         defer llvm.LLVMDisposePassBuilderOptions(options);
-        if (llvm.LLVMRunPasses(program, p, machine, options)) |err| {
+        if (llvm.LLVMRunPasses(program, passes, machine, options)) |err| {
             const text = llvm.LLVMGetErrorMessage(err);
             defer llvm.LLVMDisposeErrorMessage(text);
             return try alloc.dupe(u8, std.mem.span(text));

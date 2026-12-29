@@ -1,0 +1,37 @@
+// exit: 7
+// What a call has written is there for the calls it starts, before anything has changed, and what they
+// write is there for it once they're awaited
+std = @import("std");
+Io = std.io.Io;
+
+fn sees(path: static<&[]u8>) -> bool: [std.fs.files, io] {
+    return std.fs.exists(path);
+}
+
+fn writes(path: static<&[]u8>) -> !void: [std.fs.files, io] {
+    try std.fs.write(path, "there");
+}
+
+fn work(io: Io) -> !i64: [suspends, std.fs.files, io] {
+    try std.fs.write("/tmp/quill-started-sees", "here");
+    before: ~std.io.Future(sees) = io.async(sees, "/tmp/quill-started-sees");
+    std.io.sleep(io, 1000);
+    seen: bool = before.await();
+    try std.fs.remove("/tmp/quill-started-sees");
+    after: ~std.io.Future(sees) = io.async(sees, "/tmp/quill-started-sees");
+    std.io.sleep(io, 1000);
+    gone: bool = !after.await();
+    writer: ~std.io.Future(writes) = io.async(writes, "/tmp/quill-started-sees");
+    std.io.sleep(io, 1000);
+    try writer.await();
+    back: bool = std.fs.exists("/tmp/quill-started-sees");
+    try std.fs.remove("/tmp/quill-started-sees");
+    if (seen && gone && back) {
+        return 7;
+    }
+    return 1;
+}
+
+fn main(io: Io) -> $i64: [suspends, std.fs.files] {
+    return try work(io);
+}

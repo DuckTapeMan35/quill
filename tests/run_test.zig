@@ -46,13 +46,18 @@ const Expected = union(enum) {
     }
 };
 
-// The second line may be `// stdout: text`, with `\n` for a newline: what the program must print
-fn stdout_of(alloc: std.mem.Allocator, src: []const u8) !?[]const u8 {
+// One of the first lines may be `// stdout: text`, with `\n` for a newline: what the program must print.
+// `// stderr: text` is the same for its errors.
+fn printed_to(alloc: std.mem.Allocator, src: []const u8, comptime where: []const u8) !?[]const u8 {
     var lines = std.mem.splitScalar(u8, src, '\n');
-    _ = lines.next();
-    const line = std.mem.trimEnd(u8, lines.next() orelse return null, "\r");
-    if (!std.mem.startsWith(u8, line, "// stdout: ")) return null;
-    return try std.mem.replaceOwned(u8, alloc, line["// stdout: ".len..], "\\n", "\n");
+    while (lines.next()) |whole| {
+        const line = std.mem.trimEnd(u8, whole, "\r");
+        if (!std.mem.startsWith(u8, line, "//")) return null;
+        if (std.mem.startsWith(u8, line, "// " ++ where ++ ": ")) {
+            return try std.mem.replaceOwned(u8, alloc, line["// ".len + where.len + ": ".len ..], "\\n", "\n");
+        }
+    }
+    return null;
 }
 
 // `// modes: debug, safe` on one of the first lines: the modes to run it in, instead of `debug` and `fast`
@@ -88,7 +93,8 @@ test "each run program exits as its first line says" {
             failures += 1;
             continue;
         };
-        const printed = try stdout_of(alloc, src);
+        const printed = try printed_to(alloc, src, "stdout");
+        const said = try printed_to(alloc, src, "stderr");
         // Inlining can hide a write to a returned call's frame, so each program also runs unoptimized
         for (std.enums.values(quill.compile.Mode)) |mode| {
             if (!runs_in(src, mode)) continue;
@@ -141,6 +147,10 @@ test "each run program exits as its first line says" {
                 std.debug.print("FAIL run/{s} ({t}): printed \"{s}\", expected \"{s}\"\n", .{ name, mode, result.stdout, want });
                 failures += 1;
             };
+            if (said) |want| if (!std.mem.eql(u8, want, result.stderr)) {
+                std.debug.print("FAIL run/{s} ({t}): said \"{s}\", expected \"{s}\"\n", .{ name, mode, result.stderr, want });
+                failures += 1;
+            };
         }
     }
     try std.testing.expect(count > 0);
@@ -181,4 +191,50 @@ test "a program is linked as a position-independent executable, with a table to 
         if (h.type == std.elf.PT.GNU_EH_FRAME) break true;
     } else false;
     try std.testing.expect(unwinding);
+}
+
+test "a `build.qu` becomes a program that runs the goal it's given" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const dir = ".zig-cache/quill-run/project";
+    try std.Io.Dir.cwd().createDirPath(io, dir);
+    switch (try quill.compile.compile(alloc, io, tools, "tests/build/build.qu", dir ++ "/build", .{ .describes = true })) {
+        .built => {},
+        else => |result| {
+            std.debug.print("expected it to be built, got {any}\n", .{result});
+            return error.TestUnexpectedResult;
+        },
+    }
+    const ran = [_]struct { goal: []const u8, stdout: []const u8, stderr: []const u8 = "", code: u8 = 0 }{
+        .{ .goal = "", .stdout = "hello, everyone" },
+        .{ .goal = "quill", .stdout = "hello, quill" },
+        .{ .goal = "other", .stdout = "", .stderr = "error: the build has no goal `other`: it has `default`, `quill`\n", .code = 1 },
+    };
+    for (ran) |r| {
+        const result = try std.process.run(alloc, io, .{ .argv = &.{ "./build", r.goal }, .cwd = .{ .path = dir } });
+        try std.testing.expectEqualStrings(r.stderr, result.stderr);
+        try std.testing.expectEqualStrings(r.stdout, result.stdout);
+        try std.testing.expectEqual(r.code, result.term.exited);
+    }
+}
+
+test "a `build.qu` that isn't one is refused" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const refused = [_][2][]const u8{
+        .{ "does_io", "so it can't do `io`" },
+        .{ "takes_nothing", "needs a `pub fn build(b: &mut std.Build) -> void`" },
+        .{ "no_build", "needs a `pub fn build(b: &mut std.Build) -> void`" },
+        .{ "missing", "can't be read" },
+    };
+    for (refused) |r| {
+        const path = try std.fmt.allocPrint(alloc, "tests/build/{s}.qu", .{r[0]});
+        const result = try quill.compile.compile(alloc, io, tools, path, ".zig-cache/quill-run/refused", .{ .describes = true });
+        const said = try std.mem.join(alloc, "\n", result.rejected);
+        try std.testing.expect(std.mem.indexOf(u8, said, r[1]) != null);
+    }
 }

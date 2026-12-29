@@ -1,0 +1,10 @@
+// error: a node keeps what `bytes` returns for the nodes that use it, so it can't be a `own<[]u8>`
+std = @import("std");
+
+fn bytes(run: &mut std.Build.Run) -> !~[]u8: std.heap.allocates {
+    return try run.gpa.dupe(u8, "abc");
+}
+
+pub fn build(b: &mut std.Build) -> void {
+    b.add(bytes);
+}
