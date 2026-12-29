@@ -434,3 +434,56 @@ test "a program isn't compiled again until a file it's made from changes" {
         try std.testing.expectEqual(step.kept, kept);
     }
 }
+
+test "a `build.qu` isn't compiled again until a file it's made from changes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const path = ".zig-cache/quill-run/kept_build";
+    const cwd = std.Io.Dir.cwd();
+    try cwd.deleteTree(io, path);
+    try cwd.createDirPath(io, path);
+    try cwd.writeFile(io, .{ .sub_path = path ++ "/build.qu", .data =
+        \\std = @import("std");
+        \\words = @import("words.qu");
+        \\Build = std.Build;
+        \\
+        \\fn say(run: &mut Build.Run, text: static<&[]u8>) -> !Build.File: Build.files {
+        \\    return try run.write("said", text);
+        \\}
+        \\
+        \\pub fn build(b: &mut Build) -> void {
+        \\    b.add(say, words.said());
+        \\}
+        \\
+    });
+    const one = "pub fn said() -> static<&[]u8> {\n    return \"one\";\n}\n";
+    const two = "pub fn said() -> static<&[]u8> {\n    return \"two\";\n}\n";
+    const program = path ++ "/.quill-cache/build";
+    const Step = struct { words: ?[]const u8 = null, program: enum { left, replaced, deleted } = .left, said: []const u8 };
+    for ([_]Step{
+        .{ .words = one, .said = "one" },
+        // Says something else, to see when it's what runs
+        .{ .program = .replaced, .said = "kept" },
+        .{ .words = one, .said = "kept" },
+        .{ .words = two, .said = "two" },
+        .{ .program = .deleted, .said = "two" },
+    }) |step| {
+        if (step.words) |w| try cwd.writeFile(io, .{ .sub_path = path ++ "/words.qu", .data = w });
+        // It may still count as running, so it isn't written over
+        if (step.program != .left) try cwd.deleteFile(io, program);
+        if (step.program == .replaced) try cwd.writeFile(io, .{
+            .sub_path = program,
+            .data = "#!/bin/sh\nprintf kept > quill-out/said\n",
+            .flags = .{ .permissions = .executable_file },
+        });
+        // What was written just before it's compiled isn't kept
+        try io.sleep(.fromMilliseconds(50), .awake);
+        const built = try std.process.run(alloc, io, .{
+            .argv = &.{ "../../../zig-out/bin/quill", "build" },
+            .cwd = .{ .path = path },
+        });
+        try std.testing.expectEqualStrings("", built.stderr);
+        try std.testing.expectEqualStrings(step.said, try cwd.readFileAlloc(io, path ++ "/quill-out/said", alloc, .limited(100)));
+    }
+}

@@ -1420,7 +1420,8 @@
     time.
   - A program isn't compiled again either while the files it's made from say the same: the ones it
     imports, the C headers they include and the libraries it's linked with, besides the compiler and what
-    it's told. One that's compiled with warnings is compiled each time, so that they're seen.
+    it's told. One that's compiled with warnings is compiled each time, so that they're seen. The program
+    that `build.qu` becomes is kept in the same way.
   - Not built yet: testing programs as nodes, and packages.
 
 * Examples

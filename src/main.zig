@@ -177,15 +177,33 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, fla
     return compile(init, alloc, path, flags.out orelse path[0 .. path.len - 3], flags, false);
 }
 
-// Compiles the program `build.qu` describes, and has it run `goal`, with this compiler for its nodes.
-// The mode is theirs: what describes the build does little enough itself.
+// Compiles the program `build.qu` describes, unless it's made from the same files as last time, and has it
+// run `goal`, with this compiler for its nodes. The mode is theirs: what describes the build does little
+// enough itself.
 fn build_goal(init: std.process.Init, alloc: std.mem.Allocator, goal: []const u8, flags: Flags) !void {
-    try Io.Dir.cwd().createDirPath(init.io, ".quill-cache");
+    const cwd = Io.Dir.cwd();
+    try cwd.createDirPath(init.io, ".quill-cache");
     const program = ".quill-cache/build";
-    var describing = flags;
-    describing.mode = .debug;
-    try compile(init, alloc, "build.qu", program, describing, true);
+    const inputs = program ++ ".inputs";
+    const kept = program ++ ".key";
     const compiler = try std.process.executablePathAlloc(init.io, alloc);
+    const last = cwd.readFileAlloc(init.io, kept, alloc, .limited(1024)) catch "";
+    const now = try build_key(init.io, alloc, compiler, flags, inputs, null) orelse "none";
+    const there = if (cwd.access(init.io, program, .{})) true else |_| false;
+    if (!there or !std.mem.eql(u8, last, now)) {
+        // Not kept until it's compiled, and not at all when it has warnings, which list no inputs
+        for ([_][]const u8{ kept, inputs }) |path| cwd.deleteFile(init.io, path) catch |err| {
+            if (err != error.FileNotFound) return err;
+        };
+        var describing = flags;
+        describing.mode = .debug;
+        describing.inputs = inputs;
+        const began = Io.Clock.real.now(init.io);
+        try compile(init, alloc, "build.qu", program, describing, true);
+        if (try build_key(init.io, alloc, compiler, flags, inputs, began)) |key| {
+            try cwd.writeFile(init.io, .{ .sub_path = kept, .data = key });
+        }
+    }
     const args = try std.mem.concat(alloc, []const u8, &.{
         &.{ program, goal, compiler, @tagName(flags.mode) },
         flags.options.items,
@@ -193,6 +211,39 @@ fn build_goal(init: std.process.Init, alloc: std.mem.Allocator, goal: []const u8
     var child = try std.process.spawn(init.io, .{ .argv = args });
     const term = try child.wait(init.io);
     if (!term.success()) return error.Reported;
+}
+
+// What the build's program is made from: the compiler, what it's told, and what's in the files listed in
+// `inputs`. Null when they can't be read, or one changed after `began`, so may not be what was compiled.
+fn build_key(io: Io, alloc: std.mem.Allocator, compiler: []const u8, flags: Flags, inputs: []const u8, began: ?Io.Timestamp) !?[]const u8 {
+    const cwd = Io.Dir.cwd();
+    const list = cwd.readFileAlloc(io, inputs, alloc, .limited(16 * 1024 * 1024)) catch return null;
+    var h: std.crypto.hash.Blake3 = .init(.{});
+    const built = try cwd.statFile(io, compiler, .{});
+    h.update(try std.fmt.allocPrint(alloc, "{s}\x00{d}\x00{d}\x00", .{ compiler, built.size, built.mtime.nanoseconds }));
+    for ([_][]const []const u8{ flags.include_dirs.items, flags.library_dirs.items, flags.libraries.items }) |given| {
+        for (given) |text| h.update(try std.fmt.allocPrint(alloc, "{s}\x00", .{text}));
+        h.update("\x00");
+    }
+    h.update(list);
+    var paths = std.mem.tokenizeScalar(u8, list, '\n');
+    while (paths.next()) |path| {
+        const src = cwd.readFileAlloc(io, path, alloc, .limited(1024 * 1024 * 1024)) catch |err| switch (err) {
+            error.FileNotFound => {
+                h.update("missing");
+                continue;
+            },
+            else => return null,
+        };
+        h.update(try std.fmt.allocPrint(alloc, "{d}\x00", .{src.len}));
+        h.update(src);
+        // Files are dated by a clock that's a few milliseconds behind
+        const changed = cwd.statFile(io, path, .{}) catch return null;
+        if (began) |b| if (changed.mtime.nanoseconds >= b.nanoseconds - 20 * std.time.ns_per_ms) return null;
+    }
+    var digest: [32]u8 = undefined;
+    h.final(&digest);
+    return try alloc.dupe(u8, &std.fmt.bytesToHex(digest, .lower));
 }
 
 fn compile(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, out: []const u8, flags: Flags, describes: bool) !void {

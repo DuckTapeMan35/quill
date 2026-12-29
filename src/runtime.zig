@@ -2679,10 +2679,10 @@ fn kept_program(how: *const Digest) ?[]u8 {
 fn keep_program(how: *const Digest, list: []const u8, program: []const u8, began: i64) void {
     const inputs = read_whole(list) orelse return;
     defer gpa.free(inputs);
+    const key = compiled_from(how, inputs) orelse return;
     // One changed since may not be what the compiler read
     var paths = std.mem.tokenizeScalar(u8, inputs, '\n');
     while (paths.next()) |path| if (changed_since(path, began)) return;
-    const key = compiled_from(how, inputs) orelse return;
     const bytes = read_whole(program) orelse return;
     defer gpa.free(bytes);
     if (write_kept("files", &key, bytes)) _ = write_kept("nodes", how, inputs);
