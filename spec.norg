@@ -1418,7 +1418,10 @@
     its arguments and what's in the files it's given. What a node did is kept even if the build then
     fails. Nodes that use a resource, or are given or return a nullable, an array or a union, run each
     time.
-  - Not built yet: testing programs as nodes, the cache for compiled programs, and packages.
+  - A program isn't compiled again either while the files it's made from say the same: the ones it
+    imports, the C headers they include and the libraries it's linked with, besides the compiler and what
+    it's told. One that's compiled with warnings is compiled each time, so that they're seen.
+  - Not built yet: testing programs as nodes, and packages.
 
 * Examples
   `examples/raylib` draws bouncing balls with raylib. A window there is owned, a frame has states so it

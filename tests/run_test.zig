@@ -368,3 +368,69 @@ test "a node that only does the build's files isn't run again for what it was gi
     const again = try std.process.run(alloc, io, .{ .argv = &.{ "./build", "show" }, .cwd = .{ .path = path } });
     try std.testing.expectEqualStrings("oneone6", again.stdout);
 }
+
+test "a program isn't compiled again until a file it's made from changes" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const path = ".zig-cache/quill-run/programs";
+    const cwd = std.Io.Dir.cwd();
+    try cwd.deleteTree(io, path);
+    try cwd.createDirPath(io, path ++ "/include");
+    const Source = struct { []const u8, []const u8 };
+    for ([_]Source{
+        .{
+            "build.qu",
+            \\std = @import("std");
+            \\Build = std.Build;
+            \\Node = Build.Node;
+            \\
+            \\pub fn build(b: &mut Build) -> void {
+            \\    said: Node(Build.Executable) = b.add(Build.compile, .{ .name = "said", .root = "said.qu" });
+            \\    b.include_path(said, "include");
+            \\}
+            \\
+        },
+        .{
+            "said.qu",
+            \\std = @import("std");
+            \\words = @import("words.qu");
+            \\c = @cImport(@cInclude("outer.h"));
+            \\
+            \\fn main() -> void: [std.io.stdout, io] {
+            \\    std.io.print(words.said());
+            \\}
+            \\
+        },
+        .{ "words.qu", "pub fn said() -> static<&[]u8> {\n    return \"one\";\n}\n" },
+        .{ "include/outer.h", "#include \"inner.h\"\n" },
+        .{ "include/inner.h", "int f(void);\n" },
+    }) |s| try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(alloc, &.{ path, s[0] }), .data = s[1] });
+
+    const two = "pub fn said() -> static<&[]u8> {\n    return \"two\";\n}\n";
+    const Step = struct { change: ?Source = null, stdout: []const u8, kept: usize };
+    for ([_]Step{
+        .{ .stdout = "one", .kept = 1 },
+        .{ .stdout = "one", .kept = 1 },
+        .{ .change = .{ "words.qu", two }, .stdout = "two", .kept = 2 },
+        .{ .change = .{ "include/inner.h", "int g(void);\n" }, .stdout = "two", .kept = 3 },
+        .{ .change = .{ "include/inner.h", "int f(void);\n" }, .stdout = "two", .kept = 3 },
+    }) |step| {
+        if (step.change) |c| try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(alloc, &.{ path, c[0] }), .data = c[1] });
+        // What was written just before it's compiled isn't kept
+        try io.sleep(.fromMilliseconds(50), .awake);
+        const built = try std.process.run(alloc, io, .{
+            .argv = &.{ "../../../zig-out/bin/quill", "build" },
+            .cwd = .{ .path = path },
+        });
+        try std.testing.expectEqualStrings("", built.stderr);
+        const said = try std.process.run(alloc, io, .{ .argv = &.{path ++ "/quill-out/bin/said"} });
+        try std.testing.expectEqualStrings(step.stdout, said.stdout);
+        var kept: usize = 0;
+        var files = try cwd.openDir(io, path ++ "/.quill-cache/files", .{ .iterate = true });
+        defer files.close(io);
+        var each = files.iterate();
+        while (try each.next(io)) |_| kept += 1;
+        try std.testing.expectEqual(step.kept, kept);
+    }
+}

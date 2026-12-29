@@ -75,6 +75,9 @@ pub extern fn clang_Cursor_getArgument(Cursor, c_uint) Cursor;
 pub extern fn clang_Cursor_getStorageClass(Cursor) c_int;
 pub extern fn clang_Cursor_isFunctionInlined(Cursor) c_uint;
 
+pub const InclusionVisitor = *const fn (file: ?*anyopaque, stack: ?*anyopaque, depth: c_uint, data: ?*anyopaque) callconv(.c) void;
+pub extern fn clang_getInclusions(*TranslationUnit, InclusionVisitor, ?*anyopaque) void;
+pub extern fn clang_getFileName(?*anyopaque) String;
 pub extern fn clang_getCString(String) ?[*:0]const u8;
 pub extern fn clang_disposeString(String) void;
 

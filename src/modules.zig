@@ -14,6 +14,7 @@ pub const Module = struct {
     imports: std.StringArrayHashMapUnmanaged(Import) = .empty, // `shapes = @import(...)`
     decls: std.StringArrayHashMapUnmanaged(Decl) = .empty, // top-level functions, structs, states, bundles, traits and effects, and methods as `Point.area`
     untranslated: std.StringArrayHashMapUnmanaged([]const u8) = .empty, // what C declares that can't be used yet, and why
+    headers: ?[]const []const u8 = null, // the files it's from, when it's C's
 
     pub const Import = struct { id: []const u8, public: bool };
     // `target`: what an alias names, as written in its file
@@ -394,6 +395,7 @@ const Loader = struct {
                 .tree = try parse.parse(s.src),
                 .package = m.package,
                 .untranslated = s.untranslated,
+                .headers = s.headers,
             }),
         }
     }

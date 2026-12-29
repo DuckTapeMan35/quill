@@ -7,6 +7,7 @@ const backend = @import("backend.zig");
 const link = @import("link.zig");
 const parse = @import("parse.zig");
 const syntax = @import("syntax.zig");
+const libc = @import("libc");
 
 const Io = std.Io;
 
@@ -23,6 +24,7 @@ pub const Mode = backend.Mode;
 pub const Options = struct {
     mode: Mode = .debug,
     libraries: Libraries = .{},
+    inputs: ?[]const u8 = null, // where to list the files the program was made from, when it has no warnings
     describes: bool = false, // `path` is a `build.qu`, whose `build` says what a build does
 };
 
@@ -132,5 +134,24 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
         try alloc.dupeSentinel(u8, out, 0),
         options.libraries,
     )) |message| return .{ .link_failed = message };
+    if (options.inputs) |list| if (warnings.items.len == 0) try write_inputs(
+        alloc,
+        io,
+        list,
+        &ms,
+        options.libraries,
+    );
     return .{ .built = warnings.items };
+}
+
+// One path on each line. A library is listed everywhere it's looked for, since it may appear there later.
+fn write_inputs(alloc: std.mem.Allocator, io: Io, list: []const u8, ms: *const modules.Modules, libraries: Libraries) !void {
+    var paths: std.ArrayList(u8) = .empty;
+    for (ms.list) |m| {
+        for (m.headers orelse &.{m.path}) |path| try paths.print(alloc, "{s}\n", .{path});
+    }
+    for ([_][]const []const u8{ libraries.dirs, &.{libc.crt_dir} }) |dirs| for (dirs) |dir| {
+        for (libraries.names) |name| try paths.print(alloc, "{s}/lib{s}.so\n{s}/lib{s}.a\n", .{ dir, name, dir, name });
+    };
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = list, .data = paths.items });
 }

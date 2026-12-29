@@ -2428,8 +2428,8 @@ fn digest(h: *Hash) Digest {
     return std.fmt.bytesToHex(h.finalResult(), .lower);
 }
 
-fn hash_file(h: *Hash, path: []const u8) bool {
-    const fd = open_view(path);
+// Whether `fd` is a file, and all of it could be read
+fn hash_file(h: *Hash, fd: i32) bool {
     if (fd < 0) return false;
     defer _ = linux.close(fd);
     var size: usize = 0;
@@ -2447,7 +2447,7 @@ fn hash_file(h: *Hash, path: []const u8) bool {
 
 fn digest_of(path: []const u8) ?Digest {
     var h: Hash = .init(&@splat(0));
-    return if (hash_file(&h, path)) digest(&h) else null;
+    return if (hash_file(&h, open_view(path))) digest(&h) else null;
 }
 
 // Whether all of a value could be read
@@ -2459,7 +2459,7 @@ fn hash_pieces(h: *Hash, t: *Task, value: [*]const u8, pieces: []const graph.Pie
             h.update(std.mem.asBytes(&text.len));
             h.update(text.ptr[0 .. text.len * p.size]);
         },
-        graph.Piece.file => if (!hash_file(h, file_at(t, number_at(value + p.at)))) return false,
+        graph.Piece.file => if (!hash_file(h, open_view(file_at(t, number_at(value + p.at))))) return false,
         else => {
             const from = &t.build.tasks[number_at(value + p.at)];
             if (from.node.spec.known == 0) return false;
@@ -2586,7 +2586,8 @@ export fn quill_task_keep(t: *Task) void {
 
 const compile_failed: i64 = -10000; // which is no errno
 
-// Has the compiler build `root` as `quill-out/bin/name`. The file, or minus the errno.
+// Has the compiler build `root` as `quill-out/bin/name`, unless what's kept was made from the same files.
+// The file, or minus the errno.
 export fn quill_task_compile(t: *Task, name: [*]const u8, len: usize, root: [*]const u8, root_len: usize) i64 {
     t.key = null; // it reads files the node isn't given
     const under = std.mem.concat(gpa, u8, &.{ "bin/", name[0..len] }) catch out_of_memory();
@@ -2597,26 +2598,118 @@ export fn quill_task_compile(t: *Task, name: [*]const u8, len: usize, root: [*]c
     const staged: Staged = .{ .path = path, .temp = temp_beside(path) };
     const from = gpa.dupeSentinel(u8, root[0..root_len], 0) catch out_of_memory();
     defer gpa.free(from);
+    const inputs = temp_beside(path);
+    defer gpa.free(inputs);
+    defer _ = linux.unlinkat(linux.AT.FDCWD, inputs, 0);
     var args: std.ArrayList([:0]const u8) = .empty;
     defer args.deinit(gpa);
     args.appendSlice(gpa, &.{
         (if (t.build.asked) argument(2) else null) orelse "quill",
         "build",
         from,
-        "-o",
-        staged.temp.?,
         "--mode",
         (if (t.build.asked) argument(3) else null) orelse "debug",
     }) catch out_of_memory();
     for (t.build.flags.items) |f| if (f.node == t.node.index) args.append(gpa, f.text) catch out_of_memory();
+    const how = if (t.build.program != null) compiled_how(args.items) else null;
+    if (how) |h| if (kept_program(&h)) |bytes| {
+        defer gpa.free(bytes);
+        const code = write_program(staged.temp.?, bytes);
+        if (code != 0) {
+            staged.discard();
+            return -code;
+        }
+        stage(staged);
+        log(.{ .staged = staged });
+        return file;
+    };
+    args.appendSlice(gpa, &.{ "-o", staged.temp.?, "--inputs", inputs }) catch out_of_memory();
+    const began = realtime();
     const code = run_program(args.items);
     if (code != 0) {
         staged.discard();
         return if (code > 0) compile_failed else code;
     }
+    if (how) |h| keep_program(&h, inputs, staged.temp.?, began);
     stage(staged);
     log(.{ .staged = staged });
     return file;
+}
+
+// A program is kept in two steps. How it's compiled gives the files it was made from last time, and those
+// with what's in them now give the program.
+fn compiled_how(args: []const [:0]const u8) ?Digest {
+    var h: Hash = .init(&@splat(0));
+    // The compiler is large, so when it was last changed stands for what's in it
+    var info: linux.Statx = undefined;
+    if (failure(linux.statx(linux.AT.FDCWD, args[0], 0, .{ .SIZE = true, .MTIME = true }, &info)) != 0) return null;
+    h.update(std.mem.asBytes(&[_]i64{ @intCast(info.size), info.mtime.sec, info.mtime.nsec }));
+    for (args) |a| h.update(a[0 .. a.len + 1]);
+    return digest(&h);
+}
+
+fn compiled_from(how: *const Digest, inputs: []const u8) ?Digest {
+    var h: Hash = .init(&@splat(0));
+    h.update(how);
+    h.update(inputs);
+    var paths = std.mem.tokenizeScalar(u8, inputs, '\n');
+    while (paths.next()) |path| {
+        const whole = path_of(path.ptr, path.len);
+        defer gpa.free(whole);
+        // As the compiler sees it, without what the build hasn't changed yet
+        const rc = linux.openat(linux.AT.FDCWD, whole, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+        const missing = failure(rc) == @backingInt(linux.E.NOENT);
+        h.update(&.{@intFromBool(missing)});
+        if (!missing and (failure(rc) != 0 or !hash_file(&h, @intCast(rc)))) return null;
+    }
+    return digest(&h);
+}
+
+fn kept_program(how: *const Digest) ?[]u8 {
+    const list = cache_path("nodes", how);
+    defer gpa.free(list);
+    const inputs = read_whole(list) orelse return null;
+    defer gpa.free(inputs);
+    const key = compiled_from(how, inputs) orelse return null;
+    const program = cache_path("files", &key);
+    defer gpa.free(program);
+    return read_whole(program);
+}
+
+fn keep_program(how: *const Digest, list: []const u8, program: []const u8, began: i64) void {
+    const inputs = read_whole(list) orelse return;
+    defer gpa.free(inputs);
+    // One changed since may not be what the compiler read
+    var paths = std.mem.tokenizeScalar(u8, inputs, '\n');
+    while (paths.next()) |path| if (changed_since(path, began)) return;
+    const key = compiled_from(how, inputs) orelse return;
+    const bytes = read_whole(program) orelse return;
+    defer gpa.free(bytes);
+    if (write_kept("files", &key, bytes)) _ = write_kept("nodes", how, inputs);
+}
+
+fn realtime() i64 {
+    var t: linux.timespec = undefined;
+    _ = linux.clock_gettime(.REALTIME, &t);
+    return t.sec * std.time.ns_per_s + t.nsec;
+}
+
+// Files are dated by a clock that's a few milliseconds behind
+fn changed_since(path: []const u8, time: i64) bool {
+    const whole = path_of(path.ptr, path.len);
+    defer gpa.free(whole);
+    var info: linux.Statx = undefined;
+    const code = failure(linux.statx(linux.AT.FDCWD, whole, 0, .{ .MTIME = true }, &info));
+    if (code != 0) return code != @backingInt(linux.E.NOENT);
+    return info.mtime.sec * std.time.ns_per_s + info.mtime.nsec >= time - 20 * std.time.ns_per_ms;
+}
+
+// The errno, or 0
+fn write_program(path: [:0]const u8, bytes: []const u8) i32 {
+    const rc = linux.openat(linux.AT.FDCWD, path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o755);
+    if (failure(rc) != 0) return failure(rc);
+    defer _ = linux.close(@intCast(rc));
+    return write_all(@intCast(rc), bytes) orelse 0;
 }
 
 extern fn posix_spawnp(pid: *c_int, file: [*:0]const u8, actions: ?*const anyopaque, attributes: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) c_int;

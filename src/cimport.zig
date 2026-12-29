@@ -8,7 +8,11 @@ const libc = @import("libc");
 // and like any extern it's irrevocable. What can't be translated yet is kept with the reason, for when
 // it's used.
 pub const Translated = union(enum) {
-    source: struct { src: []const u8, untranslated: std.StringArrayHashMapUnmanaged([]const u8) },
+    source: struct {
+        src: []const u8,
+        untranslated: std.StringArrayHashMapUnmanaged([]const u8),
+        headers: []const []const u8, // the path of each, and of all they include
+    },
     failed: []const u8,
 };
 
@@ -56,13 +60,27 @@ pub fn translate(arena: Allocator, c_headers_dir: []const u8, include_dirs: []co
     }
     var t: Translation = .{ .arena = arena };
     _ = clang.clang_visitChildren(clang.clang_getTranslationUnitCursor(tu), visit, &t);
+    clang.clang_getInclusions(tu, included, &t);
     if (t.out_of_memory) return error.OutOfMemory;
-    return .{ .source = .{ .src = t.out.items, .untranslated = t.untranslated } };
+    return .{ .source = .{ .src = t.out.items, .untranslated = t.untranslated, .headers = t.headers.items } };
+}
+
+fn included(file: ?*anyopaque, _: ?*anyopaque, depth: c_uint, data: ?*anyopaque) callconv(.c) void {
+    if (depth == 0) return; // `source_name`
+    const t: *Translation = @ptrCast(@alignCast(data.?));
+    const path = owned(t.arena, clang.clang_getFileName(file)) catch {
+        t.out_of_memory = true;
+        return;
+    };
+    t.headers.append(t.arena, path) catch {
+        t.out_of_memory = true;
+    };
 }
 
 const Translation = struct {
     arena: Allocator,
     out: std.ArrayList(u8) = .empty,
+    headers: std.ArrayList([]const u8) = .empty,
     seen: std.StringHashMapUnmanaged(void) = .empty,
     // A struct, by the name clang gives it everywhere ("c:@S@Color"): its Quill name, or null when it can't be one
     records: std.StringHashMapUnmanaged(?[]const u8) = .empty,

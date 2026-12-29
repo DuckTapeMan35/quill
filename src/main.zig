@@ -9,18 +9,19 @@ const usage =
     \\
     \\  parse  print the syntax tree
     \\  check  check the program's effects
+    \\  fmt    lay the files out as the standard library is, or with `--check`, say which aren't
     \\  build  compile the program to an executable beside it. Without a file, run a goal of the build
     \\         that `build.qu` describes, or without a goal, all of it that can be undone.
-    \\  fmt    lay the files out as the standard library is, or with `--check`, say which aren't
     \\
     \\  --mode debug  not optimized, and panics when an integer overflows: what's built if none is given
     \\         safe   optimized, and still panics
     \\         fast   optimized, and integers that overflow wrap
-    \\  -o     where to put the executable
-    \\  -D     give the build an option, which `build.qu` asks for
-    \\  -I     look for `@cInclude`d headers in this directory too
-    \\  -L     look for libraries in this directory, when linking and when the program runs
-    \\  -l     link this C library: `-l raylib` is `libraylib`
+    \\  --inputs      list the files the program is made from in this file, when it has no warnings
+    \\  -o            where to put the executable
+    \\  -D            give the build an option, which `build.qu` asks for
+    \\  -I            look for `@cInclude`d headers in this directory too
+    \\  -L            look for libraries in this directory, when linking and when the program runs
+    \\  -l            link this C library: `-l raylib` is `libraylib`
     \\
 ;
 
@@ -31,6 +32,7 @@ const Flags = struct {
     libraries: std.ArrayList([]const u8) = .empty,
     mode: quill.compile.Mode = .debug,
     out: ?[]const u8 = null,
+    inputs: ?[]const u8 = null,
     options: std.ArrayList([]const u8) = .empty, // each as it's given: `-Dname=value`
 };
 
@@ -59,6 +61,12 @@ fn main_impl(init: std.process.Init) !void {
             i += 1;
             if (i == args.len) break;
             flags.out = args[i];
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--inputs")) {
+            i += 1;
+            if (i == args.len) break;
+            flags.inputs = args[i];
             continue;
         }
         if (std.mem.startsWith(u8, arg, "-D")) {
@@ -195,7 +203,12 @@ fn compile(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, o
         try tools(init, alloc, flags),
         path,
         out,
-        .{ .mode = flags.mode, .libraries = libraries, .describes = describes },
+        .{
+            .mode = flags.mode,
+            .libraries = libraries,
+            .inputs = flags.inputs,
+            .describes = describes,
+        },
     )) {
         .built => |warnings| for (warnings) |w| std.debug.print("{s}\n", .{w}),
         .rejected => |found| {
