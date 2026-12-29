@@ -8,12 +8,25 @@
 (effect name: (identifier) @type)
 
 ((effect name: (identifier) @type.builtin)
-  (#any-of? @type.builtin "i8" "i16" "i32" "i64" "u8" "u16" "u32" "u64" "f32" "f64" "bool" "void"))
+  (#any-of? @type.builtin
+    "bool" "void" "type" "Self" "Allocator" "f32" "f64" "usize" "isize" "c_short" "c_ushort" "c_int" "c_uint"
+    "c_long" "c_ulong" "c_longlong" "c_ulonglong"))
+
+; Integers can have any width: `u3`
+((effect name: (identifier) @type.builtin)
+  (#match? @type.builtin "^[iu][0-9]+$"))
 
 ((effect name: (identifier) @attribute)
   (#any-of? @attribute
-    "own" "ref" "refmut" "keeps" "frees" "fails" "io" "from" "nullable" "fresh"
-    "cannot_be_rolled_back" "has"))
+    "own" "static" "moves" "keeps" "frees" "from" "out" "into" "has" "nullable" "fresh" "private" "symbol"
+    "io" "suspends" "undo" "irrevocable" "effect" "spreads" "commutes" "start" "end"))
+
+; `from<self>`
+((effect name: (identifier) @variable.builtin)
+  (#eq? @variable.builtin "self"))
+
+; The states a transition goes between
+(transition (effect name: (identifier) @constant))
 
 (mutable) @keyword.modifier
 
@@ -34,10 +47,24 @@
 (field_declaration name: (identifier) @property)
 (field_initializer name: (identifier) @property)
 (field_expression field: (identifier) @property)
+((field_expression field: (identifier) @type)
+  (#match? @type "^[A-Z]"))
 
 (call_expression function: (identifier) @function.call)
 (call_expression
   function: (field_expression field: (identifier) @function.method.call))
+
+; `std = @import("std");`, and what a dotted name goes through: `std.io` in `std.io.Writer`
+(import_declaration name: (identifier) @module)
+((scoped_name (identifier) @module . ".")
+  (#match? @module "^[a-z_]"))
+((effect name: (scoped_name (identifier) @type .)))
+((field_expression value: (identifier) @module)
+  (#eq? @module "std"))
+
+(builtin_name) @function.builtin
+((builtin_name) @keyword.import
+  (#any-of? @keyword.import "@import" "@cImport" "@cInclude"))
 
 (self) @variable.builtin
 (error_value name: (identifier) @constant)
@@ -48,6 +75,7 @@
 (constant) @keyword.modifier
 ["if" "else" "switch"] @keyword.conditional
 ["while" "for" "break" "continue"] @keyword.repeat
+[(arm_break) (arm_continue)] @keyword.repeat
 "return" @keyword.return
 ["try" "catch" "error"] @keyword.exception
 "orelse" @keyword.operator
@@ -62,10 +90,10 @@
 (comment) @comment @spell
 
 ["=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=" "+%=" "-%=" "*%="
- "==" "!=" "<" ">" "<=" ">=" "+" "-" "*" "/" "%" "+%" "-%" "*%" "&&" "||" "&" "|" "^" "<<" ">>" "->"]
+ "==" "!=" "<" ">" "<=" ">=" "+" "-" "*" "/" "%" "+%" "-%" "*%" "&&" "||" "&" "|" "^" "<<" ">>" "->" "=>" ".."]
   @operator
 
-(unary_expression operator: "!" @operator)
+(unary_expression operator: ["!" "~"] @operator)
 
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket
 (effect_arguments ["<" ">"] @punctuation.bracket)
@@ -75,4 +103,4 @@
 (fails_marker) @attribute
 (irrevocable_marker) @attribute
 (nullable_marker) @attribute
-(effect ["&" "*" "~"] @attribute)
+(effect ["&" "*" "~" "[*c]"] @attribute)

@@ -213,7 +213,7 @@ test "a `build.qu` becomes a program that runs the goal it's given" {
         .{
             .goal = "other",
             .stdout = "",
-            .stderr = "error: the build has no goal `other`: it has `default`, `quill`, `program`, `broken`\n",
+            .stderr = "error: the build has no goal `other`: it has `default`, `quill`, `program`, `broken`, `c`, `overflows`\n",
             .code = 1,
         },
     };
@@ -269,4 +269,32 @@ test "a node compiles a program, or fails with what the compiler said" {
     try std.testing.expect(std.mem.indexOf(u8, failed.stderr, "failed: CompileFailed") != null);
     try std.Io.Dir.cwd().access(io, dir ++ "/quill-out/bin/hello", .{});
     try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, dir ++ "/quill-out/bin/broken", .{}));
+}
+
+test "a program is compiled in the build's mode, with the C libraries it's linked with" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const dir = ".zig-cache/quill-run/options";
+    const cwd: std.process.Child.Cwd = .{ .path = dir };
+    const compiler = "../../../zig-out/bin/quill";
+    const here = std.Io.Dir.cwd();
+    try here.createDirPath(io, dir ++ "/lib");
+    try here.copyFile(config.abi_lib, here, dir ++ "/lib/libabi.a", io, .{});
+    const built = try quill.compile.compile(alloc, io, tools, "tests/build/build.qu", dir ++ "/build", .{ .describes = true });
+    try std.testing.expectEqual(.built, std.meta.activeTag(built));
+
+    const linked = try std.process.run(alloc, io, .{ .argv = &.{ "./build", "c", compiler }, .cwd = cwd });
+    try std.testing.expectEqualStrings("", linked.stderr);
+    const calls_c = try std.process.run(alloc, io, .{ .argv = &.{"quill-out/bin/calls_c"}, .cwd = cwd });
+    try std.testing.expectEqual(20, calls_c.term.exited); // as the first line of `c_abi.qu` says
+
+    // `overflow_in_fast.qu` exits with 127 when integers wrap, and panics when they don't
+    for ([_]struct { []const u8, bool }{ .{ "fast", true }, .{ "safe", false } }) |mode| {
+        const compiled = try std.process.run(alloc, io, .{ .argv = &.{ "./build", "overflows", compiler, mode[0] }, .cwd = cwd });
+        try std.testing.expectEqualStrings("", compiled.stderr);
+        const ran = try std.process.run(alloc, io, .{ .argv = &.{"quill-out/bin/overflows"}, .cwd = cwd });
+        try std.testing.expectEqual(mode[1], std.meta.eql(ran.term, .{ .exited = 127 }));
+    }
 }

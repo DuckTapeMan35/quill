@@ -2,7 +2,7 @@ std = @import("std");
 steps = @import("steps.qu");
 Build = std.Build;
 Node = Build.Node;
-File = Build.File;
+Executable = Build.Executable;
 
 // Groups of nodes are functions too
 fn greeting(b: &mut Build, name: static<&[]u8>) -> !Node(void) {
@@ -13,9 +13,16 @@ pub fn build(b: &mut Build) -> !void {
     b.goal("default", try greeting(b, "everyone"));
     b.goal("quill", try greeting(b, "quill"));
     // From where the test runs it
-    hello: Node(File) = b.add(Build.compile, .{ .name = "hello", .root = "../../../tests/run/hello_world.qu" });
-    broken: Node(File) = b.add(Build.compile, .{ .name = "broken", .root = "../../../tests/errors/dividing_by_zero.qu" });
+    hello: Node(Executable) = b.add(Build.compile, .{ .name = "hello", .root = "../../../tests/run/hello_world.qu" });
+    broken: Node(Executable) = b.add(Build.compile, .{ .name = "broken", .root = "../../../tests/errors/dividing_by_zero.qu" });
     b.goal("program", hello);
     b.goal("broken", hello);
     b.goal("broken", broken);
+    calls_c: Node(Executable) = b.add(Build.compile, .{ .name = "calls_c", .root = "../../../tests/run/c_abi.qu" });
+    b.include_path(calls_c, "../../../tests/run/c");
+    b.library_path(calls_c, "lib");
+    b.link_library(calls_c, "abi");
+    b.goal("c", calls_c);
+    overflows: Node(Executable) = b.add(Build.compile, .{ .name = "overflows", .root = "../../../tests/run/overflow_in_fast.qu" });
+    b.goal("overflows", overflows);
 }

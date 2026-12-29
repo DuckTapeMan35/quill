@@ -1906,6 +1906,7 @@ const Build = struct {
     relations: std.ArrayList(graph.Relation) = .empty,
     goals: std.ArrayList(graph.Goal) = .empty,
     files: std.ArrayList(*BuildFile) = .empty,
+    flags: std.ArrayList(Flag) = .empty,
     // Of the plan being run
     arena: std.heap.ArenaAllocator = .init(heap),
     order: []const *graph.Node = &.{},
@@ -1917,7 +1918,15 @@ const Build = struct {
     running: usize = 0,
     limit: usize = 0, // where in the order the first node that failed is
 
-    const Size = struct { build: *Build, nodes: usize, resources: usize, relations: usize, goals: usize, files: usize };
+    const Size = struct {
+        build: *Build,
+        nodes: usize,
+        resources: usize,
+        relations: usize,
+        goals: usize,
+        files: usize,
+        flags: usize,
+    };
 
     // Before anything is added, so a call that fails leaves the build as it was
     fn grow(b: *Build) void {
@@ -1928,6 +1937,7 @@ const Build = struct {
             .relations = b.relations.items.len,
             .goals = b.goals.items.len,
             .files = b.files.items.len,
+            .flags = b.flags.items.len,
         } });
     }
 
@@ -1949,20 +1959,25 @@ const Build = struct {
             gpa.free(f.path);
             gpa.destroy(f);
         }
+        while (b.flags.items.len > to.flags) gpa.free(b.flags.pop().?.text);
         b.relations.shrinkRetainingCapacity(to.relations);
     }
 
     fn free(b: *Build) void {
-        b.shrink(.{ .build = b, .nodes = 0, .resources = 0, .relations = 0, .goals = 0, .files = 0 });
+        b.shrink(.{ .build = b, .nodes = 0, .resources = 0, .relations = 0, .goals = 0, .files = 0, .flags = 0 });
         b.nodes.deinit(gpa);
         b.resources.deinit(gpa);
         b.relations.deinit(gpa);
         b.goals.deinit(gpa);
         b.files.deinit(gpa);
+        b.flags.deinit(gpa);
         b.arena.deinit();
         gpa.destroy(b);
     }
 };
+
+// What the compiler is run with for a program: `-lraylib`
+const Flag = struct { node: usize, text: [:0]u8 };
 
 const BuildFile = struct { path: []u8, written: bool = false };
 
@@ -2042,6 +2057,13 @@ export fn quill_build_goal(b: *Build, name: [*]const u8, len: usize, node: usize
     b.goals.append(gpa, .{ .name = gpa.dupe(u8, name[0..len]) catch out_of_memory(), .node = node }) catch out_of_memory();
 }
 
+export fn quill_build_flag(b: *Build, node: usize, kind: u8, value: [*]const u8, len: usize) void {
+    if (node >= b.nodes.items.len) @panic("a build was told about a node of another");
+    b.grow();
+    const text = std.fmt.allocPrintSentinel(gpa, "-{c}{s}", .{ kind, value[0..len] }, 0) catch out_of_memory();
+    b.flags.append(gpa, .{ .node = node, .text = text }) catch out_of_memory();
+}
+
 export fn quill_build_file(b: *Build, path: [*]const u8, len: usize) usize {
     b.grow();
     return add_file(b, path[0..len], false);
@@ -2070,7 +2092,7 @@ export fn quill_build_plan_asked(b: *Build) bool {
     return plan(b, argument(&buffer, 1) orelse "");
 }
 
-// `quill build` runs its program with the goal, then the compiler's own path
+// `quill build` runs its program with the goal, the compiler's own path, and the mode to compile in
 fn argument(buffer: []u8, n: usize) ?[:0]const u8 {
     const rc = linux.openat(linux.AT.FDCWD, "/proc/self/cmdline", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
     if (failure(rc) != 0) return null;
@@ -2271,9 +2293,21 @@ export fn quill_task_compile(t: *Task, name: [*]const u8, len: usize, root: [*]c
     const staged: Staged = .{ .path = path, .temp = temp_beside(path) };
     const from = gpa.dupeSentinel(u8, root[0..root_len], 0) catch out_of_memory();
     defer gpa.free(from);
-    var buffer: [8192]u8 = undefined;
-    const compiler = argument(&buffer, 2) orelse "quill";
-    const code = run_program(&.{ compiler, "build", from, "-o", staged.temp.? });
+    var compiler: [8192]u8 = undefined;
+    var mode: [8192]u8 = undefined;
+    var args: std.ArrayList([:0]const u8) = .empty;
+    defer args.deinit(gpa);
+    args.appendSlice(gpa, &.{
+        argument(&compiler, 2) orelse "quill",
+        "build",
+        from,
+        "-o",
+        staged.temp.?,
+        "--mode",
+        argument(&mode, 3) orelse "debug",
+    }) catch out_of_memory();
+    for (t.build.flags.items) |f| if (f.node == t.node.index) args.append(gpa, f.text) catch out_of_memory();
+    const code = run_program(args.items);
     if (code != 0) {
         staged.discard();
         return if (code > 0) compile_failed else code;

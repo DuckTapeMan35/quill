@@ -4,7 +4,7 @@ const quill = @import("quill");
 
 const usage =
     \\usage: quill <command> <file> [--mode debug|safe|fast] [-o file] [-I dir] [-L dir] [-l library]
-    \\       quill build [goal]
+    \\       quill build [goal] [--mode debug|safe|fast]
     \\       quill fmt [--check] <file>...
     \\
     \\  parse  print the syntax tree
@@ -163,15 +163,19 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, fla
     return compile(init, alloc, path, flags.out orelse path[0 .. path.len - 3], flags, false);
 }
 
-// Compiles the program `build.qu` describes, and has it run `goal`, with this compiler for its nodes
+// Compiles the program `build.qu` describes, and has it run `goal`, with this compiler for its nodes.
+// The mode is theirs: what describes the build does little enough itself.
 fn build_goal(init: std.process.Init, alloc: std.mem.Allocator, goal: []const u8, flags: Flags) !void {
     try Io.Dir.cwd().createDirPath(init.io, ".quill-cache");
     const program = ".quill-cache/build";
-    try compile(init, alloc, "build.qu", program, flags, true);
+    var describing = flags;
+    describing.mode = .debug;
+    try compile(init, alloc, "build.qu", program, describing, true);
     var child = try std.process.spawn(init.io, .{ .argv = &.{
         program,
         goal,
         try std.process.executablePathAlloc(init.io, alloc),
+        @tagName(flags.mode),
     } });
     const term = try child.wait(init.io);
     if (!term.success()) return error.Reported;

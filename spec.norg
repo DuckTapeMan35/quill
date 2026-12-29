@@ -1397,11 +1397,15 @@
   - *Programs.* `b.add(Build.compile, .{ .name = "game", .root = "src/main.qu" })` compiles a program to
     `quill-out/bin/game`, with the compiler that runs the build. If it's refused, the node fails with
     `error.CompileFailed`, and the executable that was there stays. `root` is read from disk, so it can't
-    be a file that another node of the same build writes.
+    be a file that another node of the same build writes. The node gives a `Build.Executable`,
+    whose `file` is the program.
+  - `b.link_library(game, "raylib")` links it with a C library, and `b.library_path` and
+    `b.include_path` say where else to look for libraries and headers. They take only programs.
+  - `quill build game --mode fast` compiles the build's programs in that mode. What `build.qu`
+    describes is itself always built in `debug`.
   - A program can make a `std.Build` of its own, and run it with `b.run(io, "goal")`, which is
     irrevocable since what its nodes do may be.
-  - Not built yet: testing programs as nodes, the cache, `--mode`, libraries and `-D` options for
-    `build.qu`, and packages.
+  - Not built yet: testing programs as nodes, the cache, `-D` options for `build.qu`, and packages.
 
 * Examples
   `examples/raylib` draws bouncing balls with raylib. A window there is owned, a frame has states so it

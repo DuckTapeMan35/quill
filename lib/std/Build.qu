@@ -18,6 +18,7 @@ extern fn quill_build_open() -> [*c]u8;
 extern fn quill_build_free(build: [*c]u8) -> void;
 extern fn quill_build_relate(build: [*c]u8, kind: u8, x: i64, y: i64) -> void;
 extern fn quill_build_goal(build: [*c]u8, name: [*c]const u8, len: usize, node: i64) -> void;
+extern fn quill_build_flag(build: [*c]u8, node: i64, kind: u8, value: [*c]const u8, len: usize) -> void;
 extern fn quill_build_file(build: [*c]u8, path: [*c]const u8, len: usize) -> i64;
 extern fn quill_build_plan(build: [*c]u8, goal: [*c]const u8, len: usize) -> bool: [io];
 extern fn quill_build_plan_asked(build: [*c]u8) -> bool: [io];
@@ -106,6 +107,21 @@ pub Build = struct: own {
         quill_build_goal(self.build, name.ptr, @intCast(name.len), node.id);
     }
 
+    // Links a program with a C library: `raylib` is `libraylib`
+    pub fn link_library(self: &mut Build, program: Node(Executable), name: &[]u8) -> void {
+        quill_build_flag(self.build, program.id, 'l', name.ptr, @intCast(name.len));
+    }
+
+    // Looks for a program's C libraries in `path` too, when it's linked and when it runs
+    pub fn library_path(self: &mut Build, program: Node(Executable), path: &[]u8) -> void {
+        quill_build_flag(self.build, program.id, 'L', path.ptr, @intCast(path.len));
+    }
+
+    // Looks for the headers a program includes in `path` too
+    pub fn include_path(self: &mut Build, program: Node(Executable), path: &[]u8) -> void {
+        quill_build_flag(self.build, program.id, 'I', path.ptr, @intCast(path.len));
+    }
+
     // Runs a goal, or the one called `default` when `name` is empty, or without one, all that can be
     // undone. If a node fails, what the others did is undone. Says what went wrong on standard error.
     pub fn run(self: &mut Build, runs_on: io.Io, name: &[]u8) -> $void: suspends {
@@ -180,10 +196,15 @@ pub Program = struct {
     root: static<&[]u8>, // the file with its `main`
 };
 
-// A node that compiles a program to `quill-out/bin/name`:
+pub Executable = struct {
+    file: File,
+};
+
+// A node that compiles a program to `quill-out/bin/name`, in the mode `quill build` is given:
 // `b.add(Build.compile, .{ .name = "game", .root = "src/main.qu" })`
-pub fn compile(run: &mut Run, program: Program) -> !File: files {
+pub fn compile(run: &mut Run, program: Program) -> !Executable: files {
     name: static<&[]u8> = program.name;
     root: static<&[]u8> = program.root;
-    return try written(quill_task_compile(run.task, name.ptr, @intCast(name.len), root.ptr, @intCast(root.len)));
+    file: File = try written(quill_task_compile(run.task, name.ptr, @intCast(name.len), root.ptr, @intCast(root.len)));
+    return .{ .file = file };
 }
