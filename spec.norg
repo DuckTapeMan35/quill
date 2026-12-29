@@ -1403,9 +1403,13 @@
     `b.include_path` say where else to look for libraries and headers. They take only programs.
   - `quill build game --mode fast` compiles the build's programs in that mode. What `build.qu`
     describes is itself always built in `debug`.
+  - *Options.* `quill build -Dplayers=2` gives the build an option, which `build.qu` asks for by name:
+    `b.flag("gui", "draw a window")`, `b.number` or `b.text`. Each is null when it isn't given, and the
+    text says what the option is for. One that nothing asks for, or that's given the wrong kind of value,
+    is an error before any node runs.
   - A program can make a `std.Build` of its own, and run it with `b.run(io, "goal")`, which is
     irrevocable since what its nodes do may be.
-  - Not built yet: testing programs as nodes, the cache, `-D` options for `build.qu`, and packages.
+  - Not built yet: testing programs as nodes, the cache, and packages.
 
 * Examples
   `examples/raylib` draws bouncing balls with raylib. A window there is owned, a frame has states so it

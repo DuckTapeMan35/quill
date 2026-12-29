@@ -1907,6 +1907,9 @@ const Build = struct {
     goals: std.ArrayList(graph.Goal) = .empty,
     files: std.ArrayList(*BuildFile) = .empty,
     flags: std.ArrayList(Flag) = .empty,
+    options: std.ArrayList(Option) = .empty,
+    answer: struct { number: i64 = 0, text: graph.Text = .of("") } = .{},
+    asked: bool,
     // Of the plan being run
     arena: std.heap.ArenaAllocator = .init(heap),
     order: []const *graph.Node = &.{},
@@ -1926,6 +1929,7 @@ const Build = struct {
         goals: usize,
         files: usize,
         flags: usize,
+        options: usize,
     };
 
     // Before anything is added, so a call that fails leaves the build as it was
@@ -1938,6 +1942,7 @@ const Build = struct {
             .goals = b.goals.items.len,
             .files = b.files.items.len,
             .flags = b.flags.items.len,
+            .options = b.options.items.len,
         } });
     }
 
@@ -1959,18 +1964,33 @@ const Build = struct {
             gpa.free(f.path);
             gpa.destroy(f);
         }
+        while (b.options.items.len > to.options) {
+            const o = b.options.pop().?;
+            gpa.free(o.name);
+            gpa.free(o.about);
+        }
         while (b.flags.items.len > to.flags) gpa.free(b.flags.pop().?.text);
         b.relations.shrinkRetainingCapacity(to.relations);
     }
 
     fn free(b: *Build) void {
-        b.shrink(.{ .build = b, .nodes = 0, .resources = 0, .relations = 0, .goals = 0, .files = 0, .flags = 0 });
+        b.shrink(.{
+            .build = b,
+            .nodes = 0,
+            .resources = 0,
+            .relations = 0,
+            .goals = 0,
+            .files = 0,
+            .flags = 0,
+            .options = 0,
+        });
         b.nodes.deinit(gpa);
         b.resources.deinit(gpa);
         b.relations.deinit(gpa);
         b.goals.deinit(gpa);
         b.files.deinit(gpa);
         b.flags.deinit(gpa);
+        b.options.deinit(gpa);
         b.arena.deinit();
         gpa.destroy(b);
     }
@@ -1978,6 +1998,9 @@ const Build = struct {
 
 // What the compiler is run with for a program: `-lraylib`
 const Flag = struct { node: usize, text: [:0]u8 };
+
+// One the build has asked for, and what's wrong with what it's given
+const Option = struct { name: []u8, about: []u8, wrong: ?[]const u8 = null, given: []const u8 = "" };
 
 const BuildFile = struct { path: []u8, written: bool = false };
 
@@ -2006,9 +2029,11 @@ const Task = struct {
 
 const Start = *const fn (*Runtime, *Task, *u16, *Link) callconv(.c) Frame;
 
-export fn quill_build_open() *Build {
+// `asked`: `quill build` runs this program, and says what to build
+export fn quill_build_open(asked: bool) *Build {
     const b = gpa.create(Build) catch out_of_memory();
-    b.* = .{};
+    b.* = .{ .asked = asked };
+    if (asked and command_line.len == 0) read_command_line();
     if (marks.items.len > 0) log(.{ .began = b });
     return b;
 }
@@ -2088,24 +2113,109 @@ export fn quill_build_plan(b: *Build, goal: [*]const u8, len: usize) bool {
 }
 
 export fn quill_build_plan_asked(b: *Build) bool {
-    var buffer: [8192]u8 = undefined;
-    return plan(b, argument(&buffer, 1) orelse "");
+    return options_fit(b) and plan(b, argument(1) orelse "");
 }
 
-// `quill build` runs its program with the goal, the compiler's own path, and the mode to compile in
-fn argument(buffer: []u8, n: usize) ?[:0]const u8 {
+// `quill build` runs its program with the goal, the compiler's own path, the mode to compile in, and the
+// options it was given. They stay in memory, since the text of an option is static.
+var command_line: []const u8 = "";
+
+fn read_command_line() void {
     const rc = linux.openat(linux.AT.FDCWD, "/proc/self/cmdline", .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
-    if (failure(rc) != 0) return null;
+    if (failure(rc) != 0) return;
     defer _ = linux.close(@intCast(rc));
-    const got = linux.read(@intCast(rc), buffer.ptr, buffer.len);
-    if (failure(got) != 0) return null;
+    var read: std.ArrayList(u8) = .empty;
+    while (true) {
+        read.ensureUnusedCapacity(gpa, 4096) catch out_of_memory();
+        const got = linux.read(@intCast(rc), read.unusedCapacitySlice().ptr, 4096);
+        if (failure(got) != 0 or got == 0) break;
+        read.items.len += got;
+    }
+    command_line = read.items;
+}
+
+fn argument(n: usize) ?[:0]const u8 {
     var at: usize = 0;
     for (0..n + 1) |i| {
-        const end = std.mem.indexOfScalarPos(u8, buffer[0..got], at, 0) orelse return null;
-        if (i == n) return buffer[at..end :0];
+        const end = std.mem.indexOfScalarPos(u8, command_line, at, 0) orelse return null;
+        if (i == n) return command_line[at..end :0];
         at = end + 1;
     }
     unreachable;
+}
+
+const first_option = 4;
+
+// Asks for an option: whether it was given, and is what's asked for. It's kept in `b.answer`.
+export fn quill_build_option(b: *Build, kind: u8, name: [*]const u8, len: usize, about: [*]const u8, about_len: usize) bool {
+    b.grow();
+    var o: Option = .{
+        .name = gpa.dupe(u8, name[0..len]) catch out_of_memory(),
+        .about = gpa.dupe(u8, about[0..about_len]) catch out_of_memory(),
+    };
+    defer b.options.append(gpa, o) catch out_of_memory();
+    if (!b.asked) return false;
+    var value: ?[]const u8 = null;
+    var i: usize = first_option;
+    while (argument(i)) |a| : (i += 1) if (std.mem.eql(u8, option_name(a), o.name)) {
+        value = a["-D".len + len ..];
+    };
+    const given = value orelse return false;
+    const text = if (given.len > 0) given[1..] else "";
+    o.wrong = switch (kind) {
+        0 => if (given.len == 0 or std.mem.eql(u8, text, "true")) blk: {
+            b.answer.number = 1;
+            break :blk null;
+        } else if (std.mem.eql(u8, text, "false")) blk: {
+            b.answer.number = 0;
+            break :blk null;
+        } else "takes `true` or `false`",
+        1 => if (std.fmt.parseInt(i64, text, 0)) |n| blk: {
+            b.answer.number = n;
+            break :blk null;
+        } else |_| "takes a number",
+        else => if (given.len > 0) blk: {
+            b.answer.text = .of(text);
+            break :blk null;
+        } else "takes some text",
+    };
+    if (o.wrong != null) o.given = text;
+    return o.wrong == null;
+}
+
+export fn quill_build_option_number(b: *Build) i64 {
+    return b.answer.number;
+}
+
+export fn quill_build_option_text(b: *Build) graph.Text {
+    return b.answer.text;
+}
+
+// The `gui` of `-Dgui=true`
+fn option_name(given: []const u8) []const u8 {
+    return given["-D".len .. std.mem.indexOfScalar(u8, given, '=') orelse given.len];
+}
+
+// Says what's wrong with the options that were given, if anything is
+fn options_fit(b: *Build) bool {
+    var fit = true;
+    for (b.options.items) |o| if (o.wrong) |wrong| {
+        if (o.given.len == 0) {
+            say("error: the option `{s}` {s}: write `-D{s}=...`\n", .{ o.name, wrong, o.name });
+        } else say("error: the option `{s}` {s}, but it's given `{s}`\n", .{ o.name, wrong, o.given });
+        fit = false;
+    };
+    var i: usize = first_option;
+    while (argument(i)) |a| : (i += 1) {
+        const known = for (b.options.items) |o| {
+            if (std.mem.eql(u8, o.name, option_name(a))) break true;
+        } else false;
+        if (known) continue;
+        fit = false;
+        say("error: the build has no option `{s}`{s}\n", .{ option_name(a), if (b.options.items.len > 0) ". It has:" else "" });
+        for (b.options.items) |o| say("  -D{s}  {s}\n", .{ o.name, o.about });
+    }
+    return fit;
 }
 
 fn plan(b: *Build, goal: []const u8) bool {
@@ -2293,18 +2403,16 @@ export fn quill_task_compile(t: *Task, name: [*]const u8, len: usize, root: [*]c
     const staged: Staged = .{ .path = path, .temp = temp_beside(path) };
     const from = gpa.dupeSentinel(u8, root[0..root_len], 0) catch out_of_memory();
     defer gpa.free(from);
-    var compiler: [8192]u8 = undefined;
-    var mode: [8192]u8 = undefined;
     var args: std.ArrayList([:0]const u8) = .empty;
     defer args.deinit(gpa);
     args.appendSlice(gpa, &.{
-        argument(&compiler, 2) orelse "quill",
+        (if (t.build.asked) argument(2) else null) orelse "quill",
         "build",
         from,
         "-o",
         staged.temp.?,
         "--mode",
-        argument(&mode, 3) orelse "debug",
+        (if (t.build.asked) argument(3) else null) orelse "debug",
     }) catch out_of_memory();
     for (t.build.flags.items) |f| if (f.node == t.node.index) args.append(gpa, f.text) catch out_of_memory();
     const code = run_program(args.items);

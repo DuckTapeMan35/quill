@@ -50,7 +50,7 @@ fn build_main(alloc: std.mem.Allocator, io: Io, path: []const u8) !union(enum) {
         \\project = @import("{s}");
         \\
         \\fn main(io: std.io.Io) -> $void: [suspends, std.heap.allocates] {{
-        \\    b: ~std.Build = std.Build.init();
+        \\    b: ~std.Build = std.Build.init_asked();
         \\    {s}project.build(&mut b);
         \\    try b.run_asked(io);
         \\    b.deinit();

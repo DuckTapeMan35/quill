@@ -10,7 +10,11 @@ fn greeting(b: &mut Build, name: static<&[]u8>) -> !Node(void) {
 }
 
 pub fn build(b: &mut Build) -> !void {
-    b.goal("default", try greeting(b, "everyone"));
+    b.goal("default", try greeting(b, b.text("name", "who to greet") orelse "everyone"));
+    if (b.flag("twice", "greet someone else too") orelse false) {
+        b.goal("twice", try greeting(b, "someone else"));
+    }
+    b.goal("count", b.add(steps.count, b.number("to", "how far to count") orelse 3));
     b.goal("quill", try greeting(b, "quill"));
     // From where the test runs it
     hello: Node(Executable) = b.add(Build.compile, .{ .name = "hello", .root = "../../../tests/run/hello_world.qu" });

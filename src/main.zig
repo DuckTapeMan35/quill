@@ -4,7 +4,7 @@ const quill = @import("quill");
 
 const usage =
     \\usage: quill <command> <file> [--mode debug|safe|fast] [-o file] [-I dir] [-L dir] [-l library]
-    \\       quill build [goal] [--mode debug|safe|fast]
+    \\       quill build [goal] [--mode debug|safe|fast] [-Dname=value]
     \\       quill fmt [--check] <file>...
     \\
     \\  parse  print the syntax tree
@@ -17,6 +17,7 @@ const usage =
     \\         safe   optimized, and still panics
     \\         fast   optimized, and integers that overflow wrap
     \\  -o     where to put the executable
+    \\  -D     give the build an option, which `build.qu` asks for
     \\  -I     look for `@cInclude`d headers in this directory too
     \\  -L     look for libraries in this directory, when linking and when the program runs
     \\  -l     link this C library: `-l raylib` is `libraylib`
@@ -30,6 +31,7 @@ const Flags = struct {
     libraries: std.ArrayList([]const u8) = .empty,
     mode: quill.compile.Mode = .debug,
     out: ?[]const u8 = null,
+    options: std.ArrayList([]const u8) = .empty, // each as it's given: `-Dname=value`
 };
 
 const Command = enum { parse, check, build };
@@ -59,6 +61,10 @@ fn main_impl(init: std.process.Init) !void {
             flags.out = args[i];
             continue;
         }
+        if (std.mem.startsWith(u8, arg, "-D")) {
+            try flags.options.append(alloc, arg);
+            continue;
+        }
         const list = if (std.mem.startsWith(u8, arg, "-I"))
             &flags.include_dirs
         else if (std.mem.startsWith(u8, arg, "-L"))
@@ -80,7 +86,7 @@ fn main_impl(init: std.process.Init) !void {
         } else break;
     } else if (command == .build and (path == null or !std.mem.endsWith(u8, path.?, ".qu"))) {
         return build_goal(init, alloc, path orelse "", flags);
-    } else if (command != null and path != null) switch (command.?) {
+    } else if (command != null and path != null and flags.options.items.len == 0) switch (command.?) {
         .parse => return parse(init, alloc, path.?),
         .check => return check(init, alloc, path.?, flags),
         .build => return build(init, alloc, path.?, flags),
@@ -171,12 +177,12 @@ fn build_goal(init: std.process.Init, alloc: std.mem.Allocator, goal: []const u8
     var describing = flags;
     describing.mode = .debug;
     try compile(init, alloc, "build.qu", program, describing, true);
-    var child = try std.process.spawn(init.io, .{ .argv = &.{
-        program,
-        goal,
-        try std.process.executablePathAlloc(init.io, alloc),
-        @tagName(flags.mode),
-    } });
+    const compiler = try std.process.executablePathAlloc(init.io, alloc);
+    const args = try std.mem.concat(alloc, []const u8, &.{
+        &.{ program, goal, compiler, @tagName(flags.mode) },
+        flags.options.items,
+    });
+    var child = try std.process.spawn(init.io, .{ .argv = args });
     const term = try child.wait(init.io);
     if (!term.success()) return error.Reported;
 }

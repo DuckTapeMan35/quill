@@ -11,3 +11,10 @@ pub fn greet(run: &mut Build.Run, name: Build.File) -> !void: [Build.files, std.
     std.io.print(&bytes);
     run.gpa.free(bytes);
 }
+
+
+pub fn count(to: i64) -> void: [std.io.stdout, io] {
+    for (0..to) |i| {
+        std.io.print_int(i);
+    }
+}

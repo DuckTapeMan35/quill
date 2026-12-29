@@ -213,7 +213,7 @@ test "a `build.qu` becomes a program that runs the goal it's given" {
         .{
             .goal = "other",
             .stdout = "",
-            .stderr = "error: the build has no goal `other`: it has `default`, `quill`, `program`, `broken`, `c`, `overflows`\n",
+            .stderr = "error: the build has no goal `other`: it has `default`, `count`, `quill`, `program`, `broken`, `c`, `overflows`\n",
             .code = 1,
         },
     };
@@ -296,5 +296,36 @@ test "a program is compiled in the build's mode, with the C libraries it's linke
         try std.testing.expectEqualStrings("", compiled.stderr);
         const ran = try std.process.run(alloc, io, .{ .argv = &.{"quill-out/bin/overflows"}, .cwd = cwd });
         try std.testing.expectEqual(mode[1], std.meta.eql(ran.term, .{ .exited = 127 }));
+    }
+}
+
+test "a build asks for options, and refuses what it doesn't ask for" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const dir = ".zig-cache/quill-run/asks";
+    try std.Io.Dir.cwd().createDirPath(io, dir);
+    const built = try quill.compile.compile(alloc, io, tools, "tests/build/build.qu", dir ++ "/build", .{ .describes = true });
+    try std.testing.expectEqual(.built, std.meta.activeTag(built));
+    const has = "It has:\n  -Dname  who to greet\n  -Dtwice  greet someone else too\n  -Dto  how far to count\n";
+    const ran = [_]struct { goal: []const u8 = "", options: []const []const u8, stdout: []const u8 = "", stderr: []const u8 = "" }{
+        .{ .options = &.{"-Dname=duck"}, .stdout = "hello, duck" },
+        .{ .options = &.{ "-Dname=a", "-Dname=b=c" }, .stdout = "hello, b=c" },
+        .{ .goal = "count", .options = &.{}, .stdout = "012" },
+        .{ .goal = "count", .options = &.{"-Dto=0x5"}, .stdout = "01234" },
+        .{ .goal = "twice", .options = &.{"-Dtwice"}, .stdout = "hello, someone else" },
+        .{ .options = &.{"-Dtwice=false"}, .stdout = "hello, everyone" },
+        .{ .options = &.{"-Dto=five"}, .stderr = "error: the option `to` takes a number, but it's given `five`\n" },
+        .{ .options = &.{"-Dtwice=maybe"}, .stderr = "error: the option `twice` takes `true` or `false`, but it's given `maybe`\n" },
+        .{ .options = &.{"-Dname"}, .stderr = "error: the option `name` takes some text: write `-Dname=...`\n" },
+        .{ .options = &.{"-Dnames=x"}, .stderr = "error: the build has no option `names`. " ++ has },
+    };
+    for (ran) |r| {
+        const argv = try std.mem.concat(alloc, []const u8, &.{ &.{ "./build", r.goal, "quill", "debug" }, r.options });
+        const result = try std.process.run(alloc, io, .{ .argv = argv, .cwd = .{ .path = dir } });
+        try std.testing.expectEqualStrings(r.stderr, result.stderr);
+        try std.testing.expectEqualStrings(r.stdout, result.stdout);
+        try std.testing.expectEqual(@intFromBool(r.stderr.len > 0), result.term.exited);
     }
 }
