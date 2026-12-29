@@ -329,3 +329,42 @@ test "a build asks for options, and refuses what it doesn't ask for" {
         try std.testing.expectEqual(@intFromBool(r.stderr.len > 0), result.term.exited);
     }
 }
+
+test "a node that only does the build's files isn't run again for what it was given before" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const path = ".zig-cache/quill-run/cached";
+    const cwd = std.Io.Dir.cwd();
+    try cwd.deleteTree(io, path);
+    try cwd.createDirPath(io, path);
+    const built = try quill.compile.compile(alloc, io, tools, "tests/build/cached.qu", path ++ "/build", .{ .describes = true });
+    try std.testing.expectEqual(.built, std.meta.activeTag(built));
+    const Step = struct { in: []const u8 = "one", goal: []const u8 = "show", to: []const u8 = "-Dto=a/twice", stdout: []const u8 = "" };
+
+    // It's kept though the build failed, and changed here, to see when it's what a build uses
+    const kept = path ++ "/.quill-cache/files/b7df68a3461ba630dca5c8f5a0c435c4";
+    for ([_]Step{
+        .{ .goal = "fail" },
+        .{ .stdout = "kept6" },
+        .{ .in = "three", .stdout = "threethree10" },
+        .{ .stdout = "kept6" },
+        .{ .to = "-Dto=b", .stdout = "oneone6" },
+    }, 0..) |step, i| {
+        try cwd.writeFile(io, .{ .sub_path = path ++ "/in", .data = step.in });
+        const argv = [_][]const u8{ "./build", step.goal, "quill", "debug", step.to };
+        const result = try std.process.run(alloc, io, .{ .argv = &argv, .cwd = .{ .path = path } });
+        try std.testing.expectEqualStrings(step.stdout, result.stdout);
+        if (i == 0) {
+            try std.testing.expectError(error.FileNotFound, cwd.access(io, path ++ "/quill-out/a/twice", .{}));
+            try std.testing.expectEqualStrings("oneone", try cwd.readFileAlloc(io, kept, alloc, .limited(100)));
+            try cwd.writeFile(io, .{ .sub_path = kept, .data = "kept" });
+        }
+    }
+
+    // Without what it wrote, it runs
+    try cwd.deleteFile(io, kept);
+    const again = try std.process.run(alloc, io, .{ .argv = &.{ "./build", "show" }, .cwd = .{ .path = path } });
+    try std.testing.expectEqualStrings("oneone6", again.stdout);
+}

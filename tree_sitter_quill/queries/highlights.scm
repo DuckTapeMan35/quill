@@ -69,9 +69,9 @@
 (self) @variable.builtin
 (error_value name: (identifier) @constant)
 
-"fn" @keyword.function
+
+["pub" "extern" "fn"] @keyword
 ["struct" "states" "trait" "enum" "union"] @keyword.type
-["pub" "extern"] @keyword.modifier
 (constant) @keyword.modifier
 ["if" "else" "switch"] @keyword.conditional
 ["while" "for" "break" "continue"] @keyword.repeat
@@ -103,4 +103,6 @@
 (fails_marker) @attribute
 (irrevocable_marker) @attribute
 (nullable_marker) @attribute
-(effect ["&" "*" "~" "[*c]"] @attribute)
+(effect ["&" "*" "~"] @attribute)
+; C's own kind of pointer stands out from Quill's
+(effect "[*c]" @punctuation.special)

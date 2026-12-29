@@ -83,6 +83,8 @@ threadlocal var base: usize = 0;
 threadlocal var saved_base: usize = 0;
 // The latest entry that saved each address
 threadlocal var latest: std.AutoHashMapUnmanaged(usize, usize) = .empty;
+// Where the latest memory from one of Zig's allocators was logged, unless entries have moved since
+threadlocal var newest: usize = 0;
 // Only counted in debug builds, and only for Zig's allocators: one written in Quill, like an arena, may
 // free what it handed out all at once
 var live_blocks: usize = 0;
@@ -308,12 +310,27 @@ fn log(entry: Entry) void {
 // already holds. So within one call, each address is saved once, however often it's written.
 export fn quill_save(addr: [*]u8, size: usize) void {
     if (marks.items.len == 0) return;
+    const since = @max(marks.items[marks.items.len - 1], kept_until());
+    if (is_new(addr, since)) return;
     const before = latest.get(@intFromPtr(addr));
-    if (saved_at(before, addr, size, @max(marks.items[marks.items.len - 1], kept_until()), entries.items.len)) return;
+    if (saved_at(before, addr, size, since, entries.items.len)) return;
     const at = saved.items.len;
     saved.appendSlice(gpa, addr[0..size]) catch out_of_memory();
     latest.put(gpa, @intFromPtr(addr), entries.items.len) catch out_of_memory();
     log(.{ .write = .{ .addr = addr, .size = size, .at = at, .before = before } });
+}
+
+// Memory the innermost call created itself is freed by an undo, so nothing in it needs saving. That's
+// only known of the latest, which is the one that gets filled. An allocator written in Quill can give out
+// memory that was there before, like the bytes of a fixed buffer.
+fn is_new(addr: [*]u8, since: usize) bool {
+    if (newest < since or newest >= entries.items.len) return false;
+    const block = switch (entries.items[newest]) {
+        .created => |b| b,
+        else => return false,
+    };
+    const start = @intFromPtr(block.memory);
+    return counted(block) and @intFromPtr(addr) >= start and @intFromPtr(addr) < start + block.size;
 }
 
 // Whether entry `i`, between `start` and `end`, saved these same bytes
@@ -335,7 +352,10 @@ export fn quill_create(allocator: *const Interface, size: usize, alignment: usiz
     var block = block_of(allocator, undefined, size, alignment);
     block.memory = raw_alloc(block.allocator, block.size, block.alignment) orelse return null;
     if (checks and counted(block)) tally(&live_blocks, .up);
-    if (marks.items.len > 0) log(.{ .created = block });
+    if (marks.items.len > 0) {
+        if (counted(block)) newest = entries.items.len;
+        log(.{ .created = block });
+    }
     return block.memory;
 }
 
@@ -1910,6 +1930,7 @@ const Build = struct {
     options: std.ArrayList(Option) = .empty,
     answer: struct { number: i64 = 0, text: graph.Text = .of("") } = .{},
     asked: bool,
+    program: ?Digest = null, // of the program running this build, which all its functions are part of
     // Of the plan being run
     arena: std.heap.ArenaAllocator = .init(heap),
     order: []const *graph.Node = &.{},
@@ -2013,6 +2034,8 @@ const Task = struct {
     frame: ?Frame = null,
     code: u16 = 0,
     out: []align(16) u8 = &.{},
+    key: ?Digest = null, // what's in the cache for it, if anything can be
+    wrote: std.ArrayList(usize) = .empty, // each of the build's files that it did
 
     // What the nodes this one comes after have done to `path`, which stays as it is while this runs
     fn latest_before(t: *const Task, path: []const u8) ?Staged {
@@ -2252,6 +2275,7 @@ export fn quill_build_run(frame: Frame, io: *Runtime, b: *Build) bool {
     b.depth = marks.items.len;
     b.waiter = frame;
     b.limit = b.order.len;
+    if (b.asked and b.program == null) b.program = digest_of("/proc/self/exe");
     current.shared = if (current.children == 0) b.depth else @max(current.shared, b.depth);
     if (io.kind == .blocking) {
         for (b.order) |n| if (n.position < b.limit) begin_node(&b.tasks[n.index]);
@@ -2336,7 +2360,10 @@ export fn quill_build_end(b: *Build) bool {
         const names = n.spec.errors.?.items();
         say("error: {f} failed: {s}\n", .{ n, names[b.tasks[n.index].code - 1].items() });
     }
-    for (b.tasks) |t| gpa.free(t.out);
+    for (b.tasks) |*t| {
+        gpa.free(t.out);
+        t.wrote.deinit(gpa);
+    }
     gpa.free(b.tasks);
     b.tasks = &.{};
     return !failed;
@@ -2391,10 +2418,177 @@ export fn quill_task_file_write(t: *Task, name: [*]const u8, len: usize, bytes: 
     return if (code != 0) -code else file;
 }
 
+// The cache: what a node returned, and the files it wrote, by all it was given. A function whose only
+// effect is on the build's files does the same each time it's given the same: it can only read files it's
+// given. What's kept stays when the build fails, and is never removed.
+const Digest = [32]u8; // in hex
+const Hash = std.crypto.auth.siphash.SipHash128(1, 3);
+
+fn digest(h: *Hash) Digest {
+    return std.fmt.bytesToHex(h.finalResult(), .lower);
+}
+
+fn hash_file(h: *Hash, path: []const u8) bool {
+    const fd = open_view(path);
+    if (fd < 0) return false;
+    defer _ = linux.close(fd);
+    var size: usize = 0;
+    var buffer: [16384]u8 = undefined;
+    while (true) {
+        const got = linux.read(fd, &buffer, buffer.len);
+        if (failure(got) != 0) return false;
+        if (got == 0) break;
+        h.update(buffer[0..got]);
+        size += got;
+    }
+    h.update(std.mem.asBytes(&size));
+    return true;
+}
+
+fn digest_of(path: []const u8) ?Digest {
+    var h: Hash = .init(&@splat(0));
+    return if (hash_file(&h, path)) digest(&h) else null;
+}
+
+// Whether all of a value could be read
+fn hash_pieces(h: *Hash, t: *Task, value: [*]const u8, pieces: []const graph.Piece) bool {
+    for (pieces) |p| switch (p.kind) {
+        graph.Piece.plain => h.update(value[p.at..][0..p.size]),
+        graph.Piece.text => {
+            const text: *align(1) const graph.Text = @ptrCast(value + p.at);
+            h.update(std.mem.asBytes(&text.len));
+            h.update(text.ptr[0 .. text.len * p.size]);
+        },
+        graph.Piece.file => if (!hash_file(h, file_at(t, number_at(value + p.at)))) return false,
+        else => {
+            const from = &t.build.tasks[number_at(value + p.at)];
+            if (from.node.spec.known == 0) return false;
+            if (!hash_pieces(h, t, from.out.ptr, from.node.spec.gives.items())) return false;
+        },
+    };
+    return true;
+}
+
+fn number_at(p: [*]const u8) usize {
+    return std.mem.readInt(usize, p[0..@sizeOf(usize)], .native);
+}
+
+fn cache_path(kind: []const u8, name: *const Digest) [:0]u8 {
+    return std.fmt.allocPrintSentinel(gpa, ".quill-cache/{s}/{s}", .{ kind, name }, 0) catch out_of_memory();
+}
+
+fn read_whole(path: []const u8) ?[]u8 {
+    const size = quill_fs_size(path.ptr, path.len);
+    if (size < 0) return null;
+    const bytes = gpa.alloc(u8, @intCast(size)) catch out_of_memory();
+    if (quill_fs_read(path.ptr, path.len, bytes.ptr, bytes.len) == size) return bytes;
+    gpa.free(bytes);
+    return null;
+}
+
+// Nothing is kept if this fails, and nothing undoes it
+fn write_kept(kind: []const u8, name: *const Digest, bytes: []const u8) bool {
+    const path = cache_path(kind, name);
+    defer gpa.free(path);
+    for ([_][:0]const u8{ ".quill-cache", if (kind[0] == 'n') ".quill-cache/nodes" else ".quill-cache/files" }) |dir| {
+        _ = linux.mkdirat(linux.AT.FDCWD, dir, 0o755);
+    }
+    const temp = temp_beside(path);
+    defer gpa.free(temp);
+    const rc = linux.openat(
+        linux.AT.FDCWD,
+        temp,
+        .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true },
+        0o644,
+    );
+    if (failure(rc) != 0) return false;
+    const wrong = write_all(@intCast(rc), bytes);
+    _ = linux.close(@intCast(rc));
+    if (wrong == null and failure(linux.renameat(linux.AT.FDCWD, temp, linux.AT.FDCWD, path)) == 0) return true;
+    _ = linux.unlinkat(linux.AT.FDCWD, temp, 0);
+    return false;
+}
+
+// Puts back what the node did when it was last given this, if that's kept. Whether it was.
+export fn quill_task_restore(t: *Task) bool {
+    const spec = t.node.spec;
+    const program = t.build.program orelse return false;
+    if (spec.cached == 0) return false;
+    var h: Hash = .init(&@splat(0));
+    h.update(&program);
+    h.update(spec.function.items());
+    if (!hash_pieces(&h, t, t.node.given.ptr, spec.takes.items())) return false;
+    t.key = digest(&h);
+    const path = cache_path("nodes", &t.key.?);
+    defer gpa.free(path);
+    const kept = read_whole(path) orelse return false;
+    defer gpa.free(kept);
+    if (put_kept(t, kept)) return true;
+    scheduling.acquire();
+    defer scheduling.release();
+    for (t.wrote.items) |f| t.build.files.items[f].written = false;
+    t.wrote.clearRetainingCapacity();
+    return false;
+}
+
+// `kept` is what it returned, with its files numbered as it wrote them, then the digest and name of each
+fn put_kept(t: *Task, kept: []const u8) bool {
+    if (kept.len < t.out.len) return false;
+    var lines = std.mem.tokenizeScalar(u8, kept[t.out.len..], '\n');
+    while (lines.next()) |line| {
+        const content = cache_path("files", line[0..@sizeOf(Digest)]);
+        defer gpa.free(content);
+        const bytes = read_whole(content) orelse return false;
+        defer gpa.free(bytes);
+        const file = claim_file(t, line[@sizeOf(Digest) + 1 ..]);
+        if (file < 0) return false;
+        const path = file_at(t, @intCast(file));
+        if (read_whole(path)) |there| {
+            defer gpa.free(there);
+            if (std.mem.eql(u8, there, bytes)) continue;
+        }
+        if (quill_fs_write(path.ptr, path.len, bytes.ptr, bytes.len, false) != 0) return false;
+    }
+    @memcpy(t.out, kept[0..t.out.len]);
+    for (t.node.spec.gives.items()) |p| if (p.kind == graph.Piece.file) {
+        const at = t.out[p.at..][0..@sizeOf(usize)];
+        std.mem.writeInt(usize, at, t.wrote.items[number_at(at)], .native);
+    };
+    return true;
+}
+
+export fn quill_task_keep(t: *Task) void {
+    const key = t.key orelse return;
+    var kept: std.ArrayList(u8) = .empty;
+    defer kept.deinit(gpa);
+    kept.appendSlice(gpa, t.out) catch out_of_memory();
+    for (t.node.spec.gives.items()) |p| if (p.kind == graph.Piece.file) {
+        const at = kept.items[p.at..][0..@sizeOf(usize)];
+        // One it was given can be another file next time
+        const n = std.mem.indexOfScalar(usize, t.wrote.items, number_at(at)) orelse return;
+        std.mem.writeInt(usize, at, n, .native);
+    };
+    const root = path_of(build_dir, build_dir.len);
+    defer gpa.free(root);
+    for (t.wrote.items) |f| {
+        const path = file_at(t, f);
+        if (std.mem.indexOfScalar(u8, path, '\n') != null) return;
+        const bytes = read_whole(path) orelse return;
+        defer gpa.free(bytes);
+        var h: Hash = .init(&@splat(0));
+        h.update(bytes);
+        const name = digest(&h);
+        if (!write_kept("files", &name, bytes)) return;
+        kept.print(gpa, "{s} {s}\n", .{ &name, path[root.len + 1 ..] }) catch out_of_memory();
+    }
+    _ = write_kept("nodes", &key, kept.items);
+}
+
 const compile_failed: i64 = -10000; // which is no errno
 
 // Has the compiler build `root` as `quill-out/bin/name`. The file, or minus the errno.
 export fn quill_task_compile(t: *Task, name: [*]const u8, len: usize, root: [*]const u8, root_len: usize) i64 {
+    t.key = null; // it reads files the node isn't given
     const under = std.mem.concat(gpa, u8, &.{ "bin/", name[0..len] }) catch out_of_memory();
     defer gpa.free(under);
     const file = claim_file(t, under);
@@ -2464,7 +2658,9 @@ fn claim_file(t: *Task, name: []const u8) i64 {
         for (t.build.files.items) |f| {
             if (f.written and std.mem.eql(u8, f.path, path)) return -@as(i64, @backingInt(linux.E.EXIST));
         }
-        break :blk add_file(t.build, path, true);
+        const added = add_file(t.build, path, true);
+        t.wrote.append(gpa, added) catch out_of_memory();
+        break :blk added;
     };
     var i = root.len;
     while (i < path.len) : (i += 1) if (path[i] == '/') {
@@ -2552,6 +2748,23 @@ test "an inner call's undo puts back what that call found" {
     try testing.expectEqual(1, entries.items.len);
     quill_undo(outer);
     try testing.expectEqual(1, x);
+    try expect_closed();
+}
+
+test "what a call writes to memory it created isn't saved, but what an inner call does is" {
+    const c = wrap(&std.heap.c_allocator);
+    const outer = quill_begin();
+    const x: *i64 = @ptrCast(@alignCast(quill_create(&c, 8, 8).?));
+    save(x);
+    x.* = 1;
+    try testing.expectEqual(1, entries.items.len);
+    const inner = quill_begin();
+    save(x);
+    x.* = 2;
+    try testing.expectEqual(2, entries.items.len);
+    quill_undo(inner);
+    try testing.expectEqual(1, x.*);
+    quill_undo(outer);
     try expect_closed();
 }
 

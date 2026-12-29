@@ -1,0 +1,40 @@
+std = @import("std");
+Build = std.Build;
+Node = Build.Node;
+File = Build.File;
+
+Doubled = struct {
+    file: File,
+    len: i64,
+};
+
+fn double(run: &mut Build.Run, from: File, to: static<&[]u8>) -> !Doubled: [Build.files, std.heap.allocates] {
+    bytes: ~[]u8 = try run.read(from);
+    out: ~[]u8 = try run.gpa.alloc(u8, bytes.len * 2);
+    for (out, 0..) |&mut b, i| {
+        b.* = bytes[i % bytes.len];
+    }
+    file: File = try run.write(to, &out);
+    len: i64 = out.len;
+    run.gpa.free(bytes);
+    run.gpa.free(out);
+    return .{ .file = file, .len = len };
+}
+
+fn show(run: &mut Build.Run, doubled: Doubled) -> !void: [Build.files, std.heap.allocates, std.io.stdout, io] {
+    bytes: ~[]u8 = try run.read(doubled.file);
+    std.io.print(&bytes);
+    std.io.print_int(doubled.len);
+    run.gpa.free(bytes);
+}
+
+fn fail(doubled: Doubled) -> !void {
+    return error.Failed;
+}
+
+pub fn build(b: &mut Build) -> void {
+    doubled: Node(Doubled) = b.add(double, b.file("in"), b.text("to", "where the result goes") orelse "a/twice");
+    b.goal("show", b.add(show, doubled));
+    b.goal("fail", b.add(fail, doubled));
+}
+

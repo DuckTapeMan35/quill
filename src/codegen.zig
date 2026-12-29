@@ -160,6 +160,8 @@ const runtime_decls =
     \\declare i64 @quill_build_add(ptr, ptr, ptr)
     \\declare i64 @quill_build_resource(ptr, ptr, i64, ptr, ptr, i64)
     \\declare ptr @quill_task_given(ptr)
+    \\declare i1 @quill_task_restore(ptr)
+    \\declare void @quill_task_keep(ptr)
     \\declare ptr @quill_task_out(ptr)
     \\declare ptr @quill_task_io(ptr)
     \\declare ptr @quill_task_result(ptr, i64)
@@ -3722,11 +3724,27 @@ const Gen = struct {
             );
         }
         const returns = try g.ty_of_effects(f.returns) orelse Ty.void;
+        var given_back: std.ArrayList([]const u8) = .empty;
+        const known = returns == .void or try g.pieces(returns, try g.llvm(returns), "", &given_back);
+        var taken: std.ArrayList([]const u8) = .empty;
+        var cached = known and for (f.effects) |e| {
+            for ([_][]const u8{ "fails", "suspends", "std.Build.files", "std.heap.allocates" }) |allowed| {
+                if (eql(e.name, allowed)) break;
+            } else break false;
+        } else true;
+        for (tys, takes, 0..) |t, p, i| {
+            const path = try g.print(", i32 {d}", .{i});
+            if (syntax.shared_type(p) != null) {
+                cached = false;
+            } else if (gives_node(t) != null) {
+                try taken.append(g.arena, try g.piece(3, given, path, 0));
+            } else if (!try g.pieces(t, given, path, &taken)) cached = false;
+        }
         const start = node.startPoint();
         g.string_count += 1;
         const spec = try g.print("@node.{d}", .{g.string_count});
         const fields = try g.print(
-            "{s}, {s}, i64 {d}, i64 {d}, i64 {d}, i64 {s}, i64 {s}, ptr @\"quill.async.{s}\", {s}, {s}, ptr @\"quill.errors\"",
+            "{s}, {s}, i64 {d}, i64 {d}, i64 {d}, i64 {s}, i64 {s}, ptr @\"quill.async.{s}\", {s}, {s}, ptr @\"quill.errors\", {s}, i64 {d}, i64 {d}, {s}, {s}",
             .{
                 try g.constant_text(g.text(first_argument(node).?)),
                 try g.constant_text(g.modules.of(node).path),
@@ -3738,15 +3756,60 @@ const Gen = struct {
                 name,
                 try g.constant_texts(ordered.items),
                 try g.constant_list(use_ty, uses.items),
+                try g.constant_text(f.name),
+                @intFromBool(cached),
+                @intFromBool(known),
+                try g.constant_list(piece_ty, taken.items),
+                try g.constant_list(piece_ty, given_back.items),
             },
         );
         try g.strings.appendSlice(g.arena, try g.print(
-            "{s} = private unnamed_addr constant {{ {s}, {s}, i64, i64, i64, i64, i64, ptr, {s}, {s}, ptr }} {{ {s} }}\n",
-            .{ spec, text_ty, text_ty, text_ty, text_ty, fields },
+            "{s} = private unnamed_addr constant {{ {s}, {s}, i64, i64, i64, i64, i64, ptr, {s}, {s}, ptr, {s}, i64, i64, {s}, {s} }} {{ {s} }}\n",
+            .{ spec, text_ty, text_ty, text_ty, text_ty, text_ty, text_ty, text_ty, fields },
         ));
         return spec;
     }
 
+    // What a value holds, without the bytes between, which could be anything. Whether that's all of it.
+    fn pieces(g: *Gen, t: Ty, whole: []const u8, path: []const u8, out: *std.ArrayList([]const u8)) Allocator.Error!bool {
+        switch (t) {
+            .int => |n| try out.append(g.arena, try g.piece(0, whole, path, (n.bits + 7) / 8)),
+            .float => |bits| try out.append(g.arena, try g.piece(0, whole, path, bits / 8)),
+            .boolean => try out.append(g.arena, try g.piece(0, whole, path, 1)),
+            .enumeration => |name| return g.pieces(.{ .int = g.find_struct(name).tag.? }, whole, path, out),
+            .slice => |item| {
+                const size = switch (item.*) {
+                    .int => |n| if (@popCount(n.bits) == 1 and n.bits >= 8) n.bits / 8 else return false,
+                    .float => |bits| bits / 8,
+                    else => return false,
+                };
+                try out.append(g.arena, try g.piece(1, whole, path, size));
+            },
+            .structure => |name| {
+                if (eql(name, "std.Build.File")) {
+                    try out.append(g.arena, try g.piece(2, whole, path, 0));
+                    return true;
+                }
+                const st = g.find_struct(name);
+                if (st.kind != .structure) return false;
+                for (0..st.fields.len) |i| {
+                    if (!try g.pieces(try g.field_ty(st, i), whole, try g.print("{s}, i32 {d}", .{ path, i }), out)) return false;
+                }
+            },
+            else => return false,
+        }
+        return true;
+    }
+
+    // As `Piece` in `graph.zig`
+    fn piece(g: *Gen, what: u8, whole: []const u8, path: []const u8, size: u64) Allocator.Error![]const u8 {
+        return g.print(
+            "{s} {{ i64 {d}, i64 ptrtoint (ptr getelementptr ({s}, ptr null, i32 0{s}) to i64), i64 {d} }}",
+            .{ piece_ty, what, whole, path, size },
+        );
+    }
+
+    const piece_ty = "{ i64, i64, i64 }";
     const known_size = "ptrtoint (ptr getelementptr ({s}, ptr null, i32 1) to i64)";
     const text_ty = "{ ptr, i64 }";
     const use_ty = "{ i64, i64, i64, { ptr, i64 }, { ptr, i64 }, { ptr, i64 }, { ptr, i64 }, { ptr, i64 } }";
@@ -3839,6 +3902,14 @@ const Gen = struct {
         g.ret_slot = "%ret";
         try g.allocas.appendSlice(g.arena, "  %ret = alloca i16\n");
         if (f.suspends()) try g.begin_coroutine("i16");
+        const in_cache = try g.fresh("t");
+        try g.emit("{s} = call i1 @quill_task_restore(ptr %p.task)", .{in_cache});
+        const restored = try g.fresh("restored");
+        const runs_it = try g.fresh("runs");
+        try g.terminate("br i1 {s}, label {s}, label {s}", .{ in_cache, restored, runs_it });
+        try g.label(restored);
+        try g.return_with("0");
+        try g.label(runs_it);
         const record = try g.fresh("t");
         try g.emit("{s} = call ptr @quill_task_given(ptr %p.task)", .{record});
         const given = try g.given_ty(call_made.tys);
@@ -3880,6 +3951,7 @@ const Gen = struct {
             try g.emit("{s} = call ptr @quill_task_out(ptr %p.task)", .{out});
             try g.emit("store {s} {s}, ptr {s}", .{ try g.llvm(r.ty), r.text, out });
         }
+        try g.emit("call void @quill_task_keep(ptr %p.task)", .{});
         try g.return_with("0");
         try g.label("%exit");
         for (g.lent.keys(), g.lent.values()) |s, t| {

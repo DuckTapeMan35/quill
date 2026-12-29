@@ -32,6 +32,23 @@ pub const Spec = extern struct {
     effects: Many(Text), // those that keep their order
     uses: Many(Use),
     errors: ?*const Many(Text), // the name of each error, by its code
+    function: Text, // by its whole name
+    cached: usize, // whether what it does comes only from what it's given
+    known: usize, // whether `gives` is all of what it returns
+    takes: Many(Piece),
+    gives: Many(Piece),
+};
+
+// Part of a value a node is given or returns
+pub const Piece = extern struct {
+    kind: usize,
+    at: usize,
+    size: usize, // of an item, for text
+
+    pub const plain = 0;
+    pub const text = 1;
+    pub const file = 2;
+    pub const node = 3;
 };
 
 // What a call is given that's another node's result, or a resource. A resource with states is listed

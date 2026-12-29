@@ -22,10 +22,36 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f system nixpkgs.legacyPackages.${system});
       grammarVersion =
         (builtins.fromJSON (builtins.readFile ./tree_sitter_quill/tree-sitter.json)).metadata.version;
+      # headers and library quill links against
+      libraries = pkgs: [
+        pkgs.llvmPackages_22.llvm.dev
+        pkgs.llvmPackages_22.libclang.lib
+        pkgs.llvmPackages_22.lld.lib
+        pkgs.llvmPackages_22.lld.dev
+        pkgs.zstd
+        pkgs.zlib
+      ];
     in
     {
       packages = forAllSystems (
         system: pkgs: rec {
+          default = quill;
+
+          quill = pkgs.stdenv.mkDerivation {
+            pname = "quill";
+            version = "0.0.0";
+            src = ./.;
+            nativeBuildInputs = [
+              pkgs.zig_0_17
+              pkgs.tree-sitter
+              pkgs.pkg-config
+            ];
+            buildInputs = libraries pkgs;
+            # the sandbox has no program to find it from, and quill gives it to what it builds
+            zigBuildFlags = [ "-Ddynamic-linker=${pkgs.stdenv.cc.bintools.dynamicLinker}" ];
+            meta.mainProgram = "quill";
+          };
+
           tree-sitter-quill = pkgs.tree-sitter.buildGrammar {
             language = "quill";
             version = grammarVersion;
@@ -57,15 +83,11 @@
               pkgs.raylib
               pkgs.pkg-config
             ];
-            # headers and library quill links against
-            buildInputs = [
-              pkgs.llvmPackages_22.llvm.dev
-              pkgs.llvmPackages_22.libclang.lib
-              pkgs.llvmPackages_22.lld.lib
-              pkgs.llvmPackages_22.lld.dev
-              pkgs.zstd
-              pkgs.zlib
-            ];
+            buildInputs = libraries pkgs;
+            # what `zig build` makes comes before an installed quill
+            shellHook = ''
+              export PATH="$PWD/zig-out/bin:$PATH"
+            '';
           };
         }
       );

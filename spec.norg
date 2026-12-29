@@ -1050,6 +1050,9 @@
      where the innermost call began. When a call succeeds, its saves pass to the call around it, minus
      any that call already has, whose older copy is the one an undo needs. So a long fallible loop logs
      each address it writes once, not once per pass.
+   - What a call writes to memory it created itself isn't saved either, since undoing the call frees it.
+     That's only known of the latest memory it created, and not of what an allocator written in Quill
+     gives out, which can be memory that was there before.
    - A function that lent its own locals out forgets them in the log when it returns, so no later undo
      writes into a frame that no longer exists.
    - The runtime records each allocation with the allocator that made it, and undo frees it there. A
@@ -1347,7 +1350,7 @@
   and codegen errors give a line and column; the checker's name the function, and will give a line and
   column too. A warning is written the same way, with `warning:`, and doesn't stop the build.
 
-* Building (partly built)
+* Building
   `quill build` runs the build that `build.qu` describes, which is a graph of calls:
 
   @code quill
@@ -1409,7 +1412,13 @@
     is an error before any node runs.
   - A program can make a `std.Build` of its own, and run it with `b.run(io, "goal")`, which is
     irrevocable since what its nodes do may be.
-  - Not built yet: testing programs as nodes, the cache, and packages.
+  - *The cache.* A node that only does `Build.files`, besides allocating and suspending, does the same
+    each time it's given the same, since it can only read files it's given. So it isn't run again: what
+    it returned and wrote is put back from `.quill-cache`. The key is the build program, the function,
+    its arguments and what's in the files it's given. What a node did is kept even if the build then
+    fails. Nodes that use a resource, or are given or return a nullable, an array or a union, run each
+    time.
+  - Not built yet: testing programs as nodes, the cache for compiled programs, and packages.
 
 * Examples
   `examples/raylib` draws bouncing balls with raylib. A window there is owned, a frame has states so it

@@ -65,7 +65,8 @@ pub extern fn LLVMRunPasses(*Module, passes: [*:0]const u8, *TargetMachine, *Pas
 pub extern fn LLVMGetErrorMessage(*Error) [*:0]u8;
 pub extern fn LLVMDisposeErrorMessage([*:0]u8) void;
 
-pub fn initialize_native_target() void {
+// Inline, since LLVM takes a function whose name starts with `llvm.` for one of its own
+pub inline fn initialize_native_target() void {
     const name = switch (builtin.cpu.arch) {
         .x86_64 => "X86",
         .aarch64 => "AArch64",
