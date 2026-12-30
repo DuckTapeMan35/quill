@@ -48,6 +48,9 @@ fn build_main(alloc: std.mem.Allocator, io: Io, path: []const u8, projects: []co
         };
         const dir = if (last) "" else p.dir;
         if (projects.len > 1) try builds.print(alloc, "    b.project(\"{f}\");\n", .{std.zig.fmtString(dir)});
+        for (p.options) |o| {
+            try builds.print(alloc, "    b.give(\"-D{s}={f}\");\n", .{ o.name, std.zig.fmtString(o.value) });
+        }
         try builds.print(alloc, "    {s}{s}.build(&mut b);\n", .{ if (fails) "try " else "", p.name });
     }
     var imports: std.ArrayList(u8) = .empty;

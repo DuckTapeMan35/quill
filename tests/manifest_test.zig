@@ -11,14 +11,18 @@ test "a `build.qu.ill` says where each dependency is" {
         \\.{
         \\    .dependencies = .{
         \\        .steps = .{ .path = "build" },
-        \\        .again = .{ .path = "../tests/build/." },
+        \\        .again = .{ .path = "../tests/build/.", .options = .{ .twice = true, .to = 0x10, .name = "a b" } },
         \\    },
         \\}
         \\
     );
     try std.testing.expectEqualDeep(&[_]quill.manifest.Dependency{
         .{ .name = "steps", .path = "tests/build" },
-        .{ .name = "again", .path = "tests/build" },
+        .{ .name = "again", .path = "tests/build", .options = &.{
+            .{ .name = "twice", .value = "true" },
+            .{ .name = "to", .value = "16" },
+            .{ .name = "name", .value = "a b" },
+        } },
     }, read.dependencies);
     try std.testing.expectEqual(0, (try quill.manifest.read(arena.allocator(), io, "tests")).dependencies.len);
 }
@@ -40,7 +44,7 @@ test "a `build.qu.ill` that can't be used says what's wrong and where" {
             .src = ".{\n    .dependencies = .{ .taylib = .{} },\n}",
             .why = "2:34: a dependency says where it is, like `.{ .path = \"../taylib\" }`",
         },
-        .{ .src = ".{ .dependencies = .{ .taylib = .{ .url = \"x\" } } }", .why = "1:36: a dependency has no `.url`, only `.path`" },
+        .{ .src = ".{ .dependencies = .{ .taylib = .{ .url = \"x\" } } }", .why = "1:36: a dependency has no `.url`, only `.path` and `.options`" },
         .{
             .src = ".{ .dependencies = .{ .taylib = .{ .path = 3 } } }",
             .why = "1:44: a dependency's `.path` is a string, like `\"../taylib\"`",
@@ -48,6 +52,10 @@ test "a `build.qu.ill` that can't be used says what's wrong and where" {
         .{
             .src = ".{ .dependencies = .{ .taylib = .{ .path = \"missing\" } } }",
             .why = "1:44: the dependency `taylib` should have a `build.qu` in `tests/missing`, but it can't be read",
+        },
+        .{
+            .src = ".{ .dependencies = .{ .taylib = .{ .path = \"build\", .options = .{ .gui = .no } } } }",
+            .why = "1:74: an option is `true`, `false`, a number or a string",
         },
         .{
             .src = ".{ .dependencies = .{ .a = .{ .path = \"build\" }, .a = .{ .path = \"build\" } } }",
@@ -100,4 +108,43 @@ test "a build has every project it depends on once, after what each needs" {
         "a project can't depend on itself: `{s}/egg` needs `{s}/chicken`, which needs `{s}/egg`",
         .{ at, at, at },
     ), circle[0]);
+}
+
+test "options go to the same dependency from all that need it, and the project being built has the last word" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const at = try std.fs.path.join(alloc, &.{ ".zig-cache/tmp", &tmp.sub_path });
+    const Says = struct { project: []const u8, src: []const u8 };
+    for ([_]Says{
+        .{ .project = "words", .src = ".{}" },
+        .{ .project = "a", .src = ".{ .dependencies = .{ .words = .{ .path = \"../words\", .options = .{ .n = 1, .x = 1 } } } }" },
+        .{ .project = "b", .src = ".{ .dependencies = .{ .words = .{ .path = \"../words\", .options = .{ .n = 1, .x = 2 } } } }" },
+        .{ .project = "unsaid", .src = ".{ .dependencies = .{ .a = .{ .path = \"../a\" }, .b = .{ .path = \"../b\" } } }" },
+        .{
+            .project = "said",
+            .src = ".{ .dependencies = .{ .a = .{ .path = \"../a\" }, .b = .{ .path = \"../b\" }," ++
+                " .words = .{ .path = \"../words\", .options = .{ .x = 3 } } } }",
+        },
+    }) |s| {
+        const dir = try tmp.dir.createDirPathOpen(io, s.project, .{});
+        defer dir.close(io);
+        try dir.writeFile(io, .{ .sub_path = "build.qu", .data = "" });
+        try dir.writeFile(io, .{ .sub_path = quill.manifest.file_name, .data = s.src });
+    }
+    const said = (try quill.manifest.projects(alloc, io, try std.fs.path.join(alloc, &.{ at, "said" }))).projects;
+    try std.testing.expectEqualStrings("words_build", said[0].name);
+    try std.testing.expectEqualDeep(&[_]quill.manifest.Option{
+        .{ .name = "x", .value = "3" },
+        .{ .name = "n", .value = "1" },
+    }, said[0].options);
+    const unsaid = (try quill.manifest.projects(alloc, io, try std.fs.path.join(alloc, &.{ at, "unsaid" }))).rejected;
+    try std.testing.expectEqual(1, unsaid.len);
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(
+        alloc,
+        "`{s}/words` is given `1` as its option `x` by `{s}/a`, and `2` by `{s}/b`: say which in `build.qu.ill`",
+        .{ at, at, at },
+    ), unsaid[0]);
 }

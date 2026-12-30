@@ -1418,8 +1418,12 @@
     directory of each one's `build.qu`: `.{ .dependencies = .{ .taylib = .{ .path = "../taylib" } } }`.
     It's one Quill value and no code, so what it says is known before `build.qu` is compiled.
     `quill fmt` formats it too. Each dependency's `build` runs before those that need it, on the same
-    build, with its paths from its own directory. Its goals, its options and the nodes that nothing else
-    needs are left out. A project can't depend on itself, even through others.
+    build, with its paths from its own directory. Its goals and the nodes that nothing else needs are left
+    out. A project can't depend on itself, even through others.
+  - `.taylib = .{ .path = "../taylib", .options = .{ .gui = false } }` gives a dependency the options its
+    `build` asks for, which can be `true`, `false`, numbers and strings. `-D` is only for the project
+    being built. Projects that give the same dependency different values for one are refused, unless the
+    one being built says which.
   - `quill build game --mode fast` compiles the build's programs in that mode. What `build.qu`
     describes is itself always built in `debug`.
   - *Options.* `quill build -Dplayers=2` gives the build an option, which `build.qu` asks for by name:

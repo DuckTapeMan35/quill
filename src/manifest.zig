@@ -9,7 +9,10 @@ const Io = std.Io;
 pub const file_name = "build.qu.ill";
 
 // A project whose `build.qu` says which packages it has. `path` is its directory.
-pub const Dependency = struct { name: []const u8, path: []const u8 };
+pub const Dependency = struct { name: []const u8, path: []const u8, options: []const Option = &.{} };
+
+// What `-Dname=value` gives the project being built
+pub const Option = struct { name: []const u8, value: []const u8 };
 
 pub const Manifest = union(enum) {
     dependencies: []const Dependency,
@@ -40,7 +43,7 @@ pub fn read_source(arena: Allocator, io: Io, dir: []const u8, src: []const u8) !
 }
 
 // Part of a build: `name` is what its `build.qu` is imported by, and `dir` where it is
-pub const Project = struct { name: []const u8, dir: []const u8 };
+pub const Project = struct { name: []const u8, dir: []const u8, options: []const Option = &.{} };
 
 pub const Projects = union(enum) {
     projects: []const Project,
@@ -51,6 +54,7 @@ pub const Projects = union(enum) {
 pub fn projects(arena: Allocator, io: Io, dir: []const u8) !Projects {
     var w: Walk = .{ .arena = arena, .io = io };
     try w.visit("project", try std.fs.path.resolve(arena, &.{dir}));
+    for (w.found.items) |*p| p.options = try w.options(p.dir);
     if (w.problems.items.len > 0) return .{ .rejected = w.problems.items };
     return .{ .projects = w.found.items };
 }
@@ -61,7 +65,31 @@ const Walk = struct {
     found: std.ArrayList(Project) = .empty,
     within: std.ArrayList([]const u8) = .empty, // the projects this one was reached through
     names: std.StringHashMapUnmanaged(void) = .empty,
+    given: std.ArrayList(struct { by: []const u8, to: []const u8, option: Option }) = .empty,
     problems: std.ArrayList([]const u8) = .empty,
+
+    // What the project in `dir` is given by all that depend on it, which have to agree, unless the one being
+    // built says. That's the first in `given`, and the last in `found`.
+    fn options(w: *Walk, dir: []const u8) ![]const Option {
+        const built = w.found.items[w.found.items.len - 1].dir;
+        var out: std.ArrayList(Option) = .empty;
+        for (w.given.items, 0..) |g, i| {
+            if (!std.mem.eql(u8, g.to, dir)) continue;
+            const first = for (w.given.items[0..i]) |other| {
+                if (std.mem.eql(u8, other.to, dir) and std.mem.eql(u8, other.option.name, g.option.name)) break other;
+            } else {
+                try out.append(w.arena, g.option);
+                continue;
+            };
+            if (std.mem.eql(u8, first.by, built) or std.mem.eql(u8, first.option.value, g.option.value)) continue;
+            try w.problems.append(w.arena, try std.fmt.allocPrint(
+                w.arena,
+                "`{s}` is given `{s}` as its option `{s}` by `{s}`, and `{s}` by `{s}`: say which in `{s}`",
+                .{ dir, first.option.value, g.option.name, first.by, g.option.value, g.by, file_name },
+            ));
+        }
+        return out.items;
+    }
 
     fn visit(w: *Walk, name: []const u8, dir: []const u8) !void {
         for (w.found.items) |p| if (std.mem.eql(u8, p.dir, dir)) return;
@@ -79,6 +107,10 @@ const Walk = struct {
             .rejected => |problems| return w.problems.appendSlice(w.arena, problems),
         };
         try w.within.append(w.arena, dir);
+        for (dependencies) |d| for (d.options) |o| try w.given.append(
+            w.arena,
+            .{ .by = dir, .to = d.path, .option = o },
+        );
         for (dependencies) |d| try w.visit(try std.fmt.allocPrint(w.arena, "{s}_build", .{d.name}), d.path);
         _ = w.within.pop();
         var unique = name;
@@ -117,10 +149,11 @@ const Reader = struct {
         const usage = "a dependency says where it is, like `.{ .path = \"../taylib\" }`";
         const already = r.problems.items.len;
         var given: ?Field = null;
+        var options: []const Option = &.{};
         for (try r.fields(d.value, usage)) |field| {
-            if (std.mem.eql(u8, field.name, "path")) given = field else {
-                try r.problem(field.node, try r.print("a dependency has no `.{s}`, only `.path`", .{field.name}));
-            }
+            if (std.mem.eql(u8, field.name, "path")) given = field else if (std.mem.eql(u8, field.name, "options")) {
+                options = try r.options_in(field.value);
+            } else try r.problem(field.node, try r.print("a dependency has no `.{s}`, only `.path` and `.options`", .{field.name}));
         }
         if (r.problems.items.len > already) return;
         const field = given orelse return r.problem(d.value, usage);
@@ -132,7 +165,27 @@ const Reader = struct {
             field.value,
             try r.print("the dependency `{s}` should have a `build.qu` in `{s}`, but it can't be read", .{ d.name, path }),
         );
-        try r.dependencies.append(r.arena, .{ .name = d.name, .path = path });
+        try r.dependencies.append(r.arena, .{ .name = d.name, .path = path, .options = options });
+    }
+
+    fn options_in(r: *Reader, node: ts.Node) ![]const Option {
+        var out: std.ArrayList(Option) = .empty;
+        for (try r.fields(node, "options are given by name, like `.{ .gui = false }`")) |o| {
+            const written = r.text(o.value);
+            const value = if (is(o.value, "string"))
+                try syntax.unescape(r.arena, written)
+            else if (is(o.value, "boolean"))
+                written
+            else if (std.fmt.parseInt(i64, written, 0)) |n| try r.print("{d}", .{n}) else |_| null;
+            try out.append(r.arena, .{
+                .name = o.name,
+                .value = value orelse {
+                    try r.problem(o.value, "an option is `true`, `false`, a number or a string");
+                    continue;
+                },
+            });
+        }
+        return out.items;
     }
 
     const Field = struct { name: []const u8, node: ts.Node, value: ts.Node };

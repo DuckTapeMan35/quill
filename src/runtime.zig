@@ -1930,6 +1930,7 @@ const Build = struct {
     packages: std.ArrayList([:0]u8) = .empty, // each as the compiler is given it: `name=root`
     imports: std.ArrayList(Import) = .empty,
     options: std.ArrayList(Option) = .empty,
+    given: std.ArrayList(Given) = .empty,
     // Whose `build` is running: where the dependency is, or nowhere for the project being built
     dir: []const u8 = "",
     answer: struct { number: i64 = 0, text: graph.Text = .of("") } = .{},
@@ -2026,6 +2027,7 @@ const Build = struct {
         b.packages.deinit(gpa);
         b.imports.deinit(gpa);
         b.options.deinit(gpa);
+        b.given.deinit(gpa);
         b.arena.deinit();
         gpa.destroy(b);
     }
@@ -2048,8 +2050,11 @@ fn check_target(b: *Build, target: i64) void {
     if (target < 0 and -1 - target >= b.packages.items.len) @panic("a build was told about a package of another");
 }
 
-// One the build has asked for, and what's wrong with what it's given
-const Option = struct { name: []u8, about: []u8, wrong: ?[]const u8 = null, given: []const u8 = "" };
+// One that the project in `dir` has asked for, and what's wrong with what it's given
+const Option = struct { dir: []const u8, name: []u8, about: []u8, wrong: ?[]const u8 = null, given: []const u8 = "" };
+
+// `-Dgui=true`, for the project in `dir`
+const Given = struct { dir: []const u8, text: []const u8 };
 
 const BuildFile = struct { path: []u8, written: bool = false };
 
@@ -2085,6 +2090,8 @@ export fn quill_build_open(asked: bool) *Build {
     const b = gpa.create(Build) catch out_of_memory();
     b.* = .{ .asked = asked };
     if (asked and command_line.len == 0) read_command_line();
+    var i: usize = first_option;
+    while (asked) : (i += 1) b.given.append(gpa, .{ .dir = "", .text = argument(i) orelse break }) catch out_of_memory();
     if (marks.items.len > 0) log(.{ .began = b });
     return b;
 }
@@ -2173,6 +2180,10 @@ export fn quill_build_import(b: *Build, into: i64, package: i64) void {
 // What's said of the build from here on is what the project in `dir` says
 export fn quill_build_project(b: *Build, dir: [*]const u8, len: usize) void {
     b.dir = dir[0..len];
+}
+
+export fn quill_build_give(b: *Build, option: [*]const u8, len: usize) void {
+    b.given.append(gpa, .{ .dir = b.dir, .text = option[0..len] }) catch out_of_memory();
 }
 
 // `path` as a project in `dir` means it
@@ -2270,18 +2281,16 @@ const first_option = 4;
 
 // Asks for an option: whether it was given, and is what's asked for. It's kept in `b.answer`.
 export fn quill_build_option(b: *Build, kind: u8, name: [*]const u8, len: usize, about: [*]const u8, about_len: usize) bool {
-    if (b.dir.len > 0) return false; // they're the project's own
     b.grow();
     var o: Option = .{
+        .dir = b.dir,
         .name = gpa.dupe(u8, name[0..len]) catch out_of_memory(),
         .about = gpa.dupe(u8, about[0..about_len]) catch out_of_memory(),
     };
     defer b.options.append(gpa, o) catch out_of_memory();
-    if (!b.asked) return false;
     var value: ?[]const u8 = null;
-    var i: usize = first_option;
-    while (argument(i)) |a| : (i += 1) if (std.mem.eql(u8, option_name(a), o.name)) {
-        value = a["-D".len + len ..];
+    for (b.given.items) |g| if (std.mem.eql(u8, g.dir, b.dir) and std.mem.eql(u8, option_name(g.text), o.name)) {
+        value = g.text["-D".len + len ..];
     };
     const given = value orelse return false;
     const text = if (given.len > 0) given[1..] else "";
@@ -2323,20 +2332,27 @@ fn option_name(given: []const u8) []const u8 {
 fn options_fit(b: *Build) bool {
     var fit = true;
     for (b.options.items) |o| if (o.wrong) |wrong| {
-        if (o.given.len == 0) {
+        fit = false;
+        if (o.dir.len > 0) {
+            say("error: the option `{s}` of `{s}` {s}, but it's given `{s}`\n", .{ o.name, o.dir, wrong, o.given });
+        } else if (o.given.len == 0) {
             say("error: the option `{s}` {s}: write `-D{s}=...`\n", .{ o.name, wrong, o.name });
         } else say("error: the option `{s}` {s}, but it's given `{s}`\n", .{ o.name, wrong, o.given });
-        fit = false;
     };
-    var i: usize = first_option;
-    while (argument(i)) |a| : (i += 1) {
+    for (b.given.items) |g| {
+        var others = false;
         const known = for (b.options.items) |o| {
-            if (std.mem.eql(u8, o.name, option_name(a))) break true;
+            if (!std.mem.eql(u8, o.dir, g.dir)) continue;
+            if (std.mem.eql(u8, o.name, option_name(g.text))) break true;
+            others = true;
         } else false;
         if (known) continue;
         fit = false;
-        say("error: the build has no option `{s}`{s}\n", .{ option_name(a), if (b.options.items.len > 0) ". It has:" else "" });
-        for (b.options.items) |o| say("  -D{s}  {s}\n", .{ o.name, o.about });
+        if (g.dir.len > 0) say("error: `{s}`", .{g.dir}) else say("error: the build", .{});
+        say(" has no option `{s}`{s}\n", .{ option_name(g.text), if (others) ". It has:" else "" });
+        for (b.options.items) |o| {
+            if (std.mem.eql(u8, o.dir, g.dir)) say("  -D{s}  {s}\n", .{ o.name, o.about });
+        }
     }
     return fit;
 }

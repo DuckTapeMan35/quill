@@ -568,7 +568,11 @@ test "a build runs the builds of its dependencies, but not what only they ask fo
         .{ .sources = &.{.{ "/game/build.qu.ill", ".{ .needs = .{} }\n" }}, .stderr = "build.qu.ill:1:4: a `build.qu.ill` has no `.needs`, only `.dependencies`\n" },
     }) |step| {
         for (step.sources) |s| {
-            try cwd.writeFile(io, .{ .sub_path = try std.mem.concat(alloc, u8, &.{ path, s[0] }), .data = s[1] });
+            try cwd.writeFile(io, .{ .sub_path = try std.mem.concat(
+                alloc,
+                u8,
+                &.{ path, s[0] },
+            ), .data = s[1] });
         }
         // What was written just before it's compiled isn't kept
         try io.sleep(.fromMilliseconds(50), .awake);
@@ -579,5 +583,67 @@ test "a build runs the builds of its dependencies, but not what only they ask fo
         try std.testing.expectEqualStrings(step.stderr, built.stderr);
         try cwd.access(io, path ++ "/game/quill-out/game", .{});
         try std.testing.expectError(error.FileNotFound, cwd.access(io, path ++ "/game/quill-out/words", .{}));
+    }
+}
+
+test "a dependency is given the options that `build.qu.ill` says" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const path = ".zig-cache/quill-run/dependency_options";
+    const cwd = std.Io.Dir.cwd();
+    try cwd.deleteTree(io, path);
+    try cwd.createDirPath(io, path ++ "/game");
+    try cwd.createDirPath(io, path ++ "/words");
+    try cwd.writeFile(io, .{ .sub_path = path ++ "/words/build.qu", .data =
+        \\std = @import("std");
+        \\
+        \\pub fn build(b: &mut std.Build) -> !void {
+        \\    if (b.flag("loud", "shout them") orelse false) {
+        \\        return error.Loud;
+        \\    }
+        \\    if ((b.number("count", "how many") orelse 4) != 4) {
+        \\        return error.Count;
+        \\    }
+        \\    if ((b.text("first", "the first one") orelse "one").len != 3) {
+        \\        return error.First;
+        \\    }
+        \\}
+        \\
+    });
+    try cwd.writeFile(io, .{ .sub_path = path ++ "/game/build.qu", .data = "std = @import(\"std\");\n\npub fn build(b: &mut std.Build) -> void {}\n" });
+    const has =
+        \\ It has:
+        \\  -Dloud  shout them
+        \\  -Dcount  how many
+        \\  -Dfirst  the first one
+        \\
+    ;
+    const Case = struct { options: []const u8, exit: u8, stderr: []const u8 = "" };
+    for ([_]Case{
+        .{ .options = "", .exit = 0 },
+        .{ .options = ".loud = false, .count = 0b1_00, .first = \"\\\"a\\\"\"", .exit = 0 },
+        .{ .options = ".loud = true", .exit = 1 },
+        .{ .options = ".count = -4", .exit = 1 },
+        .{ .options = ".first = \"three\"", .exit = 1 },
+        .{
+            .options = ".loud = 3, .count = \"x\"",
+            .exit = 1,
+            .stderr =
+            \\error: the option `loud` of `../words` takes `true` or `false`, but it's given `3`
+            \\error: the option `count` of `../words` takes a number, but it's given `x`
+            \\
+            ,
+        },
+        .{ .options = ".last = 1", .exit = 1, .stderr = "error: `../words` has no option `last`." ++ has },
+    }) |case| {
+        const src = try std.fmt.allocPrint(alloc, ".{{ .dependencies = .{{ .words = .{{ .path = \"../words\", .options = .{{ {s} }} }} }} }}\n", .{case.options});
+        try cwd.writeFile(io, .{ .sub_path = path ++ "/game/build.qu.ill", .data = src });
+        const built = try std.process.run(alloc, io, .{
+            .argv = &.{ "../../../../zig-out/bin/quill", "build" },
+            .cwd = .{ .path = path ++ "/game" },
+        });
+        try std.testing.expectEqualStrings(case.stderr, built.stderr);
+        try std.testing.expectEqual(case.exit, built.term.exited);
     }
 }
