@@ -623,9 +623,9 @@ test "a dependency is given the options that `build.qu.ill` says" {
     for ([_]Case{
         .{ .options = "", .exit = 0 },
         .{ .options = ".loud = false, .count = 0b1_00, .first = \"\\\"a\\\"\"", .exit = 0 },
-        .{ .options = ".loud = true", .exit = 1 },
-        .{ .options = ".count = -4", .exit = 1 },
-        .{ .options = ".first = \"three\"", .exit = 1 },
+        .{ .options = ".loud = true", .exit = 1, .stderr = "error: `../words/build.qu` failed: Loud\n" },
+        .{ .options = ".count = -4", .exit = 1, .stderr = "error: `../words/build.qu` failed: Count\n" },
+        .{ .options = ".first = \"three\"", .exit = 1, .stderr = "error: `../words/build.qu` failed: First\n" },
         .{
             .options = ".loud = 3, .count = \"x\"",
             .exit = 1,

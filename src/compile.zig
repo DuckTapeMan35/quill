@@ -47,7 +47,7 @@ fn build_main(alloc: std.mem.Allocator, io: Io, path: []const u8, projects: []co
             return .{ .problem = try std.fmt.allocPrint(alloc, "`{s}` {s}", .{ file, needs_build }) };
         };
         const dir = if (last) "" else p.dir;
-        if (projects.len > 1) try builds.print(alloc, "    b.project(\"{f}\");\n", .{std.zig.fmtString(dir)});
+        try builds.print(alloc, "    b.project(\"{f}\");\n", .{std.zig.fmtString(dir)});
         for (p.options) |o| {
             try builds.print(alloc, "    b.give(\"-D{s}={f}\");\n", .{ o.name, std.zig.fmtString(o.value) });
         }
@@ -59,10 +59,14 @@ fn build_main(alloc: std.mem.Allocator, io: Io, path: []const u8, projects: []co
         \\std = @import("std");
         \\project = @import("{s}");
         \\{s}
-        \\fn main(io: std.io.Io) -> $void: [suspends, std.heap.allocates] {{
+        \\fn main(io: std.io.Io) -> $i64: [suspends, std.heap.allocates] {{
         \\    b: ~std.Build = std.Build.init_asked();
-        \\{s}    try b.run_asked(io);
+        \\{s}    code: i64 = 0;
+        \\    b.run_asked(io) catch {{
+        \\        code = 1;
+        \\    }};
         \\    b.deinit();
+        \\    return code;
         \\}}
         \\
     , .{ std.fs.path.basename(path), imports.items, builds.items }) };

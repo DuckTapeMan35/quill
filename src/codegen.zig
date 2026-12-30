@@ -96,6 +96,8 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Pro
         else => {},
     };
     try g.node_calls();
+    const names = try g.constant_texts(g.errors.keys());
+    try g.strings.appendSlice(arena, try g.print("@\"quill.errors\" = private unnamed_addr constant {s}\n", .{names}));
     try g.entry_point();
     try g.out.appendSlice(arena, g.strings.items);
     return .{ .ir = g.out.items, .diagnostics = g.diagnostics.items, .coroutines = g.coroutines };
@@ -123,6 +125,7 @@ const runtime_decls =
     \\declare void @quill_undo(i64)
     \\declare void @quill_forget(ptr, i64)
     \\declare void @quill_exit()
+    \\declare void @quill_main_failed(ptr, i16)
     \\declare ptr @quill_heap()
     \\declare ptr @quill_create(ptr, i64, i64)
     \\declare void @quill_destroy(ptr, ptr, i64, i64)
@@ -1720,8 +1723,10 @@ const Gen = struct {
             const e = if (t == .void) "%r" else "%e";
             if (t != .void) try g.out.appendSlice(g.arena, try g.print("  %e = extractvalue {s} %r, 1\n", .{ret}));
             try g.out.appendSlice(g.arena, try g.print(
-                "  %failed = icmp ne i16 {s}, 0\n  %code = select i1 %failed, i32 1, i32 {s}\n",
-                .{ e, code },
+                "  %failed = icmp ne i16 {s}, 0\n  br i1 %failed, label %fails, label %exits\n" ++
+                    "fails:\n  call void @quill_main_failed(ptr @\"quill.errors\", i16 {s})\n  br label %exits\n" ++
+                    "exits:\n  %code = select i1 %failed, i32 1, i32 {s}\n",
+                .{ e, e, code },
             ));
             code = "%code";
         }
@@ -3894,8 +3899,6 @@ const Gen = struct {
             try g.node_call(runs, call_made);
             try g.async_wrapper(runs);
         }
-        const names = try g.constant_texts(g.errors.keys());
-        try g.strings.appendSlice(g.arena, try g.print("@\"quill.errors\" = private unnamed_addr constant {s}\n", .{names}));
     }
 
     fn node_call(g: *Gen, runs: *const FnDecl, call_made: NodeCall) Allocator.Error!void {

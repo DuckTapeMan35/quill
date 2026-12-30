@@ -1077,7 +1077,8 @@
      With no `else`, nothing else can arrive, since the checker made sure of it. `return e;` returns
      the code.
    - `main` takes an `Allocator`, a `std.io.Io`, both or nothing, and returns `void` or an integer,
-     which is the exit code. A `main` that fails exits with 1.
+     which is the exit code. A `main` that fails says so on standard error, like `error: NotFound`, and
+     exits with 1.
    - A suspending function is an LLVM coroutine. Called, it runs until it ends or waits, and gives its
      caller its frame; what it returns goes where the caller says. A caller whose call is still waiting
      waits too, and is resumed once that call ends. The runtime resumes a call that waits on its own
