@@ -166,10 +166,10 @@ test "a package is refused when its name or its root can't be used" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const Package = quill.modules.Package;
-    const shapes: Package = .{ .name = "shapes", .root = "tests/packages/shapes/shapes.qu" };
+    const Given = quill.modules.Given;
+    const shapes: Given = .{ .name = "shapes", .root = "tests/packages/shapes/shapes.qu" };
     const uses = "shapes = @import(\"shapes\");\n";
-    const Refused = struct { src: []const u8 = uses, packages: []const Package, why: []const u8 };
+    const Refused = struct { src: []const u8 = uses, packages: []const Given, why: []const u8 };
     for ([_]Refused{
         .{ .packages = &.{}, .why = "game.qu:1:1: no package here is named `shapes`, and a file is imported by its path, like `@import(\"shapes.qu\")`" },
         .{
@@ -184,6 +184,15 @@ test "a package is refused when its name or its root can't be used" {
         .{
             .packages = &.{ shapes, .{ .name = "shapes", .root = "other.qu" } },
             .why = "two packages are named `shapes`: `tests/packages/shapes/shapes.qu` and `other.qu`",
+        },
+        .{
+            .packages = &.{.{ .into = "paint", .name = "shapes", .root = shapes.root }},
+            .why = "`shapes` is given to `paint`, which isn't a package here",
+        },
+        // Given to `paint`, but not to the program
+        .{
+            .packages = &.{ .{ .name = "paint", .root = "paint.qu" }, .{ .into = "paint", .name = "shapes", .root = shapes.root } },
+            .why = "game.qu:1:1: no package here is named `shapes`, and a file is imported by its path, like `@import(\"shapes.qu\")`",
         },
         .{
             .packages = &.{.{ .name = "std", .root = "other.qu" }},
@@ -222,6 +231,7 @@ test "the standard library and every test program are formatted" {
         "tests/warnings",
         "tests/packages",
         "tests/packages/shapes",
+        "tests/packages/paint",
     };
     for (dirs) |dir| {
         for (try qu_files(alloc, dir)) |f| {

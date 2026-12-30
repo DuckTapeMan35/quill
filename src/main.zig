@@ -4,7 +4,7 @@ const quill = @import("quill");
 
 const usage =
     \\usage: quill <command> <file> [--mode debug|safe|fast] [-o file] [-I dir] [-L dir] [-l library]
-    \\             [--package name=file]
+    \\             [--package [into:]name=file]
     \\       quill build [goal] [--mode debug|safe|fast] [-Dname=value]
     \\       quill fmt [--check] <file>...
     \\
@@ -18,7 +18,8 @@ const usage =
     \\         safe   optimized, and still panics
     \\         fast   optimized, and integers that overflow wrap
     \\  --inputs      list the files the program is made from in this file, when it has no warnings
-    \\  --package     have `@import("name")` be the package whose root is this file
+    \\  --package     have `@import("name")` be the package whose root is this file, in the program or in
+    \\                the package `into`
     \\  -o            where to put the executable
     \\  -D            give the build an option, which `build.qu` asks for
     \\  -I            look for `@cInclude`d headers in this directory too
@@ -35,7 +36,7 @@ const Flags = struct {
     mode: quill.compile.Mode = .debug,
     out: ?[]const u8 = null,
     inputs: ?[]const u8 = null,
-    packages: std.ArrayList(quill.modules.Package) = .empty,
+    packages: std.ArrayList(quill.modules.Given) = .empty,
     options: std.ArrayList([]const u8) = .empty, // each as it's given: `-Dname=value`
 };
 
@@ -75,8 +76,9 @@ fn main_impl(init: std.process.Init) !void {
         if (std.mem.eql(u8, arg, "--package")) {
             i += 1;
             if (i == args.len) break;
-            const name, const root = std.mem.cutScalar(u8, args[i], '=') orelse break;
-            try flags.packages.append(alloc, .{ .name = name, .root = root });
+            const whose, const root = std.mem.cutScalar(u8, args[i], '=') orelse break;
+            const into, const name = std.mem.cutScalar(u8, whose, ':') orelse .{ "", whose };
+            try flags.packages.append(alloc, .{ .into = into, .name = name, .root = root });
             continue;
         }
         if (std.mem.startsWith(u8, arg, "-D")) {

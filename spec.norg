@@ -186,7 +186,9 @@
     anywhere. No file of the program can be named `std` or `std.something`.
   - `quill build game.qu --package shapes=../shapes/shapes.qu` gives the program a package, named from
     the directory of its root file. The program's files import it with `@import("shapes")`, and no file
-    of the program can be named `shapes` or `shapes.something`. A package doesn't see the others.
+    of the program can be named `shapes` or `shapes.something`. `--package paint:shapes=...` gives it to
+    the package `paint` instead: each sees only what it's given. Given to both, it's one package, whose
+    types are the same in each. Two packages of one name can't be in the same program.
   - It's split by what it does, and says so with effects a program is held to like its own:
   - `std.io.print`, `print_int` and `print_float` write to standard output and do `std.io.stdout`;
     `std.io.eprint` writes to standard error and does `std.io.stderr`.
@@ -1406,10 +1408,12 @@
     be a file that another node of the same build writes. The node gives a `Build.Executable`,
     whose `file` is the program.
   - `b.link_library(game, "raylib")` links it with a C library, and `b.library_path` and
-    `b.include_path` say where else to look for libraries and headers. They take only programs.
+    `b.include_path` say where else to look for libraries and headers. Said of a package, they hold for
+    every program that can reach it.
   - *Packages.* `b.import(game, b.package("shapes", "../shapes/shapes.qu"))` lets a program's files
-    import a package by that name, which is its root file and the others in its directory. Only the
-    programs a package is given to see it, so changing it compiles only those again.
+    import a package by that name, which is its root file and the others in its directory. A package is
+    given to another the same way: `b.import(paint, shapes)`. Only what a package is given to sees it, so
+    changing it compiles only the programs that can reach it.
   - `quill build game --mode fast` compiles the build's programs in that mode. What `build.qu`
     describes is itself always built in `debug`.
   - *Options.* `quill build -Dplayers=2` gives the build an option, which `build.qu` asks for by name:

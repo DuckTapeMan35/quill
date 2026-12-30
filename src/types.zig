@@ -1302,6 +1302,7 @@ const System = struct {
             const w = want orelse continue;
             if (node_type(got)) |gives| {
                 if (w.is("std.Build.AnyNode")) continue;
+                if (w.is("std.Build.AnyTarget") and std.mem.eql(u8, gives, "std.Build.Executable")) continue;
                 if (f.builtin) |b| if (b == .node) {
                     if (!std.mem.eql(u8, gives, w.base())) try s.report(
                         try s.print("`{s}` takes `{f}` as `{s}`, but the node it's given returns `{s}`", .{ called, w, param.name, gives }),
@@ -1310,6 +1311,7 @@ const System = struct {
                     continue;
                 };
             }
+            if (w.is("std.Build.AnyTarget") and got.is("std.Build.Package")) continue;
             if (got.is_null() or got.nullable) {
                 if (!w.accepts(.{ .name = "null" })) try s.report(
                     try s.print("`{s}` takes `{s}`, which can't be null, but it's given `{f}`", .{ called, param.name, got }),

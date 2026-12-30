@@ -213,7 +213,7 @@ test "a `build.qu` becomes a program that runs the goal it's given" {
         .{
             .goal = "other",
             .stdout = "",
-            .stderr = "error: the build has no goal `other`: it has `default`, `count`, `quill`, `program`, `broken`, `c`, `game`, `overflows`\n",
+            .stderr = "error: the build has no goal `other`: it has `default`, `count`, `quill`, `program`, `broken`, `c`, `game`, `studio`, `overflows`\n",
             .code = 1,
         },
     };
@@ -501,19 +501,28 @@ test "a program imports the packages it's given" {
     try std.testing.expectEqualStrings("36 3", result.stdout);
 }
 
-test "a build gives a program its packages" {
+test "a build gives programs and packages the packages they import" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
     const dir = ".zig-cache/quill-run/given_packages";
-    try std.Io.Dir.cwd().createDirPath(io, dir);
+    const here = std.Io.Dir.cwd();
+    try here.createDirPath(io, dir ++ "/lib");
+    try here.copyFile(config.abi_lib, here, dir ++ "/lib/libabi.a", io, .{});
     const built = try quill.compile.compile(alloc, io, tools, "tests/build/build.qu", dir ++ "/build", .{ .describes = true });
     try std.testing.expectEqual(.built, std.meta.activeTag(built));
-    const compiled = try std.process.run(alloc, io, .{
-        .argv = &.{ "./build", "game", "../../../zig-out/bin/quill" },
-        .cwd = .{ .path = dir },
-    });
-    try std.testing.expectEqualStrings("", compiled.stderr);
-    const game = try std.process.run(alloc, io, .{ .argv = &.{dir ++ "/quill-out/bin/game"} });
-    try std.testing.expectEqualStrings("36 3", game.stdout);
+    const Case = struct { goal: []const u8, stdout: []const u8 };
+    for ([_]Case{
+        .{ .goal = "game", .stdout = "36 3" },
+        .{ .goal = "studio", .stdout = "25" },
+    }) |case| {
+        const compiled = try std.process.run(alloc, io, .{
+            .argv = &.{ "./build", case.goal, "../../../zig-out/bin/quill" },
+            .cwd = .{ .path = dir },
+        });
+        try std.testing.expectEqualStrings("", compiled.stderr);
+        const program = try std.fs.path.join(alloc, &.{ dir, "quill-out/bin", case.goal });
+        const result = try std.process.run(alloc, io, .{ .argv = &.{program} });
+        try std.testing.expectEqualStrings(case.stdout, result.stdout);
+    }
 }

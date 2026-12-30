@@ -2029,11 +2029,22 @@ const Build = struct {
     }
 };
 
-// What the compiler is run with for a program: `-lraylib`
-const Flag = struct { node: usize, text: [:0]u8 };
+// What the compiler is run with for a program, or for those that import a package: `-lraylib`
+const Flag = struct { target: i64, text: [:0]u8 };
 
-// A program, and a package it can import
-const Import = struct { node: usize, package: usize };
+// A program or a package, and a package it can import
+const Import = struct { into: i64, package: i64 };
+
+// A target is the node that compiles a program, or a package: -1 is the first, -2 the second
+fn package_at(b: *Build, target: i64) ?[:0]const u8 {
+    if (target >= 0) return null;
+    return b.packages.items[@intCast(-1 - target)];
+}
+
+fn check_target(b: *Build, target: i64) void {
+    if (target >= 0 and target >= b.nodes.items.len) @panic("a build was told about a node of another");
+    if (target < 0 and -1 - target >= b.packages.items.len) @panic("a build was told about a package of another");
+}
 
 // One the build has asked for, and what's wrong with what it's given
 const Option = struct { name: []u8, about: []u8, wrong: ?[]const u8 = null, given: []const u8 = "" };
@@ -2120,31 +2131,56 @@ export fn quill_build_goal(b: *Build, name: [*]const u8, len: usize, node: usize
     b.goals.append(gpa, .{ .name = gpa.dupe(u8, name[0..len]) catch out_of_memory(), .node = node }) catch out_of_memory();
 }
 
-export fn quill_build_flag(b: *Build, node: usize, kind: u8, value: [*]const u8, len: usize) void {
-    if (node >= b.nodes.items.len) @panic("a build was told about a node of another");
+export fn quill_build_flag(b: *Build, target: i64, kind: u8, value: [*]const u8, len: usize) void {
+    check_target(b, target);
     b.grow();
     const text = std.fmt.allocPrintSentinel(gpa, "-{c}{s}", .{ kind, value[0..len] }, 0) catch out_of_memory();
-    b.flags.append(gpa, .{ .node = node, .text = text }) catch out_of_memory();
+    b.flags.append(gpa, .{ .target = target, .text = text }) catch out_of_memory();
 }
 
 // The same one each time it's asked for
-export fn quill_build_package(b: *Build, name: [*]const u8, len: usize, root: [*]const u8, root_len: usize) usize {
+export fn quill_build_package(b: *Build, name: [*]const u8, len: usize, root: [*]const u8, root_len: usize) i64 {
     const text = std.fmt.allocPrintSentinel(gpa, "{s}={s}", .{ name[0..len], root[0..root_len] }, 0) catch out_of_memory();
     for (b.packages.items, 0..) |p, i| if (std.mem.eql(u8, p, text)) {
         gpa.free(text);
-        return i;
+        return -1 - @as(i64, @intCast(i));
     };
     b.grow();
     b.packages.append(gpa, text) catch out_of_memory();
-    return b.packages.items.len - 1;
+    return -@as(i64, @intCast(b.packages.items.len));
 }
 
-export fn quill_build_import(b: *Build, node: usize, package: usize) void {
-    if (node >= b.nodes.items.len) @panic("a build was told about a node of another");
-    if (package >= b.packages.items.len) @panic("a build was told about a package of another");
-    for (b.imports.items) |i| if (i.node == node and i.package == package) return;
+export fn quill_build_import(b: *Build, into: i64, package: i64) void {
+    check_target(b, into);
+    check_target(b, package);
+    for (b.imports.items) |i| if (i.into == into and i.package == package) return;
     b.grow();
-    b.imports.append(gpa, .{ .node = node, .package = package }) catch out_of_memory();
+    b.imports.append(gpa, .{ .into = into, .package = package }) catch out_of_memory();
+}
+
+// Adds what the compiler is told for a program, about itself and each package it can reach. `made` holds
+// what has to be freed after.
+fn target_flags(b: *Build, program: i64, args: *std.ArrayList([:0]const u8), made: *std.ArrayList([:0]u8)) void {
+    var reached: std.ArrayList(i64) = .empty;
+    defer reached.deinit(gpa);
+    reached.append(gpa, program) catch out_of_memory();
+    var at: usize = 0;
+    while (at < reached.items.len) : (at += 1) {
+        const target = reached.items[at];
+        for (b.flags.items) |f| if (f.target == target) args.append(gpa, f.text) catch out_of_memory();
+        for (b.imports.items) |i| {
+            if (i.into != target) continue;
+            const given = package_at(b, i.package).?;
+            const text = if (package_at(b, target)) |into| text: {
+                const name = into[0..std.mem.findScalar(u8, into, '=').?];
+                const text = std.fmt.allocPrintSentinel(gpa, "{s}:{s}", .{ name, given }, 0) catch out_of_memory();
+                made.append(gpa, text) catch out_of_memory();
+                break :text text;
+            } else given;
+            args.appendSlice(gpa, &.{ "--package", text }) catch out_of_memory();
+            if (std.mem.findScalar(i64, reached.items, i.package) == null) reached.append(gpa, i.package) catch out_of_memory();
+        }
+    }
 }
 
 export fn quill_build_file(b: *Build, path: [*]const u8, len: usize) usize {
@@ -2645,10 +2681,12 @@ export fn quill_task_compile(t: *Task, name: [*]const u8, len: usize, root: [*]c
         "--mode",
         (if (t.build.asked) argument(3) else null) orelse "debug",
     }) catch out_of_memory();
-    for (t.build.flags.items) |f| if (f.node == t.node.index) args.append(gpa, f.text) catch out_of_memory();
-    for (t.build.imports.items) |i| if (i.node == t.node.index) {
-        args.appendSlice(gpa, &.{ "--package", t.build.packages.items[i.package] }) catch out_of_memory();
-    };
+    var made: std.ArrayList([:0]u8) = .empty;
+    defer {
+        for (made.items) |text| gpa.free(text);
+        made.deinit(gpa);
+    }
+    target_flags(t.build, @intCast(t.node.index), &args, &made);
     const how = if (t.build.program != null) compiled_how(args.items) else null;
     if (how) |h| if (kept_program(&h)) |bytes| {
         defer gpa.free(bytes);

@@ -3608,7 +3608,9 @@ const Gen = struct {
                 break :blk if (keeps(p)) try g.address_of(a, pt) else try g.expr(a, pt);
             };
             var v = given orelse return null;
-            if (pt == .structure and eql(pt.structure, "std.Build.AnyNode")) v = try g.any_node(v, pt);
+            if (pt == .structure and (eql(pt.structure, "std.Build.AnyNode") or eql(pt.structure, "std.Build.AnyTarget"))) {
+                v = try g.same_id(v, pt);
+            }
             try values.append(g.arena, v);
             // A node is given another in place of what it returns
             try tys.append(g.arena, if (in_build) v.ty else pt);
@@ -3625,8 +3627,8 @@ const Gen = struct {
         };
     }
 
-    // A `Node(T)` as an `AnyNode`, which holds the same
-    fn any_node(g: *Gen, v: Value, any: Ty) Allocator.Error!Value {
+    // A `Node(T)` as an `AnyNode`, or a program or package as an `AnyTarget`, which hold the same
+    fn same_id(g: *Gen, v: Value, any: Ty) Allocator.Error!Value {
         const id = try g.fresh("t");
         try g.emit("{s} = extractvalue {s} {s}, 0", .{ id, try g.llvm(v.ty), v.text });
         return g.with_id(id, any);

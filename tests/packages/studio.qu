@@ -1,0 +1,8 @@
+std = @import("std");
+paint = @import("paint");
+shapes = @import("shapes");
+
+fn main() -> void: [std.io.stdout, io] {
+    canvas: shapes.Square = paint.canvas();
+    shapes.show(&canvas);
+}

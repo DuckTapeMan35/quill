@@ -81,6 +81,11 @@ pub Package = struct {
     id: i64,
 };
 
+// A program or a package: a `Node(Executable)`, or a `Package`
+pub AnyTarget = struct {
+    id: i64,
+};
+
 pub Build = struct: own {
     build: [*c]u8,
 
@@ -148,29 +153,30 @@ pub Build = struct: own {
     }
 
     // The package whose root file is `root`, which can import the other files in its directory. Only the
-    // programs it's given to see it.
+    // programs and packages it's given to see it.
     pub fn package(self: &mut Build, name: &[]u8, root: &[]u8) -> Package {
         return .{ .id = quill_build_package(self.build, name.ptr, @intCast(name.len), root.ptr, @intCast(root.len)) };
     }
 
-    // Has `@import("name")` in a program's files be `what`, by the name it was made with
-    pub fn import(self: &mut Build, program: Node(Executable), what: Package) -> void {
-        quill_build_import(self.build, program.id, what.id);
+    // Has `@import("name")` in a program's or a package's files be `what`, by the name it was made with
+    pub fn import(self: &mut Build, into: AnyTarget, what: Package) -> void {
+        quill_build_import(self.build, into.id, what.id);
     }
 
-    // Links a program with a C library: `raylib` is `libraylib`
-    pub fn link_library(self: &mut Build, program: Node(Executable), name: &[]u8) -> void {
-        quill_build_flag(self.build, program.id, 'l', name.ptr, @intCast(name.len));
+    // Links a program with a C library: `raylib` is `libraylib`. What's said of a package here, and in the
+    // two below, holds for each program that imports it.
+    pub fn link_library(self: &mut Build, target: AnyTarget, name: &[]u8) -> void {
+        quill_build_flag(self.build, target.id, 'l', name.ptr, @intCast(name.len));
     }
 
     // Looks for a program's C libraries in `path` too, when it's linked and when it runs
-    pub fn library_path(self: &mut Build, program: Node(Executable), path: &[]u8) -> void {
-        quill_build_flag(self.build, program.id, 'L', path.ptr, @intCast(path.len));
+    pub fn library_path(self: &mut Build, target: AnyTarget, path: &[]u8) -> void {
+        quill_build_flag(self.build, target.id, 'L', path.ptr, @intCast(path.len));
     }
 
     // Looks for the headers a program includes in `path` too
-    pub fn include_path(self: &mut Build, program: Node(Executable), path: &[]u8) -> void {
-        quill_build_flag(self.build, program.id, 'I', path.ptr, @intCast(path.len));
+    pub fn include_path(self: &mut Build, target: AnyTarget, path: &[]u8) -> void {
+        quill_build_flag(self.build, target.id, 'I', path.ptr, @intCast(path.len));
     }
 
     // Runs a goal, or the one called `default` when `name` is empty, or without one, all that can be

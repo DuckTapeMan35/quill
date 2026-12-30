@@ -1,0 +1,7 @@
+// Needs a package and a C library of its own
+c = @cImport(@cInclude("abi.h"));
+shapes = @import("shapes");
+
+pub fn canvas() -> shapes.Square: io {
+    return .{ .side = @intFromFloat(c.abi_number_of(4.0).f) };
+}

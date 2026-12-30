@@ -28,8 +28,18 @@ pub fn build(b: &mut Build) -> !void {
     b.link_library(calls_c, "abi");
     b.goal("c", calls_c);
     game: Node(Executable) = b.add(Build.compile, .{ .name = "game", .root = "../../../tests/packages/game.qu" });
-    b.import(game, b.package("shapes", "../../../tests/packages/shapes/shapes.qu"));
+    shapes: Build.Package = b.package("shapes", "../../../tests/packages/shapes/shapes.qu");
+    b.import(game, shapes);
     b.goal("game", game);
+    paint: Build.Package = b.package("paint", "../../../tests/packages/paint/paint.qu");
+    b.import(paint, shapes);
+    b.include_path(paint, "../../../tests/run/c");
+    b.library_path(paint, "lib");
+    b.link_library(paint, "abi");
+    studio: Node(Executable) = b.add(Build.compile, .{ .name = "studio", .root = "../../../tests/packages/studio.qu" });
+    b.import(studio, paint);
+    b.import(studio, shapes);
+    b.goal("studio", studio);
     overflows: Node(Executable) = b.add(Build.compile, .{ .name = "overflows", .root = "../../../tests/run/overflow_in_fast.qu" });
     b.goal("overflows", overflows);
 }
