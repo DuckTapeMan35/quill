@@ -39,6 +39,56 @@ pub fn read_source(arena: Allocator, io: Io, dir: []const u8, src: []const u8) !
     return .{ .dependencies = r.dependencies.items };
 }
 
+// Part of a build: `name` is what its `build.qu` is imported by, and `dir` where it is
+pub const Project = struct { name: []const u8, dir: []const u8 };
+
+pub const Projects = union(enum) {
+    projects: []const Project,
+    rejected: []const []const u8,
+};
+
+// The project in `dir` and all it depends on, each after its own dependencies
+pub fn projects(arena: Allocator, io: Io, dir: []const u8) !Projects {
+    var w: Walk = .{ .arena = arena, .io = io };
+    try w.visit("project", try std.fs.path.resolve(arena, &.{dir}));
+    if (w.problems.items.len > 0) return .{ .rejected = w.problems.items };
+    return .{ .projects = w.found.items };
+}
+
+const Walk = struct {
+    arena: Allocator,
+    io: Io,
+    found: std.ArrayList(Project) = .empty,
+    within: std.ArrayList([]const u8) = .empty, // the projects this one was reached through
+    names: std.StringHashMapUnmanaged(void) = .empty,
+    problems: std.ArrayList([]const u8) = .empty,
+
+    fn visit(w: *Walk, name: []const u8, dir: []const u8) !void {
+        for (w.found.items) |p| if (std.mem.eql(u8, p.dir, dir)) return;
+        for (w.within.items, 0..) |d, i| if (std.mem.eql(u8, d, dir)) {
+            var through: std.ArrayList(u8) = .empty;
+            for (w.within.items[i + 1 ..]) |between| try through.print(w.arena, "`{s}`, which needs ", .{between});
+            return w.problems.append(w.arena, try std.fmt.allocPrint(
+                w.arena,
+                "a project can't depend on itself: `{s}` needs {s}`{s}`",
+                .{ dir, through.items, dir },
+            ));
+        };
+        const dependencies = switch (try read(w.arena, w.io, dir)) {
+            .dependencies => |ds| ds,
+            .rejected => |problems| return w.problems.appendSlice(w.arena, problems),
+        };
+        try w.within.append(w.arena, dir);
+        for (dependencies) |d| try w.visit(try std.fmt.allocPrint(w.arena, "{s}_build", .{d.name}), d.path);
+        _ = w.within.pop();
+        var unique = name;
+        var n: usize = 2;
+        while (w.names.contains(unique)) : (n += 1) unique = try std.fmt.allocPrint(w.arena, "{s}{d}", .{ name, n });
+        try w.names.put(w.arena, unique, {});
+        try w.found.append(w.arena, .{ .name = unique, .dir = dir });
+    }
+};
+
 const Reader = struct {
     arena: Allocator,
     io: Io,

@@ -72,6 +72,7 @@ pub const Node = struct {
     spec: *const Spec,
     given: []align(16) const u8,
     index: usize,
+    dir: []const u8 = "", // of the dependency whose build added it
     included: bool = false,
     position: usize = 0,
     after: std.ArrayList(*Node) = .empty, // what waits for it
@@ -183,7 +184,8 @@ pub const Plan = struct {
         try p.problems.append(p.arena, try std.fmt.allocPrint(p.arena, fmt, args));
     }
 
-    // Without a name, it's the goal called `default`, or everything that can be undone
+    // Without a name, it's the goal called `default`, or everything that can be undone. A dependency's nodes
+    // only run for one of these.
     fn include_goal(p: *Plan, goal: []const u8) Allocator.Error!void {
         const name = if (goal.len == 0) "default" else goal;
         var found = false;
@@ -193,7 +195,7 @@ pub const Plan = struct {
         };
         if (found) return;
         if (goal.len == 0) {
-            for (p.nodes) |n| n.included = n.spec.irrevocable == 0;
+            for (p.nodes) |n| n.included = n.spec.irrevocable == 0 and n.dir.len == 0;
             return;
         }
         var known: std.ArrayList(u8) = .empty;

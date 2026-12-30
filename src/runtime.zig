@@ -1930,6 +1930,8 @@ const Build = struct {
     packages: std.ArrayList([:0]u8) = .empty, // each as the compiler is given it: `name=root`
     imports: std.ArrayList(Import) = .empty,
     options: std.ArrayList(Option) = .empty,
+    // Whose `build` is running: where the dependency is, or nowhere for the project being built
+    dir: []const u8 = "",
     answer: struct { number: i64 = 0, text: graph.Text = .of("") } = .{},
     asked: bool,
     program: ?Digest = null, // of the program running this build, which all its functions are part of
@@ -2096,7 +2098,12 @@ export fn quill_build_add(b: *Build, spec: *const graph.Spec, given: [*]const u8
     const n = gpa.create(graph.Node) catch out_of_memory();
     const copy = gpa.alignedAlloc(u8, .@"16", spec.given) catch out_of_memory();
     @memcpy(copy, given[0..spec.given]);
-    n.* = .{ .spec = spec, .given = copy, .index = b.nodes.items.len };
+    n.* = .{
+        .spec = spec,
+        .given = copy,
+        .index = b.nodes.items.len,
+        .dir = b.dir,
+    };
     for (spec.uses.items()) |u| {
         const known = if (u.resource == 0) b.nodes.items.len else b.resources.items.len;
         if (n.target(u) >= known) @panic("a node was given one of another build");
@@ -2127,6 +2134,7 @@ export fn quill_build_relate(b: *Build, kind: u8, x: usize, y: usize) void {
 
 export fn quill_build_goal(b: *Build, name: [*]const u8, len: usize, node: usize) void {
     if (node >= b.nodes.items.len) @panic("a build was told about a node of another");
+    if (b.dir.len > 0) return; // `quill build` runs its own project's
     b.grow();
     b.goals.append(gpa, .{ .name = gpa.dupe(u8, name[0..len]) catch out_of_memory(), .node = node }) catch out_of_memory();
 }
@@ -2134,13 +2142,17 @@ export fn quill_build_goal(b: *Build, name: [*]const u8, len: usize, node: usize
 export fn quill_build_flag(b: *Build, target: i64, kind: u8, value: [*]const u8, len: usize) void {
     check_target(b, target);
     b.grow();
-    const text = std.fmt.allocPrintSentinel(gpa, "-{c}{s}", .{ kind, value[0..len] }, 0) catch out_of_memory();
+    const given = path_in(if (kind == 'l') "" else b.dir, value[0..len]);
+    defer gpa.free(given);
+    const text = std.fmt.allocPrintSentinel(gpa, "-{c}{s}", .{ kind, given }, 0) catch out_of_memory();
     b.flags.append(gpa, .{ .target = target, .text = text }) catch out_of_memory();
 }
 
 // The same one each time it's asked for
 export fn quill_build_package(b: *Build, name: [*]const u8, len: usize, root: [*]const u8, root_len: usize) i64 {
-    const text = std.fmt.allocPrintSentinel(gpa, "{s}={s}", .{ name[0..len], root[0..root_len] }, 0) catch out_of_memory();
+    const path = path_in(b.dir, root[0..root_len]);
+    defer gpa.free(path);
+    const text = std.fmt.allocPrintSentinel(gpa, "{s}={s}", .{ name[0..len], path }, 0) catch out_of_memory();
     for (b.packages.items, 0..) |p, i| if (std.mem.eql(u8, p, text)) {
         gpa.free(text);
         return -1 - @as(i64, @intCast(i));
@@ -2156,6 +2168,20 @@ export fn quill_build_import(b: *Build, into: i64, package: i64) void {
     for (b.imports.items) |i| if (i.into == into and i.package == package) return;
     b.grow();
     b.imports.append(gpa, .{ .into = into, .package = package }) catch out_of_memory();
+}
+
+// What's said of the build from here on is what the project in `dir` says
+export fn quill_build_project(b: *Build, dir: [*]const u8, len: usize) void {
+    b.dir = dir[0..len];
+}
+
+// `path` as a project in `dir` means it
+fn path_in(dir: []const u8, path: []const u8) [:0]u8 {
+    const inside = dir.len > 0 and !std.mem.startsWith(u8, path, "/");
+    return if (inside)
+        std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ dir, path }, 0) catch out_of_memory()
+    else
+        gpa.dupeSentinel(u8, path, 0) catch out_of_memory();
 }
 
 // Adds what the compiler is told for a program, about itself and each package it can reach. `made` holds
@@ -2185,7 +2211,9 @@ fn target_flags(b: *Build, program: i64, args: *std.ArrayList([:0]const u8), mad
 
 export fn quill_build_file(b: *Build, path: [*]const u8, len: usize) usize {
     b.grow();
-    return add_file(b, path[0..len], false);
+    const from = path_in(b.dir, path[0..len]);
+    defer gpa.free(from);
+    return add_file(b, from, false);
 }
 
 fn add_file(b: *Build, path: []const u8, written: bool) usize {
@@ -2242,6 +2270,7 @@ const first_option = 4;
 
 // Asks for an option: whether it was given, and is what's asked for. It's kept in `b.answer`.
 export fn quill_build_option(b: *Build, kind: u8, name: [*]const u8, len: usize, about: [*]const u8, about_len: usize) bool {
+    if (b.dir.len > 0) return false; // they're the project's own
     b.grow();
     var o: Option = .{
         .name = gpa.dupe(u8, name[0..len]) catch out_of_memory(),
@@ -2667,7 +2696,7 @@ export fn quill_task_compile(t: *Task, name: [*]const u8, len: usize, root: [*]c
     if (file < 0) return file;
     const path = gpa.dupeSentinel(u8, file_at(t, @intCast(file)), 0) catch out_of_memory();
     const staged: Staged = .{ .path = path, .temp = temp_beside(path) };
-    const from = gpa.dupeSentinel(u8, root[0..root_len], 0) catch out_of_memory();
+    const from = path_in(t.node.dir, root[0..root_len]);
     defer gpa.free(from);
     const inputs = temp_beside(path);
     defer gpa.free(inputs);

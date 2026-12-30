@@ -195,13 +195,6 @@ fn build(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, fla
 // run `goal`, with this compiler for its nodes. The mode is theirs: what describes the build does little
 // enough itself.
 fn build_goal(init: std.process.Init, alloc: std.mem.Allocator, goal: []const u8, flags: Flags) !void {
-    switch (try quill.manifest.read(alloc, init.io, ".")) {
-        .dependencies => {},
-        .rejected => |problems| {
-            for (problems) |p| std.debug.print("{s}\n", .{p});
-            return error.Reported;
-        },
-    }
     const cwd = Io.Dir.cwd();
     try cwd.createDirPath(init.io, ".quill-cache");
     const program = ".quill-cache/build";

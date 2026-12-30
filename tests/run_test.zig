@@ -526,3 +526,58 @@ test "a build gives programs and packages the packages they import" {
         try std.testing.expectEqualStrings(case.stdout, result.stdout);
     }
 }
+
+test "a build runs the builds of its dependencies, but not what only they ask for" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const path = ".zig-cache/quill-run/dependencies";
+    const cwd = std.Io.Dir.cwd();
+    try cwd.deleteTree(io, path);
+    try cwd.createDirPath(io, path ++ "/game");
+    try cwd.createDirPath(io, path ++ "/words");
+    // Each writes its own file when it's built
+    const build =
+        \\std = @import("std");
+        \\Build = std.Build;
+        \\
+        \\fn say(run: &mut Build.Run) -> !Build.File: Build.files {
+        \\    return try run.write("$", "said");
+        \\}
+        \\
+        \\pub fn build(b: &mut Build) -> void {
+        \\    b.goal("default", b.add(say));
+        \\}
+        \\
+    ;
+    const without = "std = @import(\"std\");\n";
+    const needs = ".{ .dependencies = .{ .words = .{ .path = \"../words\" } } }\n";
+    const Source = struct { []const u8, []const u8 };
+    const Step = struct { sources: []const Source, stderr: []const u8 = "" };
+    for ([_]Step{
+        .{ .sources = &.{
+            .{ "/game/build.qu", try std.mem.replaceOwned(u8, alloc, build, "$", "game") },
+            .{ "/game/build.qu.ill", needs },
+            .{ "/words/build.qu", try std.mem.replaceOwned(u8, alloc, build, "$", "words") },
+        } },
+        .{
+            .sources = &.{.{ "/words/build.qu", without }},
+            .stderr = "`../words/build.qu` needs a `pub fn build(b: &mut std.Build) -> void`, which says what the build does\n",
+        },
+        .{ .sources = &.{.{ "/game/build.qu.ill", ".{}\n" }} },
+        .{ .sources = &.{.{ "/game/build.qu.ill", ".{ .needs = .{} }\n" }}, .stderr = "build.qu.ill:1:4: a `build.qu.ill` has no `.needs`, only `.dependencies`\n" },
+    }) |step| {
+        for (step.sources) |s| {
+            try cwd.writeFile(io, .{ .sub_path = try std.mem.concat(alloc, u8, &.{ path, s[0] }), .data = s[1] });
+        }
+        // What was written just before it's compiled isn't kept
+        try io.sleep(.fromMilliseconds(50), .awake);
+        const built = try std.process.run(alloc, io, .{
+            .argv = &.{ "../../../../zig-out/bin/quill", "build" },
+            .cwd = .{ .path = path ++ "/game" },
+        });
+        try std.testing.expectEqualStrings(step.stderr, built.stderr);
+        try cwd.access(io, path ++ "/game/quill-out/game", .{});
+        try std.testing.expectError(error.FileNotFound, cwd.access(io, path ++ "/game/quill-out/words", .{}));
+    }
+}

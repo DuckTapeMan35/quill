@@ -21,6 +21,7 @@ extern fn quill_build_goal(build: [*c]u8, name: [*c]const u8, len: usize, node: 
 extern fn quill_build_flag(build: [*c]u8, node: i64, kind: u8, value: [*c]const u8, len: usize) -> void;
 extern fn quill_build_package(build: [*c]u8, name: [*c]const u8, len: usize, root: [*c]const u8, root_len: usize) -> i64;
 extern fn quill_build_import(build: [*c]u8, node: i64, package: i64) -> void;
+extern fn quill_build_project(build: [*c]u8, dir: [*c]const u8, len: usize) -> void;
 extern fn quill_build_option(build: [*c]u8, kind: u8, name: [*c]const u8, len: usize, about: [*c]const u8, about_len: usize) -> bool;
 extern fn quill_build_option_number(build: [*c]u8) -> i64;
 extern fn quill_build_option_text(build: [*c]u8) -> static<&[]u8>;
@@ -156,6 +157,12 @@ pub Build = struct: own {
     // programs and packages it's given to see it.
     pub fn package(self: &mut Build, name: &[]u8, root: &[]u8) -> Package {
         return .{ .id = quill_build_package(self.build, name.ptr, @intCast(name.len), root.ptr, @intCast(root.len)) };
+    }
+
+    // For the program `quill build` makes: the build is told next about the project in `dir`, and paths are
+    // from there. It's empty for the one being built.
+    pub fn project(self: &mut Build, dir: static<&[]u8>) -> void {
+        quill_build_project(self.build, dir.ptr, @intCast(dir.len));
     }
 
     // Has `@import("name")` in a program's or a package's files be `what`, by the name it was made with

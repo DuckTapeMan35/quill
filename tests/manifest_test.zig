@@ -60,3 +60,44 @@ test "a `build.qu.ill` that can't be used says what's wrong and where" {
         try std.testing.expectEqualStrings(why, read.rejected[0]);
     }
 }
+
+test "a build has every project it depends on once, after what each needs" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const at = try std.fs.path.join(alloc, &.{ ".zig-cache/tmp", &tmp.sub_path });
+    const Needs = struct { project: []const u8, others: []const []const u8 };
+    for ([_]Needs{
+        .{ .project = "game", .others = &.{ "taylib", "colors" } },
+        .{ .project = "taylib", .others = &.{ "shapes", "colors" } },
+        .{ .project = "shapes", .others = &.{} },
+        .{ .project = "colors", .others = &.{} },
+        .{ .project = "chicken", .others = &.{"egg"} },
+        .{ .project = "egg", .others = &.{"chicken"} },
+    }) |n| {
+        var src: std.ArrayList(u8) = .empty;
+        try src.appendSlice(alloc, ".{ .dependencies = .{");
+        for (n.others) |other| try src.print(alloc, " .{s} = .{{ .path = \"../{s}\" }},", .{ other, other });
+        try src.appendSlice(alloc, " } }\n");
+        const dir = try tmp.dir.createDirPathOpen(io, n.project, .{});
+        defer dir.close(io);
+        try dir.writeFile(io, .{ .sub_path = "build.qu", .data = "" });
+        try dir.writeFile(io, .{ .sub_path = quill.manifest.file_name, .data = src.items });
+    }
+    const game = (try quill.manifest.projects(alloc, io, try std.fs.path.join(alloc, &.{ at, "game" }))).projects;
+    try std.testing.expectEqual(4, game.len);
+    for ([_][]const u8{ "shapes", "colors", "taylib", "game" }, game) |name, p| {
+        try std.testing.expectEqualStrings(try std.fs.path.join(alloc, &.{ at, name }), p.dir);
+        const imported = if (std.mem.eql(u8, name, "game")) "project" else try std.mem.concat(alloc, u8, &.{ name, "_build" });
+        try std.testing.expectEqualStrings(imported, p.name);
+    }
+    const circle = (try quill.manifest.projects(alloc, io, try std.fs.path.join(alloc, &.{ at, "egg" }))).rejected;
+    try std.testing.expectEqual(1, circle.len);
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(
+        alloc,
+        "a project can't depend on itself: `{s}/egg` needs `{s}/chicken`, which needs `{s}/egg`",
+        .{ at, at, at },
+    ), circle[0]);
+}
