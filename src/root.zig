@@ -14,6 +14,7 @@ pub const assigned = @import("assigned.zig");
 pub const machines = @import("machines.zig");
 pub const calls = @import("calls.zig");
 pub const format = @import("format.zig");
+pub const manifest = @import("manifest.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());

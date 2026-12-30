@@ -288,3 +288,21 @@ logged<n, T> = [audit<n>, io];
             (identifier))))
       (effect
         (identifier)))))
+
+================================
+A value on its own, as in `build.qu.ill`
+================================
+
+// What this project needs
+.{
+    .path = "../taylib",
+}
+
+---
+
+(source_file
+  (comment)
+  (struct_literal
+    (field_initializer
+      (identifier)
+      (string))))

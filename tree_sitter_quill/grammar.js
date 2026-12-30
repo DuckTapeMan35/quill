@@ -34,7 +34,8 @@ module.exports = grammar({
   word: ($) => $.identifier,
 
   rules: {
-    source_file: ($) => repeat($._item),
+    // A `.qu` file declares things, and a `build.qu.ill` is one value
+    source_file: ($) => choice(repeat($._item), $.struct_literal),
 
     _item: ($) => choice(
       $.function_declaration,

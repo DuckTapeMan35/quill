@@ -5358,6 +5358,10 @@
           "named": true
         },
         {
+          "type": "struct_literal",
+          "named": true
+        },
+        {
           "type": "trait_declaration",
           "named": true
         },

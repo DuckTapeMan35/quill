@@ -298,6 +298,11 @@ pub fn load_source(arena: Allocator, io: Io, path: []const u8, src: []const u8, 
         const root = m.tree.rootNode();
         var i: u32 = 0;
         while (root.namedChild(i)) |item| : (i += 1) {
+            if (kind_is(item, "struct_literal")) try l.problem(
+                m,
+                item.startPoint(),
+                "a value can't be on its own in a `.qu` file, which holds declarations",
+            );
             if (kind_is(item, "import_declaration")) try l.import(next, item);
         }
     }

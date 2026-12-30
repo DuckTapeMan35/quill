@@ -1,0 +1,125 @@
+const std = @import("std");
+const ts = @import("tree-sitter");
+const parse = @import("parse.zig");
+const syntax = @import("syntax.zig");
+
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+
+pub const file_name = "build.qu.ill";
+
+// A project whose `build.qu` says which packages it has. `path` is its directory.
+pub const Dependency = struct { name: []const u8, path: []const u8 };
+
+pub const Manifest = union(enum) {
+    dependencies: []const Dependency,
+    rejected: []const []const u8,
+};
+
+// What the project in `dir` says it needs, which is nothing when it has no `build.qu.ill`
+pub fn read(arena: Allocator, io: Io, dir: []const u8) !Manifest {
+    const path = try std.fs.path.resolve(arena, &.{ dir, file_name });
+    const src = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 * 1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => return .{ .dependencies = &.{} },
+        else => return err,
+    };
+    return read_source(arena, io, dir, src);
+}
+
+pub fn read_source(arena: Allocator, io: Io, dir: []const u8, src: []const u8) !Manifest {
+    const path = try std.fs.path.resolve(arena, &.{ dir, file_name });
+    const tree = try parse.parse(src);
+    defer tree.destroy();
+    if (parse.syntax_error(tree)) |e| {
+        return .{ .rejected = try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "{s}:{f}", .{ path, e })}) };
+    }
+    var r: Reader = .{ .arena = arena, .io = io, .dir = dir, .path = path, .src = src };
+    try r.manifest(tree.rootNode());
+    if (r.problems.items.len > 0) return .{ .rejected = r.problems.items };
+    return .{ .dependencies = r.dependencies.items };
+}
+
+const Reader = struct {
+    arena: Allocator,
+    io: Io,
+    dir: []const u8,
+    path: []const u8,
+    src: []const u8,
+    dependencies: std.ArrayList(Dependency) = .empty,
+    problems: std.ArrayList([]const u8) = .empty,
+
+    fn manifest(r: *Reader, root: ts.Node) !void {
+        var i: u32 = 0;
+        const whole = while (root.namedChild(i)) |child| : (i += 1) {
+            if (!is(child, "comment")) break child;
+        } else root;
+        for (try r.fields(whole, "a `build.qu.ill` holds `.{ .dependencies = .{ ... } }`")) |field| {
+            if (!std.mem.eql(u8, field.name, "dependencies")) {
+                try r.problem(field.node, try r.print("a `build.qu.ill` has no `.{s}`, only `.dependencies`", .{field.name}));
+                continue;
+            }
+            const usage = "dependencies are given by name, like `.taylib = .{ .path = \"../taylib\" }`";
+            for (try r.fields(field.value, usage)) |d| try r.dependency(d);
+        }
+    }
+
+    fn dependency(r: *Reader, d: Field) !void {
+        const usage = "a dependency says where it is, like `.{ .path = \"../taylib\" }`";
+        const already = r.problems.items.len;
+        var given: ?Field = null;
+        for (try r.fields(d.value, usage)) |field| {
+            if (std.mem.eql(u8, field.name, "path")) given = field else {
+                try r.problem(field.node, try r.print("a dependency has no `.{s}`, only `.path`", .{field.name}));
+            }
+        }
+        if (r.problems.items.len > already) return;
+        const field = given orelse return r.problem(d.value, usage);
+        const written = if (is(field.value, "string")) try syntax.unescape(r.arena, r.text(field.value)) else null;
+        const to = written orelse return r.problem(field.value, "a dependency's `.path` is a string, like `\"../taylib\"`");
+        const path = try std.fs.path.resolve(r.arena, &.{ r.dir, to });
+        const build = try std.fs.path.join(r.arena, &.{ path, "build.qu" });
+        Io.Dir.cwd().access(r.io, build, .{}) catch return r.problem(
+            field.value,
+            try r.print("the dependency `{s}` should have a `build.qu` in `{s}`, but it can't be read", .{ d.name, path }),
+        );
+        try r.dependencies.append(r.arena, .{ .name = d.name, .path = path });
+    }
+
+    const Field = struct { name: []const u8, node: ts.Node, value: ts.Node };
+
+    // Those of `.{ .x = ..., .y = ... }`, or none and a problem when `node` isn't one
+    fn fields(r: *Reader, node: ts.Node, usage: []const u8) ![]const Field {
+        var out: std.ArrayList(Field) = .empty;
+        if (!is(node, "struct_literal")) {
+            try r.problem(node, usage);
+            return out.items;
+        }
+        var i: u32 = 0;
+        while (node.namedChild(i)) |child| : (i += 1) {
+            if (!is(child, "field_initializer")) continue;
+            const name = r.text(child.childByFieldName("name").?);
+            for (out.items) |other| {
+                if (std.mem.eql(u8, other.name, name)) try r.problem(child, try r.print("`.{s}` is given twice", .{name}));
+            }
+            try out.append(r.arena, .{ .name = name, .node = child, .value = child.childByFieldName("value").? });
+        }
+        return out.items;
+    }
+
+    fn text(r: *const Reader, node: ts.Node) []const u8 {
+        return r.src[node.startByte()..node.endByte()];
+    }
+
+    fn print(r: *Reader, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
+        return std.fmt.allocPrint(r.arena, fmt, args);
+    }
+
+    fn problem(r: *Reader, node: ts.Node, message: []const u8) Allocator.Error!void {
+        const at = node.startPoint();
+        try r.problems.append(r.arena, try r.print("{s}:{d}:{d}: {s}", .{ r.path, at.row + 1, at.column + 1, message }));
+    }
+};
+
+fn is(node: ts.Node, kind: []const u8) bool {
+    return std.mem.eql(u8, node.kind(), kind);
+}

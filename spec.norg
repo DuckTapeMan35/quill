@@ -1414,6 +1414,10 @@
     import a package by that name, which is its root file and the others in its directory. A package is
     given to another the same way: `b.import(paint, shapes)`. Only what a package is given to sees it, so
     changing it compiles only the programs that can reach it.
+  - *Dependencies.* `build.qu.ill`, beside `build.qu`, names the other projects a build uses, by the
+    directory of each one's `build.qu`: `.{ .dependencies = .{ .taylib = .{ .path = "../taylib" } } }`.
+    It's one Quill value and no code, so what it says is known before `build.qu` is compiled.
+    `quill fmt` formats it too.
   - `quill build game --mode fast` compiles the build's programs in that mode. What `build.qu`
     describes is itself always built in `debug`.
   - *Options.* `quill build -Dplayers=2` gives the build an option, which `build.qu` asks for by name:
@@ -1432,7 +1436,7 @@
     imports, the C headers they include and the libraries it's linked with, besides the compiler and what
     it's told. One that's compiled with warnings is compiled each time, so that they're seen. The program
     that `build.qu` becomes is kept in the same way.
-  - Not built yet: testing programs as nodes, and packages.
+  - Not built yet: testing programs as nodes, and using what a dependency's `build.qu` makes.
 
 * Examples
   `examples/raylib` draws bouncing balls with raylib. A window there is owned, a frame has states so it

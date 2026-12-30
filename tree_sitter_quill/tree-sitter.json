@@ -7,7 +7,8 @@
       "title": "quill",
       "scope": "source.quill",
       "file-types": [
-        "qu"
+        "qu",
+        "build.qu.ill"
       ],
       "injection-regex": "^quill$",
       "class-name": "TreeSitterQuill",
