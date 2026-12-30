@@ -25,7 +25,10 @@ fn main(alloc: Allocator) -> !i64: [std.heap.allocates] {
         x.* = i;
     }
     p: &mut Point = try a.create(Point);
-    total: i64 = xs[99] + p.x + arena.chunks.len;
+    total: i64 = xs[99] + p.x;
+    if (arena.capacity() >= 8000) {
+        total += 1;
+    }
     arena.deinit();
     bytes: own<[]u8> = try alloc.alloc(u8, 64);
     for (bytes) |&mut b| {

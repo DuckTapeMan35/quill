@@ -380,13 +380,13 @@ const System = struct {
         try s.diagnostics.append(s.arena, .{ .where = s.where, .message = message, .help = help });
     }
 
-    // A private field is its struct's own business: what it means is kept by the file that declares it
-    fn check_private(s: *System, st: StructDecl, field: syntax.StructField) Allocator.Error!void {
-        if (!field.private) return;
+    // A field that isn't `pub` is its struct's own business: what it means is kept by the file that declares it
+    fn check_public(s: *System, st: StructDecl, field: syntax.StructField) Allocator.Error!void {
+        if (field.public) return;
         const f = s.current orelse return;
         if (std.mem.eql(u8, f.module, st.module)) return;
         try s.report(
-            try s.print("`{s}` of `{s}` is private, so only the file that declares `{s}` can use it", .{ field.name, st.name, st.name }),
+            try s.print("`{s}` of `{s}` isn't `pub`, so only the file that declares `{s}` can use it", .{ field.name, st.name, st.name }),
             null,
         );
     }
@@ -848,7 +848,7 @@ const System = struct {
                     return null;
                 };
                 if (find_field(st, f.name)) |field| {
-                    try s.check_private(st, field);
+                    try s.check_public(st, field);
                     if (st.kind != .structure and field.effects.len == 0) {
                         try s.report(try s.print("`{s}` of `{s}` holds nothing, so there's nothing to read", .{ f.name, st.name }), null);
                         return null;
@@ -1489,7 +1489,7 @@ const System = struct {
                 _ = try s.type_of(f.value, null);
                 continue;
             };
-            try s.check_private(st, field);
+            try s.check_public(st, field);
             if (st.kind != .structure and field.effects.len == 0) {
                 try s.report(try s.print("`{s}` of `{s}` holds nothing, so it's given as `.{s}`", .{ f.name, st.name, f.name }), null);
                 continue;

@@ -1,4 +1,4 @@
-// error: a file is imported by its path, like `@import("shapes.qu")`, and the standard library as `@import("std")`
+// error: no package here is named `shapes`, and a file is imported by its path, like `@import("shapes.qu")`
 shapes = @import("shapes");
 
 fn main() -> i64 {

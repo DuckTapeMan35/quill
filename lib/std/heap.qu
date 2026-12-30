@@ -43,6 +43,15 @@ pub Arena = struct {
         return Allocator.arena(self);
     }
 
+    // How many bytes its chunks hold, used or not
+    pub fn capacity(self: &Arena) -> i64 {
+        total: i64 = 0;
+        for (self.chunks) |&chunk| {
+            total += chunk.bytes.len;
+        }
+        return total;
+    }
+
     pub fn deinit(self: [Arena, frees]) -> void {
         for (self.chunks) |chunk| {
             self.parent.free(chunk.bytes);
@@ -148,7 +157,7 @@ Memory = struct {
 // the latest part can grow, shrink or be given back; the others stay used until `reset`.
 pub FixedBuffer = struct {
     buffer: &mut []u8,
-    end: i64 = 0,
+    pub end: i64 = 0,
 
     pub fn init(buffer: &mut []u8) -> [FixedBuffer, from<buffer>] {
         return .{ .buffer = buffer };

@@ -18,7 +18,7 @@
 
 ((effect name: (identifier) @attribute)
   (#any-of? @attribute
-    "own" "static" "moves" "keeps" "frees" "from" "out" "into" "has" "nullable" "fresh" "private" "symbol"
+    "own" "static" "moves" "keeps" "frees" "from" "out" "into" "has" "nullable" "fresh" "symbol"
     "io" "suspends" "undo" "irrevocable" "effect" "spreads" "commutes" "start" "end"))
 
 ; `from<self>`

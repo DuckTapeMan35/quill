@@ -2,8 +2,8 @@
 pub show = @import("show.qu");
 
 pub Point = struct {
-    x: i64 = 0,
-    y: i64 = 0,
+    pub x: i64 = 0,
+    pub y: i64 = 0,
 
     pub fn sum(self: &Point) -> i64 {
         return self.x + self.y + doubled(1);

@@ -84,9 +84,9 @@ fn flushing(w: symbol<&mut Writer>) -> void: Flush<written -> flushed> {
 //
 //     out: [std.io.Writer, std.io.Flush] = std.io.Writer.init(&mut bytes);
 pub Writer = struct {
-    buffer: [&mut []u8, private],
-    used: [i64, private] = 0,
-    waiting: [bool, private] = false,
+    buffer: &mut []u8,
+    used: i64 = 0,
+    waiting: bool = false,
 
     pub fn init(buffer: &mut []u8) -> [Writer, from<buffer>] {
         return .{ .buffer = buffer };
@@ -129,7 +129,7 @@ pub Writer = struct {
 // given one, a thread for each core, and `blocking()` makes one that runs every call where it's
 // written, holding up its thread while one waits.
 pub Io = struct {
-    runtime: [[*c]u8, private],
+    runtime: [*c]u8,
 };
 
 extern fn quill_io_blocking() -> [*c]u8;
@@ -190,10 +190,10 @@ fn wait_for_room(io: Io, channel: [*c]u8) -> !void: suspends {
 // is ever received that a rollback then undoes, and what's received by a call that fails goes back.
 pub fn Channel(T: type) -> type {
     return struct {
-        channel: [[*c]u8, private],
+        channel: [*c]u8,
         // Always empty: what's sent is in the runtime's memory, and this says what it is
-        kept: [own<[]T>, private],
-        gpa: [Allocator, private],
+        kept: own<[]T>,
+        gpa: Allocator,
 
         // `capacity` is how many delivered items can wait to be received before a send waits too
         pub fn init(gpa: Allocator, capacity: i64) -> ![Self, from<gpa>]: [heap.allocates] {
@@ -268,10 +268,10 @@ pub fn Channel(T: type) -> type {
 // anything or refer to anything, since that could be undone
 pub fn Stream(T: type) -> type {
     return struct {
-        channel: [[*c]u8, private],
+        channel: [*c]u8,
         // Always empty: what's sent is in the runtime's memory, and this says what it is
-        kept: [own<[]T>, private],
-        gpa: [Allocator, private],
+        kept: own<[]T>,
+        gpa: Allocator,
 
         // `capacity` is how many delivered items can wait to be received before a send waits too
         pub fn init(gpa: Allocator, capacity: i64) -> ![Self, from<gpa>]: [heap.allocates] {

@@ -21,7 +21,7 @@ fn main(gpa: Allocator) -> !i64: [std.heap.allocates] {
     try xs.append(gpa, 2);
     grow_then_fail(&mut xs, gpa) catch {};
     replace_then_fail(&mut xs) catch {};
-    total: i64 = xs.len + xs.get(0) - xs.get(1) + xs.buffer.len - 8;
+    total: i64 = xs.len + xs.get(0) - xs.get(1) + xs.capacity() - 8;
     xs.deinit(gpa);
     return total + 2;
 }

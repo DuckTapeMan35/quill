@@ -1,7 +1,7 @@
 // Imported by the `private_field_*` tests
 pub Tally = struct {
     name: static<&[]u8> = "votes",
-    count: [i64, private] = 0,
+    count: i64 = 0,
 
     pub fn add(self: &mut Tally, n: i64) -> void {
         self.count += n;

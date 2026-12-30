@@ -19,6 +19,8 @@ extern fn quill_build_free(build: [*c]u8) -> void;
 extern fn quill_build_relate(build: [*c]u8, kind: u8, x: i64, y: i64) -> void;
 extern fn quill_build_goal(build: [*c]u8, name: [*c]const u8, len: usize, node: i64) -> void;
 extern fn quill_build_flag(build: [*c]u8, node: i64, kind: u8, value: [*c]const u8, len: usize) -> void;
+extern fn quill_build_package(build: [*c]u8, name: [*c]const u8, len: usize, root: [*c]const u8, root_len: usize) -> i64;
+extern fn quill_build_import(build: [*c]u8, node: i64, package: i64) -> void;
 extern fn quill_build_option(build: [*c]u8, kind: u8, name: [*c]const u8, len: usize, about: [*c]const u8, about_len: usize) -> bool;
 extern fn quill_build_option_number(build: [*c]u8) -> i64;
 extern fn quill_build_option_text(build: [*c]u8) -> static<&[]u8>;
@@ -53,29 +55,34 @@ pub fn compiling(task: symbol<[*c]u8>, name: symbol<[*c]const u8>, len: symbol<u
 // What a call added to a build will return
 pub fn Node(T: type) -> type {
     return struct {
-        id: [i64, private],
+        id: i64,
     };
 }
 
 // Any `Node(T)`, whatever its call returns
 pub AnyNode = struct {
-    id: [i64, private],
+    id: i64,
 };
 
 // A value nodes share, which each of them borrows with `&T` or `&mut T` while it runs
 pub fn Resource(T: type) -> type {
     return struct {
-        id: [i64, private],
+        id: i64,
     };
 }
 
 // A file of the program's, or one a node wrote
 pub File = struct {
-    id: [i64, private],
+    id: i64,
+};
+
+// Quill files that programs can import by name
+pub Package = struct {
+    id: i64,
 };
 
 pub Build = struct: own {
-    build: [[*c]u8, private],
+    build: [*c]u8,
 
     pub fn init() -> ~Build {
         return .{ .build = quill_build_open(false) };
@@ -140,6 +147,17 @@ pub Build = struct: own {
         return quill_build_option_text(self.build);
     }
 
+    // The package whose root file is `root`, which can import the other files in its directory. Only the
+    // programs it's given to see it.
+    pub fn package(self: &mut Build, name: &[]u8, root: &[]u8) -> Package {
+        return .{ .id = quill_build_package(self.build, name.ptr, @intCast(name.len), root.ptr, @intCast(root.len)) };
+    }
+
+    // Has `@import("name")` in a program's files be `what`, by the name it was made with
+    pub fn import(self: &mut Build, program: Node(Executable), what: Package) -> void {
+        quill_build_import(self.build, program.id, what.id);
+    }
+
     // Links a program with a C library: `raylib` is `libraylib`
     pub fn link_library(self: &mut Build, program: Node(Executable), name: &[]u8) -> void {
         quill_build_flag(self.build, program.id, 'l', name.ptr, @intCast(name.len));
@@ -182,9 +200,9 @@ pub Build = struct: own {
 
 // What the build gives a node's function, if its first parameter asks for one
 pub Run = struct {
-    task: [[*c]u8, private],
-    gpa: Allocator,
-    io: io.Io,
+    task: [*c]u8,
+    pub gpa: Allocator,
+    pub io: io.Io,
 
     // What `file` holds, in memory from `run.gpa`
     pub fn read(self: &Run, file: File) -> !~[]u8: [files, heap.allocates] {
@@ -225,12 +243,12 @@ fn written(file: i64) -> !File {
 }
 
 pub Program = struct {
-    name: static<&[]u8>,
-    root: static<&[]u8>, // the file with its `main`
+    pub name: static<&[]u8>,
+    pub root: static<&[]u8>, // the file with its `main`
 };
 
 pub Executable = struct {
-    file: File,
+    pub file: File,
 };
 
 // A node that compiles a program to `quill-out/bin/name`, in the mode `quill build` is given:

@@ -1,4 +1,4 @@
-// error: `count` of `modules.tally.Tally` is private
+// error: `count` of `modules.tally.Tally` isn't `pub`
 tally = @import("modules/tally.qu");
 
 fn main() -> i64 {

@@ -2983,7 +2983,7 @@ const Lowerer = struct {
             .fields = try l.arena.dupe(syntax.StructField, &.{.{
                 .name = "handle",
                 .effects = try l.arena.dupe(Effect, &.{.{ .name = "[*c]u8" }}),
-                .private = true,
+                .public = false,
             }}),
             .effects = try l.arena.dupe(Effect, &.{.{ .name = "own" }}),
             .module = "std.io",
@@ -3554,16 +3554,12 @@ const Lowerer = struct {
 
     // `waiting: [bool, private] = false,`: only the file that declares the struct can name it
     fn struct_field(l: *Lowerer, member: ts.Node) Allocator.Error!syntax.StructField {
-        var effects: std.ArrayList(Effect) = .empty;
-        var private = false;
-        for (try l.field_effects(member, "effects")) |e| {
-            if (eql(e.name, "private") and e.args.len == 0) private = true else try effects.append(l.arena, e);
-        }
         return .{
             .name = l.text(member.childByFieldName("name").?),
-            .effects = effects.items,
+            .effects = try l.field_effects(member, "effects"),
             .has_default = member.childByFieldName("default") != null,
-            .private = private,
+            // A union's fields are what it is, as an enum's are
+            .public = kind(member) != .field_declaration or member.childByFieldName("visibility") != null,
         };
     }
 

@@ -189,7 +189,7 @@ pub const StructField = struct {
     name: []const u8,
     effects: []const Effect,
     has_default: bool = false,
-    private: bool = false, // `waiting: [bool, private]`: only its struct's file can name it
+    public: bool = true, // unless a struct's isn't `pub`, when only its struct's file can name it
 };
 
 // `Conn = states { closed: [start, end], retrying: u8, open };`

@@ -219,6 +219,8 @@ const Translation = struct {
         if (name.len == 0 or std.mem.indexOfAny(u8, name, " ()") != null) return "it has no name";
         if (keywords.has(name)) return "its name is a Quill keyword";
         if (clang.clang_Type_getSizeOf(ty) < 0) return "the header doesn't say what's in it";
+        // A union's fields have no `pub`
+        const is_union = clang.clang_getCursorKind(clang.clang_getTypeDeclaration(ty)) == clang.union_decl;
         var found: Fields = .{ .arena = t.arena };
         _ = clang.clang_Type_visitFields(ty, field_visit, &found);
         if (found.out_of_memory) return error.OutOfMemory;
@@ -231,7 +233,7 @@ const Translation = struct {
                 "its field `{s}` is a `{s}`, which has no Quill type yet",
                 .{ field_name, try owned(t.arena, clang.clang_getTypeSpelling(field_ty)) },
             );
-            try out.appendSlice(t.arena, try t.print("    {s}: {s},\n", .{ field_name, written }));
+            try out.appendSlice(t.arena, try t.print("    {s}{s}: {s},\n", .{ if (is_union) "" else "pub ", field_name, written }));
         }
         return null;
     }

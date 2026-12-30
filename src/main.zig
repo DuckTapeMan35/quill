@@ -4,6 +4,7 @@ const quill = @import("quill");
 
 const usage =
     \\usage: quill <command> <file> [--mode debug|safe|fast] [-o file] [-I dir] [-L dir] [-l library]
+    \\             [--package name=file]
     \\       quill build [goal] [--mode debug|safe|fast] [-Dname=value]
     \\       quill fmt [--check] <file>...
     \\
@@ -17,6 +18,7 @@ const usage =
     \\         safe   optimized, and still panics
     \\         fast   optimized, and integers that overflow wrap
     \\  --inputs      list the files the program is made from in this file, when it has no warnings
+    \\  --package     have `@import("name")` be the package whose root is this file
     \\  -o            where to put the executable
     \\  -D            give the build an option, which `build.qu` asks for
     \\  -I            look for `@cInclude`d headers in this directory too
@@ -33,6 +35,7 @@ const Flags = struct {
     mode: quill.compile.Mode = .debug,
     out: ?[]const u8 = null,
     inputs: ?[]const u8 = null,
+    packages: std.ArrayList(quill.modules.Package) = .empty,
     options: std.ArrayList([]const u8) = .empty, // each as it's given: `-Dname=value`
 };
 
@@ -69,6 +72,13 @@ fn main_impl(init: std.process.Init) !void {
             flags.inputs = args[i];
             continue;
         }
+        if (std.mem.eql(u8, arg, "--package")) {
+            i += 1;
+            if (i == args.len) break;
+            const name, const root = std.mem.cutScalar(u8, args[i], '=') orelse break;
+            try flags.packages.append(alloc, .{ .name = name, .root = root });
+            continue;
+        }
         if (std.mem.startsWith(u8, arg, "-D")) {
             try flags.options.append(alloc, arg);
             continue;
@@ -93,7 +103,8 @@ fn main_impl(init: std.process.Init) !void {
             try list.append(alloc, args[i]);
         } else break;
     } else if (command == .build and (path == null or !std.mem.endsWith(u8, path.?, ".qu"))) {
-        return build_goal(init, alloc, path orelse "", flags);
+        // A build says itself which packages its programs use
+        if (flags.packages.items.len == 0) return build_goal(init, alloc, path orelse "", flags);
     } else if (command != null and path != null and flags.options.items.len == 0) switch (command.?) {
         .parse => return parse(init, alloc, path.?),
         .check => return check(init, alloc, path.?, flags),
@@ -146,6 +157,7 @@ fn tools(init: std.process.Init, alloc: std.mem.Allocator, flags: Flags) !quill.
         .std_dir = try std.fs.path.resolve(alloc, &.{ bin, "..", "lib", "std" }),
         .c_headers_dir = try std.fs.path.resolve(alloc, &.{ bin, "..", "lib", "include" }),
         .include_dirs = flags.include_dirs.items,
+        .packages = flags.packages.items,
     };
 }
 

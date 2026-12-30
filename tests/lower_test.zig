@@ -562,7 +562,7 @@ test "structs keep their fields, and functions their declarations" {
     defer arena.deinit();
     const program = try lower_src(arena.allocator(),
         \\Point = struct {
-        \\    x: f64 = 0.0,
+        \\    pub x: f64 = 0.0,
         \\    owner: own<Bar>,
         \\};
         \\fn f() -> void {
@@ -571,13 +571,13 @@ test "structs keep their fields, and functions their declarations" {
     );
     try std.testing.expectEqualDeep(syntax.StructDecl{ .name = "Point", .fields = &.{
         .{ .name = "x", .effects = &.{.{ .name = "f64" }}, .has_default = true },
-        .{ .name = "owner", .effects = &.{.{ .name = "own", .args = &.{"Bar"} }} },
+        .{ .name = "owner", .effects = &.{.{ .name = "own", .args = &.{"Bar"} }}, .public = false },
     } }, program.structs[0]);
     try std.testing.expectEqualDeep(&[_]syntax.Local{.{
         .name = "n",
         .effects = &.{.{ .name = "i64" }},
         .value = .{ .literal = .{ .integer = "1" } },
-        .at = 80,
+        .at = 84,
     }}, program.fns[0].locals);
 }
 

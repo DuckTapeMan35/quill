@@ -1,0 +1,5 @@
+shapes = @import("shapes.qu");
+
+pub fn inside(s: &shapes.Square) -> i64 {
+    return s.side / 2;
+}

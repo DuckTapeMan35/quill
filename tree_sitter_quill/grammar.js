@@ -173,6 +173,7 @@ module.exports = grammar({
     ),
 
     field_declaration: ($) => seq(
+      optional(field('visibility', 'pub')),
       field('name', $.identifier),
       ':',
       field('effects', $._effects),

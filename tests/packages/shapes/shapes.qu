@@ -1,0 +1,14 @@
+std = @import("std");
+pub round = @import("round.qu");
+
+pub Square = struct {
+    pub side: i64,
+
+    pub fn area(self: &Square) -> i64 {
+        return self.side * self.side;
+    }
+};
+
+pub fn show(s: &Square) -> void: [std.io.stdout, io] {
+    std.io.print_int(s.area());
+}

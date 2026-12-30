@@ -90,10 +90,10 @@
     its path from the importing file's directory.
   - What a file declares `pub` can be used from other files: `shapes.area(...)`, `shapes.Point`,
     `shapes.Point.new(...)`, in expressions and in types (`own<*shapes.Point>`). Everything declared
-    at the top of a file needs `pub` to be used outside it. Fields don't, unless they're marked
-    `private`: `waiting: [bool, private] = false`
-    can only be used by the file that declares its struct, to read it, write it or give it
-    in a struct literal.
+    at the top of a file needs `pub` to be used outside it, and so does each field of a struct:
+    `pub name: static<&[]u8>`. A field without it can only be used by the file that declares its
+    struct, to read it, write it or give it in a struct literal. An enum's and a union's variants have
+    no `pub`, and can be used wherever it can.
   - `pub show = @import("show.qu");` passes an import on: `shapes.show.putchar(...)`.
   - A file named after a `pub` struct it declares is also that struct, as Zig's `Build.zig` is: with
     `Build` in `Build.qu`, `std.Build` is the struct, and `std.Build.Node` is something else in the file.
@@ -184,6 +184,9 @@
   - Files are grouped into packages, each named from one directory: the program's from the file being
     built, and `std` from `std.qu`. A file can import only inside its own package, and `std` from
     anywhere. No file of the program can be named `std` or `std.something`.
+  - `quill build game.qu --package shapes=../shapes/shapes.qu` gives the program a package, named from
+    the directory of its root file. The program's files import it with `@import("shapes")`, and no file
+    of the program can be named `shapes` or `shapes.something`. A package doesn't see the others.
   - It's split by what it does, and says so with effects a program is held to like its own:
   - `std.io.print`, `print_int` and `print_float` write to standard output and do `std.io.stdout`;
     `std.io.eprint` writes to standard error and does `std.io.stderr`.
@@ -198,7 +201,7 @@
     `-> void: [std.io.stdout, io]`.
   - `std.io.Writer` buffers standard output. It's declared `out: [std.io.Writer, std.io.Flush]`, its
     methods need that, and it must be flushed before it goes out of scope. A helper says what it leaves
-    behind: `std.io.Flush<_ -> written>`, or `<_ -> flushed>` if it flushes. Its fields are private,
+    behind: `std.io.Flush<_ -> written>`, or `<_ -> flushed>` if it flushes. Its fields aren't `pub`,
     so only its methods change its state.
   - `std.mem.wiped` is an effect on values: a function that says `key: [&mut []u8, std.mem.wiped]`
     calls `std.mem.wipe(key)` on every path that succeeds.
@@ -1404,6 +1407,9 @@
     whose `file` is the program.
   - `b.link_library(game, "raylib")` links it with a C library, and `b.library_path` and
     `b.include_path` say where else to look for libraries and headers. They take only programs.
+  - *Packages.* `b.import(game, b.package("shapes", "../shapes/shapes.qu"))` lets a program's files
+    import a package by that name, which is its root file and the others in its directory. Only the
+    programs a package is given to see it, so changing it compiles only those again.
   - `quill build game --mode fast` compiles the build's programs in that mode. What `build.qu`
     describes is itself always built in `debug`.
   - *Options.* `quill build -Dplayers=2` gives the build an option, which `build.qu` asks for by name:
@@ -1427,7 +1433,7 @@
 * Examples
   `examples/raylib` draws bouncing balls with raylib. A window there is owned, a frame has states so it
   can only be drawn on while it's open and must be ended, drawing is a spreading effect, and the frame's
-  field is private.
+  field isn't `pub`.
 
 * Open questions
   - ( ) Directories, links, and handles for reading or writing a file in parts.

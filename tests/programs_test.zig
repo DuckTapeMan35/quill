@@ -162,6 +162,47 @@ test "headers imported alike are translated once" {
     try std.testing.expectEqual(2, ms.list.len);
 }
 
+test "a package is refused when its name or its root can't be used" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const Package = quill.modules.Package;
+    const shapes: Package = .{ .name = "shapes", .root = "tests/packages/shapes/shapes.qu" };
+    const uses = "shapes = @import(\"shapes\");\n";
+    const Refused = struct { src: []const u8 = uses, packages: []const Package, why: []const u8 };
+    for ([_]Refused{
+        .{ .packages = &.{}, .why = "game.qu:1:1: no package here is named `shapes`, and a file is imported by its path, like `@import(\"shapes.qu\")`" },
+        .{
+            .packages = &.{.{ .name = "shapes", .root = "missing.qu" }},
+            .why = "game.qu:1:1: the package `shapes` should be at `missing.qu`, but it can't be read",
+        },
+        .{
+            .src = "round = @import(\"shapes/round.qu\");\n",
+            .packages = &.{shapes},
+            .why = "game.qu:1:1: `shapes/round.qu` would be named `shapes.round`, but `shapes` is a package's name",
+        },
+        .{
+            .packages = &.{ shapes, .{ .name = "shapes", .root = "other.qu" } },
+            .why = "two packages are named `shapes`: `tests/packages/shapes/shapes.qu` and `other.qu`",
+        },
+        .{
+            .packages = &.{.{ .name = "std", .root = "other.qu" }},
+            .why = "a package can't be named `std`, which is the standard library's name",
+        },
+        .{ .packages = &.{.{ .name = "my-shapes", .root = "other.qu" }}, .why = "a package can't be named `my-shapes`, which isn't a name" },
+        .{
+            .packages = &.{.{ .name = "shapes", .root = "shapes" }},
+            .why = "the package `shapes` is given by its root file, and `shapes` isn't a `.qu` file",
+        },
+    }) |r| {
+        var given = tools;
+        given.packages = r.packages;
+        const problems = (try quill.modules.load_source(alloc, io, "game.qu", r.src, given)).rejected;
+        try std.testing.expectEqual(1, problems.len);
+        try std.testing.expectEqualStrings(r.why, problems[0]);
+    }
+}
+
 // Every program here is written as `quill fmt` lays it out, which also shows that formatting doesn't
 // change what a program means: the standard library and all these tests are its examples
 test "the standard library and every test program are formatted" {
@@ -179,6 +220,8 @@ test "the standard library and every test program are formatted" {
         "tests/run",
         "tests/run/modules",
         "tests/warnings",
+        "tests/packages",
+        "tests/packages/shapes",
     };
     for (dirs) |dir| {
         for (try qu_files(alloc, dir)) |f| {

@@ -5,7 +5,7 @@ pub fn querying(sql: symbol<&[]u8>) -> void: effect<spreads<db>> {
 }
 
 pub Users = struct {
-    count: i64 = 0,
+    pub count: i64 = 0,
 
     pub fn load(self: &mut Users) -> !void: [db, io] {
         try sqlite_exec("select count(*) from users");

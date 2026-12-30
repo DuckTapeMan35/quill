@@ -1,0 +1,10 @@
+std = @import("std");
+shapes = @import("shapes");
+Square = shapes.Square;
+
+fn main() -> void: [std.io.stdout, io] {
+    s: Square = .{ .side = 6 };
+    shapes.show(&s);
+    std.io.print(" ");
+    std.io.print_int(shapes.round.inside(&s));
+}

@@ -5,8 +5,8 @@ pub Ordered = trait {
 // The larger of two values, kept together
 pub fn Best(T: [type, Ordered]) -> type {
     return struct {
-        a: T,
-        b: T,
+        pub a: T,
+        pub b: T,
 
         pub fn best(self: &Self) -> T {
             if (T.less(&self.a, &self.b)) {
@@ -19,7 +19,7 @@ pub fn Best(T: [type, Ordered]) -> type {
 
 pub fn Wrapped(T: type) -> type {
     return struct {
-        inner: T,
+        pub inner: T,
 
         pub fn get(self: &Self) -> T {
             return self.inner;
@@ -29,6 +29,6 @@ pub fn Wrapped(T: type) -> type {
 
 pub fn Counter(T: type) -> type {
     return struct {
-        n: T = 7,
+        pub n: T = 7,
     };
 }

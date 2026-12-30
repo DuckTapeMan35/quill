@@ -39,7 +39,8 @@ pub const Module = struct {
 };
 
 // Files whose namespaces are named from one directory: the program's, from the file being built, and
-// `std`'s, from its `std.qu`. A file imports only from its own package, or `std`.
+// `std`'s, from its `std.qu`. A file imports only from its own package, or `std`, and the program's files
+// from the packages it's given too.
 pub const Package = struct {
     name: []const u8,
     root: []const u8, // the path of its root file, whose namespace is the package's name
@@ -58,8 +59,14 @@ pub const Package = struct {
 };
 
 // What loading needs from outside the program: `std_dir` holds the standard library,
-// `c_headers_dir` the compiler's own C headers, like `stddef.h`, and `include_dirs` the ones `-I` adds
-pub const Tools = struct { std_dir: []const u8, c_headers_dir: []const u8, include_dirs: []const []const u8 = &.{} };
+// `c_headers_dir` the compiler's own C headers, like `stddef.h`, `include_dirs` the ones `-I` adds, and
+// `packages` what the program may import by name
+pub const Tools = struct {
+    std_dir: []const u8,
+    c_headers_dir: []const u8,
+    include_dirs: []const []const u8 = &.{},
+    packages: []const Package = &.{},
+};
 
 pub const Modules = struct {
     list: []const Module,
@@ -268,6 +275,7 @@ pub fn load(arena: Allocator, io: Io, path: []const u8, tools: Tools) !Loaded {
 }
 
 pub fn load_source(arena: Allocator, io: Io, path: []const u8, src: []const u8, tools: Tools) !Loaded {
+    if (try package_problem(arena, tools.packages)) |p| return .{ .rejected = try arena.dupe([]const u8, &.{p}) };
     var l: Loader = .{ .arena = arena, .io = io, .tools = tools };
     try l.list.append(arena, .{
         .id = "",
@@ -301,6 +309,29 @@ pub fn load_source(arena: Allocator, io: Io, path: []const u8, src: []const u8, 
 
 const max_size = 16 * 1024 * 1024;
 
+// Whether `id` is `name`, or `name.something`
+fn named_under(id: []const u8, name: []const u8) bool {
+    return std.mem.startsWith(u8, id, name) and (id.len == name.len or id[name.len] == '.');
+}
+
+// What's wrong with `packages`, which each start the names of what they declare
+fn package_problem(arena: Allocator, packages: []const Package) Allocator.Error!?[]const u8 {
+    for (packages, 0..) |p, i| {
+        const named = for (p.name) |c| {
+            if (!is_name_char(c)) break false;
+        } else p.name.len > 0 and !std.ascii.isDigit(p.name[0]);
+        if (!named) return try std.fmt.allocPrint(arena, "a package can't be named `{s}`, which isn't a name", .{p.name});
+        if (std.mem.eql(u8, p.name, "std")) return "a package can't be named `std`, which is the standard library's name";
+        if (!std.mem.endsWith(u8, p.root, ".qu")) {
+            return try std.fmt.allocPrint(arena, "the package `{s}` is given by its root file, and `{s}` isn't a `.qu` file", .{ p.name, p.root });
+        }
+        for (packages[0..i]) |other| if (std.mem.eql(u8, p.name, other.name)) {
+            return try std.fmt.allocPrint(arena, "two packages are named `{s}`: `{s}` and `{s}`", .{ p.name, other.root, p.root });
+        };
+    }
+    return null;
+}
+
 const Loader = struct {
     arena: Allocator,
     io: Io,
@@ -330,10 +361,16 @@ const Loader = struct {
             return l.open(index, item, package, package.root, missing);
         }
         if (!std.mem.endsWith(u8, relative, ".qu")) {
+            // Packages are the program's: they don't see each other
+            if (m.package.name.len == 0) for (l.tools.packages) |p| {
+                if (!std.mem.eql(u8, p.name, relative)) continue;
+                const missing = try std.fmt.allocPrint(l.arena, "the package `{s}` should be at `{s}`, but it can't be read", .{ p.name, p.root });
+                return l.open(index, item, p, p.root, missing);
+            };
             return l.problem(m, where, try std.fmt.allocPrint(
                 l.arena,
-                "a file is imported by its path, like `@import(\"{s}.qu\")`, and the standard library as `@import(\"std\")`",
-                .{relative},
+                "no package here is named `{s}`, and a file is imported by its path, like `@import(\"{s}.qu\")`",
+                .{ relative, relative },
             ));
         }
         const path = try std.fs.path.join(l.arena, &.{ std.fs.path.dirname(m.path) orelse "", relative });
@@ -344,8 +381,17 @@ const Loader = struct {
                 .{relative},
             ));
         };
-        if (m.package.name.len == 0 and (std.mem.eql(u8, id, "std") or std.mem.startsWith(u8, id, "std."))) {
-            return l.problem(m, where, try std.fmt.allocPrint(l.arena, "`{s}` would be named `{s}`, but `std` is the standard library's name", .{ relative, id }));
+        if (m.package.name.len == 0) {
+            if (named_under(id, "std")) return l.problem(m, where, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` would be named `{s}`, but `std` is the standard library's name",
+                .{ relative, id },
+            ));
+            for (l.tools.packages) |p| if (named_under(id, p.name)) return l.problem(m, where, try std.fmt.allocPrint(
+                l.arena,
+                "`{s}` would be named `{s}`, but `{s}` is a package's name",
+                .{ relative, id, p.name },
+            ));
         }
         return l.open(
             index,

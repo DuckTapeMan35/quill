@@ -1927,6 +1927,8 @@ const Build = struct {
     goals: std.ArrayList(graph.Goal) = .empty,
     files: std.ArrayList(*BuildFile) = .empty,
     flags: std.ArrayList(Flag) = .empty,
+    packages: std.ArrayList([:0]u8) = .empty, // each as the compiler is given it: `name=root`
+    imports: std.ArrayList(Import) = .empty,
     options: std.ArrayList(Option) = .empty,
     answer: struct { number: i64 = 0, text: graph.Text = .of("") } = .{},
     asked: bool,
@@ -1950,6 +1952,8 @@ const Build = struct {
         goals: usize,
         files: usize,
         flags: usize,
+        packages: usize,
+        imports: usize,
         options: usize,
     };
 
@@ -1963,6 +1967,8 @@ const Build = struct {
             .goals = b.goals.items.len,
             .files = b.files.items.len,
             .flags = b.flags.items.len,
+            .packages = b.packages.items.len,
+            .imports = b.imports.items.len,
             .options = b.options.items.len,
         } });
     }
@@ -1991,6 +1997,8 @@ const Build = struct {
             gpa.free(o.about);
         }
         while (b.flags.items.len > to.flags) gpa.free(b.flags.pop().?.text);
+        while (b.packages.items.len > to.packages) gpa.free(b.packages.pop().?);
+        b.imports.shrinkRetainingCapacity(to.imports);
         b.relations.shrinkRetainingCapacity(to.relations);
     }
 
@@ -2003,6 +2011,8 @@ const Build = struct {
             .goals = 0,
             .files = 0,
             .flags = 0,
+            .packages = 0,
+            .imports = 0,
             .options = 0,
         });
         b.nodes.deinit(gpa);
@@ -2011,6 +2021,8 @@ const Build = struct {
         b.goals.deinit(gpa);
         b.files.deinit(gpa);
         b.flags.deinit(gpa);
+        b.packages.deinit(gpa);
+        b.imports.deinit(gpa);
         b.options.deinit(gpa);
         b.arena.deinit();
         gpa.destroy(b);
@@ -2019,6 +2031,9 @@ const Build = struct {
 
 // What the compiler is run with for a program: `-lraylib`
 const Flag = struct { node: usize, text: [:0]u8 };
+
+// A program, and a package it can import
+const Import = struct { node: usize, package: usize };
 
 // One the build has asked for, and what's wrong with what it's given
 const Option = struct { name: []u8, about: []u8, wrong: ?[]const u8 = null, given: []const u8 = "" };
@@ -2110,6 +2125,26 @@ export fn quill_build_flag(b: *Build, node: usize, kind: u8, value: [*]const u8,
     b.grow();
     const text = std.fmt.allocPrintSentinel(gpa, "-{c}{s}", .{ kind, value[0..len] }, 0) catch out_of_memory();
     b.flags.append(gpa, .{ .node = node, .text = text }) catch out_of_memory();
+}
+
+// The same one each time it's asked for
+export fn quill_build_package(b: *Build, name: [*]const u8, len: usize, root: [*]const u8, root_len: usize) usize {
+    const text = std.fmt.allocPrintSentinel(gpa, "{s}={s}", .{ name[0..len], root[0..root_len] }, 0) catch out_of_memory();
+    for (b.packages.items, 0..) |p, i| if (std.mem.eql(u8, p, text)) {
+        gpa.free(text);
+        return i;
+    };
+    b.grow();
+    b.packages.append(gpa, text) catch out_of_memory();
+    return b.packages.items.len - 1;
+}
+
+export fn quill_build_import(b: *Build, node: usize, package: usize) void {
+    if (node >= b.nodes.items.len) @panic("a build was told about a node of another");
+    if (package >= b.packages.items.len) @panic("a build was told about a package of another");
+    for (b.imports.items) |i| if (i.node == node and i.package == package) return;
+    b.grow();
+    b.imports.append(gpa, .{ .node = node, .package = package }) catch out_of_memory();
 }
 
 export fn quill_build_file(b: *Build, path: [*]const u8, len: usize) usize {
@@ -2611,6 +2646,9 @@ export fn quill_task_compile(t: *Task, name: [*]const u8, len: usize, root: [*]c
         (if (t.build.asked) argument(3) else null) orelse "debug",
     }) catch out_of_memory();
     for (t.build.flags.items) |f| if (f.node == t.node.index) args.append(gpa, f.text) catch out_of_memory();
+    for (t.build.imports.items) |i| if (i.node == t.node.index) {
+        args.appendSlice(gpa, &.{ "--package", t.build.packages.items[i.package] }) catch out_of_memory();
+    };
     const how = if (t.build.program != null) compiled_how(args.items) else null;
     if (how) |h| if (kept_program(&h)) |bytes| {
         defer gpa.free(bytes);

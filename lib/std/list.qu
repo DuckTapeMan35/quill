@@ -5,7 +5,7 @@ pub fn List(T: type) -> type {
     return struct {
         // Its length is how many items there's room for; the first `len` are the list's
         buffer: own<[]T>,
-        len: i64 = 0,
+        pub len: i64 = 0,
 
         pub fn init(gpa: Allocator) -> !Self {
             return .{ .buffer = try gpa.alloc(T, 0) };
@@ -26,6 +26,11 @@ pub fn List(T: type) -> type {
         pub fn take(self: [Self, moves], gpa: Allocator) -> ![own<[]T>, out<self>] {
             try gpa.realloc(self.buffer, self.len);
             return self.buffer;
+        }
+
+        // How many items there's room for
+        pub fn capacity(self: &Self) -> i64 {
+            return self.buffer.len;
         }
 
         pub fn items(self: &Self) -> [&[]T, from<self>] {

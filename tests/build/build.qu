@@ -27,6 +27,9 @@ pub fn build(b: &mut Build) -> !void {
     b.library_path(calls_c, "lib");
     b.link_library(calls_c, "abi");
     b.goal("c", calls_c);
+    game: Node(Executable) = b.add(Build.compile, .{ .name = "game", .root = "../../../tests/packages/game.qu" });
+    b.import(game, b.package("shapes", "../../../tests/packages/shapes/shapes.qu"));
+    b.goal("game", game);
     overflows: Node(Executable) = b.add(Build.compile, .{ .name = "overflows", .root = "../../../tests/run/overflow_in_fast.qu" });
     b.goal("overflows", overflows);
 }
