@@ -167,11 +167,53 @@ test "headers imported alike are translated once" {
     try std.testing.expectEqual(2, ms.list.len);
 }
 
-test "an error about types points at the expression" {
+const Pointed = struct { line: usize, text: []const u8 };
+
+// What each error in `src` points at, in the order they're found
+fn expect_pointed(src: []const u8, wanted: []const Pointed) !void {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const src =
+    const ms = (try quill.modules.load_source(alloc, io, "a.qu", src, tools)).modules;
+    defer ms.deinit();
+    const program = try quill.lower.lower(alloc, &ms);
+    const found = try quill.checker.check_program(alloc, program.structs, program.machines, program.fns);
+    try std.testing.expectEqual(wanted.len, found.len);
+    for (wanted, found) |w, d| {
+        const p = d.place.?;
+        try std.testing.expectEqualStrings(w.text, src[p.start..p.end]);
+        try std.testing.expectEqual(w.line, p.line());
+    }
+}
+
+test "an error about ownership points at the statement" {
+    try expect_pointed(
+        \\Q = struct {
+        \\    x: i64 = 0,
+        \\};
+        \\
+        \\fn f(gpa: Allocator, c: bool) -> !void {
+        \\    q: ~*Q = try gpa.create(Q);
+        \\    p: &Q = &q;
+        \\    if (c) {
+        \\        p.x = 3;
+        \\        gpa.destroy(q);
+        \\        return;
+        \\    }
+        \\    for (0..2) |i| {
+        \\        gpa.destroy(q);
+        \\    }
+        \\}
+        \\
+    , &.{
+        .{ .line = 9, .text = "p.x = 3;" },
+        .{ .line = 14, .text = "gpa.destroy(q);" },
+        .{ .line = 5, .text = "f" },
+    });
+}
+
+test "an error about types points at the expression" {
+    try expect_pointed(
         \\Q = struct {
         \\    x: i64,
         \\};
@@ -185,28 +227,20 @@ test "an error about types points at the expression" {
         \\    for (0..2) |n| {
         \\        take(n, 1 + n);
         \\    }
+        \\    if (b) {
+        \\        return true;
+        \\    }
         \\    return b;
         \\}
         \\
-    ;
-    const ms = (try quill.modules.load_source(alloc, io, "a.qu", src, tools)).modules;
-    defer ms.deinit();
-    const program = try quill.lower.lower(alloc, &ms);
-    const found = try quill.checker.check_program(alloc, program.structs, program.machines, program.fns);
-    const Pointed = struct { line: usize, text: []const u8 };
-    const wanted = [_]Pointed{
+    , &.{
         .{ .line = 10, .text = "n" },
         .{ .line = 7, .text = "q == q" },
         .{ .line = 8, .text = "4" },
         .{ .line = 12, .text = "1 + n" },
-        .{ .line = 14, .text = "b" },
-    };
-    try std.testing.expectEqual(wanted.len, found.len);
-    for (wanted, found) |w, d| {
-        const p = d.place.?;
-        try std.testing.expectEqualStrings(w.text, src[p.start..p.end]);
-        try std.testing.expectEqual(w.line, p.line());
-    }
+        .{ .line = 15, .text = "return true;" },
+        .{ .line = 17, .text = "b" },
+    });
 }
 
 test "a package is refused when its name or its root can't be used" {

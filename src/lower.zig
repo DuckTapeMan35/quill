@@ -55,9 +55,19 @@ pub fn call_key(arena: Allocator, in: []const u8, path: []const u8, at: u32) All
 // Every file's functions and structs, named as they are across the program. Names and effects are
 // slices of the sources, so the trees can be destroyed afterwards.
 pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Program {
+    return lower_with(arena, ms, true);
+}
+
+// `places`: whether bodies say where each statement is, which tests that compare them leave out
+pub fn lower_with(arena: Allocator, ms: *const modules.Modules, places: bool) Allocator.Error!Program {
     const spans = try arena.create(syntax.Spans);
     spans.* = .empty;
-    var l: Lowerer = .{ .arena = arena, .modules = ms, .spans = spans };
+    var l: Lowerer = .{
+        .arena = arena,
+        .modules = ms,
+        .spans = spans,
+        .places = places,
+    };
     try l.types.put(l.arena, syntax.allocator_type, {});
     for (ms.list) |m| try l.check_brackets(m.tree.rootNode());
     for (ms.list) |m| try l.collect_bundles(m.tree.rootNode());
@@ -316,7 +326,10 @@ const Lowerer = struct {
     vars: std.array_hash_map.String(Var) = .empty,
     locals: std.ArrayList(Local) = .empty,
     uses: std.ArrayList(Use) = .empty,
+    used_at: std.ArrayList(Place) = .empty,
     spans: *syntax.Spans,
+    places: bool,
+    place: ?Place = null, // the statement being lowered
     captures: std.ArrayList(FnDecl.Captured) = .empty,
     loop_depth: u32 = 0,
     builtins: std.array_hash_map.String(FnDecl) = .empty,
@@ -890,6 +903,7 @@ const Lowerer = struct {
         l.vars.clearRetainingCapacity();
         l.locals = .empty;
         l.uses = .empty;
+        l.used_at = .empty;
         l.captures = .empty;
         l.in_scope.clearRetainingCapacity();
         l.declared.clearRetainingCapacity();
@@ -904,6 +918,7 @@ const Lowerer = struct {
         f.body = try l.block(node.childByFieldName("body").?);
         f.locals = l.locals.items;
         f.uses = l.uses.items;
+        f.used_at = l.used_at.items;
         f.spans = l.spans;
         f.captures = l.captures.items;
         return f;
@@ -1163,14 +1178,30 @@ const Lowerer = struct {
         return out.items;
     }
 
+    // What the types system checks in the statement being lowered
+    fn use(l: *Lowerer, u: Use) Allocator.Error!void {
+        try l.uses.append(l.arena, u);
+        try l.used_at.append(l.arena, l.place.?);
+    }
+
+    // What's lowered next is from `node`
+    fn enter(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        l.place = l.modules.place(node);
+        if (l.places) try out.append(l.arena, .{ .at = l.place.? });
+    }
+
     fn statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        if (kind(node) == .comment) return;
+        const within = l.place;
+        defer l.place = within;
+        try l.enter(out, node);
         switch (kind(node)) {
             .declaration => return l.declaration(out, node),
             .expression_statement => {
                 const e = node.namedChild(0).?;
                 if (kind(e) == .switch_expression) return l.choose(out, e, null, null);
                 if (kind(e) == .if_expression) return l.branch(out, e, null, null);
-                try l.uses.append(l.arena, .{ .statement = try l.expr(e) });
+                try l.use(.{ .statement = try l.expr(e) });
                 try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(e) } });
                 if (!is_call_form(e)) return l.reads(out, e);
                 if (try l.call_form(out, e, null)) |c| try out.append(l.arena, .{ .call = c });
@@ -1179,7 +1210,7 @@ const Lowerer = struct {
             .if_statement => {
                 if (node.childByFieldName("capture")) |capture| return l.if_unwrap(out, node, capture);
                 const condition = try l.expr(node.childByFieldName("condition").?);
-                try l.uses.append(l.arena, .{ .condition = condition });
+                try l.use(.{ .condition = condition });
                 try out.append(l.arena, .{ .evaluate = .{ .value = condition } });
                 try l.reads(out, node.childByFieldName("condition").?);
                 var then_body: std.ArrayList(Stmt) = .empty;
@@ -1197,7 +1228,7 @@ const Lowerer = struct {
             .while_statement => {
                 if (node.childByFieldName("capture")) |capture| return l.while_unwrap(out, node, capture);
                 var condition: std.ArrayList(Stmt) = .empty;
-                try l.uses.append(l.arena, .{ .condition = try l.expr(node.childByFieldName("condition").?) });
+                try l.use(.{ .condition = try l.expr(node.childByFieldName("condition").?) });
                 try condition.append(l.arena, .{ .evaluate = .{ .value = try l.expr(node.childByFieldName("condition").?) } });
                 try l.reads(&condition, node.childByFieldName("condition").?);
                 // The step is lowered once, then put at the end of the body and before each `continue`
@@ -1233,7 +1264,7 @@ const Lowerer = struct {
     // x = v;    x.a += 1;    also an arm of a `switch`: `else => x = v,`
     fn assignment(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         const operator = l.text(node.childByFieldName("operator").?);
-        try l.uses.append(l.arena, .{ .assign = .{
+        try l.use(.{ .assign = .{
             .target = try l.expr(node.childByFieldName("target").?),
             .value = try l.expr(node.childByFieldName("value").?),
             .op = if (eql(operator, "=")) null else operator[0 .. operator.len - 1],
@@ -1261,8 +1292,11 @@ const Lowerer = struct {
 
     // `i += 1` or `advance(&it)` after `while (...) :`
     fn step_of(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
+        const within = l.place;
+        defer l.place = within;
+        try l.enter(out, node);
         if (kind(node) == .bare_assignment) return l.assignment(out, node);
-        try l.uses.append(l.arena, .{ .statement = try l.expr(node) });
+        try l.use(.{ .statement = try l.expr(node) });
         try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(node) } });
         if (!is_call_form(node)) return l.reads(out, node);
         if (try l.call_form(out, node, null)) |c| try out.append(l.arena, .{ .call = c });
@@ -1287,7 +1321,7 @@ const Lowerer = struct {
         const value = try l.expr(subject);
         if (l.defining) {
             if (target != null) return l.report(node, "in a definition, a `switch` that gives a value isn't built yet");
-            try l.uses.append(l.arena, .{ .statement = value });
+            try l.use(.{ .statement = value });
             var lowered: std.ArrayList(Stmt.Arm) = .empty;
             for (arms) |arm| try lowered.append(l.arena, .{
                 .patterns = try l.patterns(arm),
@@ -1295,7 +1329,7 @@ const Lowerer = struct {
             });
             return out.append(l.arena, .{ .choose = .{ .value = value, .arms = lowered.items } });
         }
-        if (target == null) try l.uses.append(l.arena, .{ .statement = try l.choice(node, false) });
+        if (target == null) try l.use(.{ .statement = try l.choice(node, false) });
         try out.append(l.arena, .{ .evaluate = .{ .value = value } });
         try l.reads(out, subject);
         if (replace) |r| try out.append(l.arena, r);
@@ -1346,7 +1380,7 @@ const Lowerer = struct {
         const c = try l.expr(condition);
         try out.append(l.arena, .{ .evaluate = .{ .value = c } });
         const capture = node.childByFieldName("capture") orelse {
-            try l.uses.append(l.arena, .{ .condition = c });
+            try l.use(.{ .condition = c });
             try l.reads(out, condition);
             if (replace) |r| try out.append(l.arena, r);
             var then_body: std.ArrayList(Stmt) = .empty;
@@ -1361,7 +1395,7 @@ const Lowerer = struct {
                 .else_body = else_body.items,
             } });
         };
-        try l.uses.append(l.arena, .{ .unwrap = c });
+        try l.use(.{ .unwrap = c });
         const source = try l.unwrapped(out, condition) orelse return;
         if (replace) |r| try out.append(l.arena, r);
         const unwrapped_var = try l.value_var(condition);
@@ -1736,7 +1770,7 @@ const Lowerer = struct {
 
     fn if_unwrap(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node, capture: ts.Node) Allocator.Error!void {
         const condition = node.childByFieldName("condition").?;
-        try l.uses.append(l.arena, .{ .unwrap = try l.expr(condition) });
+        try l.use(.{ .unwrap = try l.expr(condition) });
         try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(condition) } });
         const source = try l.unwrapped(out, condition) orelse return;
         const of = try l.expr(condition);
@@ -1838,7 +1872,7 @@ const Lowerer = struct {
             .start = try l.expr(iterable.childByFieldName("start").?),
             .end = if (iterable.childByFieldName("end")) |end| try l.expr(end) else null,
         } } else .{ .items = try l.expr(iterable) });
-        try l.uses.append(l.arena, .{ .walk = walked.items });
+        try l.use(.{ .walk = walked.items });
         for (iterables.items) |iterable| if (kind(iterable) != .range) try out.append(
             l.arena,
             .{ .evaluate = .{ .value = try l.expr(iterable) } },
@@ -2090,7 +2124,7 @@ const Lowerer = struct {
     fn return_statement(l: *Lowerer, out: *std.ArrayList(Stmt), node: ts.Node) Allocator.Error!void {
         const value = node.namedChild(0) orelse return out.append(l.arena, .ret);
         if (kind(value) != .error_value) {
-            try l.uses.append(l.arena, .{ .ret = try l.expr(value) });
+            try l.use(.{ .ret = try l.expr(value) });
             try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(value), .returns = true } });
         }
         switch (kind(value)) {
@@ -2271,7 +2305,10 @@ const Lowerer = struct {
             .arm_return, .arm_break, .arm_continue => try l.statement(&out, body),
             .bare_assignment => try l.assignment(&out, body),
             else => {
-                try l.uses.append(l.arena, .{ .statement = try l.expr(body) });
+                const within = l.place;
+                defer l.place = within;
+                try l.enter(&out, body);
+                try l.use(.{ .statement = try l.expr(body) });
                 try out.append(l.arena, .{ .evaluate = .{ .value = try l.expr(body), .into = target } });
                 if (target) |x| {
                     if (!try l.given(&out, x, body, null)) try l.reads(&out, body);

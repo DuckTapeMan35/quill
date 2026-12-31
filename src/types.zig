@@ -219,7 +219,10 @@ pub fn check(
             );
         }
         const returns = s.declared_type(f.returns);
-        for (f.uses) |use| try s.check_use(use, returns);
+        for (f.uses, f.used_at) |use, at| {
+            s.place = at;
+            try s.check_use(use, returns);
+        }
         for (f.captures) |c| {
             if (c.unwraps) continue;
             const t = try s.type_of(c.of orelse continue, null) orelse continue;
@@ -794,7 +797,6 @@ const System = struct {
     }
 
     fn check_use(s: *System, use: syntax.Use, returns: ?Type) Allocator.Error!void {
-        s.place = (s.current orelse return).place;
         switch (use) {
             .statement, .condition, .unwrap, .ret => |e| s.enter(e),
             .assign => |a| s.enter(a.value),

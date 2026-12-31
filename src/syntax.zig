@@ -57,6 +57,7 @@ pub const Call = struct {
 };
 
 pub const Stmt = union(enum) {
+    at: Place, // the statement in the source that what follows is from
     read: []const u8,
     write: []const u8,
     share: Share,
@@ -359,6 +360,7 @@ pub const FnDecl = struct {
     body: ?[]const Stmt = &.{},
     locals: []const Local = &.{},
     uses: []const Use = &.{},
+    used_at: []const Place = &.{}, // the statement each of them is in
     captures: []const Captured = &.{}, // every capture: `i` of a range, an item, or what `if (maybe) |p|` holds
     builtin: ?Builtin = null,
     link_name: ?[]const u8 = null, // an extern's name as C knows it, whichever file declares it

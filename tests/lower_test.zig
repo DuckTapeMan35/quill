@@ -11,7 +11,7 @@ fn lower_src(arena: std.mem.Allocator, src: []const u8) !quill.lower.Program {
     defer tree.destroy();
     try std.testing.expectEqual(null, quill.parse.syntax_error(tree));
     const ms = try quill.modules.Modules.single(arena, "test.qu", src, tree);
-    return quill.lower.lower(arena, &ms);
+    return quill.lower.lower_with(arena, &ms, false);
 }
 
 fn expect_lowered(src: []const u8, expected: FnDecl) !void {
@@ -25,6 +25,7 @@ fn expect_lowered(src: []const u8, expected: FnDecl) !void {
     if (want.body == null) want.link_name = want.name;
     want.place = program.fns[0].place;
     want.spans = program.fns[0].spans;
+    want.used_at = program.fns[0].used_at;
     try std.testing.expectEqualDeep(want, program.fns[0]);
 }
 

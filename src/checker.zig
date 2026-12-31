@@ -285,6 +285,7 @@ const Checker = struct {
     structs: []const StructDecl,
     fns: []const FnDecl,
     self: *const FnDecl,
+    place: ?syntax.Place = null, // the statement being checked
     diagnostics: *std.ArrayList(Diagnostic),
     local_refs: LocalRefs = .empty,
     unwritten: std.array_hash_map.String([]const Effect) = .empty, // what captures and calls give, by name
@@ -303,7 +304,12 @@ const Checker = struct {
         for (c.diagnostics.items) |d| {
             if (std.mem.eql(u8, d.where, where) and std.mem.eql(u8, d.message, message)) return;
         }
-        try c.diagnostics.append(c.arena, .{ .where = where, .message = message, .help = help });
+        try c.diagnostics.append(c.arena, .{
+            .where = where,
+            .place = c.place,
+            .message = message,
+            .help = help,
+        });
     }
 
     fn find_fn(c: *Checker, name: []const u8) ?*const FnDecl {
@@ -523,6 +529,8 @@ const Checker = struct {
         for (start) |env| paths = try c.merge(paths, try c.one(try env.clone(c.arena)));
         const outer = c.here;
         defer c.here = outer;
+        const place = c.place;
+        defer c.place = place;
         for (stmts, 0..) |s, i| {
             if (paths.len == 0) break;
             try c.remaining.append(c.arena, stmts[i..]);
@@ -542,6 +550,7 @@ const Checker = struct {
     fn check_stmt(c: *Checker, before: Env, s: Stmt) Allocator.Error!Paths {
         var env = before;
         switch (s) {
+            .at => |p| c.place = p,
             // Untracked names, like an i64 local, have nothing to check
             .read => |x| {
                 try c.check_loans(x, false, try c.print("read `{s}`", .{root(x)}));
@@ -2366,7 +2375,7 @@ fn mentions(s: Stmt, x: []const u8) bool {
         .let_call => |let| call_mentions(let.call, x),
         .if_else => |b| block_mentions(b.then_body, x) or block_mentions(b.else_body, x),
         .loop => |l| block_mentions(l.condition, x) or block_mentions(l.body, x),
-        .ret, .ret_computed, .ret_error, .ret_caught, .loop_break, .loop_continue, .evaluate, .choose, .undefined => false,
+        .at, .ret, .ret_computed, .ret_error, .ret_caught, .loop_break, .loop_continue, .evaluate, .choose, .undefined => false,
     };
 }
 
