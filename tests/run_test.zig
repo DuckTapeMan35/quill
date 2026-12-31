@@ -647,3 +647,104 @@ test "a dependency is given the options that `build.qu.ill` says" {
         try std.testing.expectEqual(case.exit, built.term.exited);
     }
 }
+
+test "a program imports the packages of its project's dependencies" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const path = ".zig-cache/quill-run/dependency_packages";
+    const cwd = std.Io.Dir.cwd();
+    try cwd.deleteTree(io, path);
+    const Source = struct { []const u8, []const u8 };
+    const game =
+        \\std = @import("std");
+        \\Build = std.Build;
+        \\
+        \\pub fn build(b: &mut Build) -> void {
+        \\    game: Build.Node(Build.Executable) = b.add(Build.compile, .{ .name = "game", .root = "game.qu" });
+        \\    b.import(game, b.dependency("window").package("window"));
+        \\    b.import(game, b.dependency("colors").package("colors"));
+        \\}
+        \\
+    ;
+    for ([_]Source{
+        .{
+            "/colors/build.qu",
+            \\std = @import("std");
+            \\
+            \\pub fn build(b: &mut std.Build) -> void {
+            \\    b.package("colors", "src/colors.qu");
+            \\}
+            \\
+        },
+        .{ "/colors/src/colors.qu", "pub Color = struct {\n    pub red: i64,\n};\n" },
+        // Its C library and headers are found from its own directory
+        .{ "/window/build.qu.ill", ".{ .dependencies = .{ .colors = .{ .path = \"../colors\" } } }\n" },
+        .{
+            "/window/build.qu",
+            \\std = @import("std");
+            \\
+            \\pub fn build(b: &mut std.Build) -> void {
+            \\    window: std.Build.Package = b.package("window", "window.qu");
+            \\    b.import(window, b.dependency("colors").package("colors"));
+            \\    b.include_path(window, "c");
+            \\    b.library_path(window, "c");
+            \\    b.link_library(window, "abi");
+            \\}
+            \\
+        },
+        .{
+            "/window/window.qu",
+            \\colors = @import("colors");
+            \\c = @cImport(@cInclude("abi.h"));
+            \\
+            \\pub fn background() -> colors.Color: io {
+            \\    return .{ .red = @intFromFloat(c.abi_number_of(4.0).f) };
+            \\}
+            \\
+        },
+        .{ "/game/build.qu.ill", ".{ .dependencies = .{ .window = .{ .path = \"../window\" }, .colors = .{ .path = \"../colors\" } } }\n" },
+        .{
+            "/game/game.qu",
+            \\std = @import("std");
+            \\window = @import("window");
+            \\colors = @import("colors");
+            \\
+            \\fn main() -> void: [std.io.stdout, io] {
+            \\    background: colors.Color = window.background();
+            \\    std.io.print_int(background.red);
+            \\}
+            \\
+        },
+    }) |s| {
+        const file = try std.mem.concat(alloc, u8, &.{ path, s[0] });
+        try cwd.createDirPath(io, std.fs.path.dirname(file).?);
+        try cwd.writeFile(io, .{ .sub_path = file, .data = s[1] });
+    }
+    try cwd.createDirPath(io, path ++ "/window/c");
+    try cwd.copyFile(config.abi_lib, cwd, path ++ "/window/c/libabi.a", io, .{});
+    try cwd.copyFile(config.abi_h, cwd, path ++ "/window/c/abi.h", io, .{});
+
+    const Case = struct { build: []const u8, stderr: []const u8 = "" };
+    for ([_]Case{
+        .{ .build = game },
+        .{
+            .build = try std.mem.replaceOwned(u8, alloc, game, "dependency(\"colors\")", "dependency(\"color\")"),
+            .stderr = "error: `build.qu.ill` has no dependency `color`: it has `window`, `colors`\n",
+        },
+        .{
+            .build = try std.mem.replaceOwned(u8, alloc, game, "package(\"window\")", "package(\"windows\")"),
+            .stderr = "error: the dependency `window` has no package `windows`: it has `window`\n",
+        },
+    }) |case| {
+        try cwd.writeFile(io, .{ .sub_path = path ++ "/game/build.qu", .data = case.build });
+        const built = try std.process.run(alloc, io, .{
+            .argv = &.{ "../../../../zig-out/bin/quill", "build" },
+            .cwd = .{ .path = path ++ "/game" },
+        });
+        try std.testing.expectEqualStrings(case.stderr, built.stderr);
+        try std.testing.expectEqual(@as(u8, if (case.stderr.len > 0) 1 else 0), built.term.exited);
+        const ran = try std.process.run(alloc, io, .{ .argv = &.{path ++ "/game/quill-out/bin/game"} });
+        try std.testing.expectEqualStrings("5", ran.stdout);
+    }
+}

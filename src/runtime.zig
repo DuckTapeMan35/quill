@@ -4,6 +4,10 @@ const graph = @import("graph.zig");
 const Allocator = std.mem.Allocator;
 
 const checks = builtin.mode == .debug;
+// In place of a package that isn't there, which was said already
+const no_package = std.math.minInt(i64);
+// The project whose `build` runs, for when it fails
+var describing: ?[]const u8 = null;
 
 // Zig's default handler would bring stack traces, the debug-info reader and its I/O into every program
 pub const panic = std.debug.FullPanic(fail);
@@ -1936,13 +1940,15 @@ const Build = struct {
     goals: std.ArrayList(graph.Goal) = .empty,
     files: std.ArrayList(*BuildFile) = .empty,
     flags: std.ArrayList(Flag) = .empty,
-    packages: std.ArrayList([:0]u8) = .empty, // each as the compiler is given it: `name=root`
+    packages: std.ArrayList(Package) = .empty,
     imports: std.ArrayList(Import) = .empty,
     options: std.ArrayList(Option) = .empty,
     given: std.ArrayList(Given) = .empty,
     misgiven: bool = false, // whether an option was given what it doesn't take
     // Whose `build` is running: where the dependency is, or nowhere for the project being built
     dir: []const u8 = "",
+    depends: std.ArrayList(Depends) = .empty,
+    missing: bool = false, // whether it asked for a dependency, or a package of one, that isn't there
     answer: struct { number: i64 = 0, text: graph.Text = .of("") } = .{},
     asked: bool,
     program: ?Digest = null, // of the program running this build, which all its functions are part of
@@ -2010,7 +2016,7 @@ const Build = struct {
             gpa.free(o.about);
         }
         while (b.flags.items.len > to.flags) gpa.free(b.flags.pop().?.text);
-        while (b.packages.items.len > to.packages) gpa.free(b.packages.pop().?);
+        while (b.packages.items.len > to.packages) gpa.free(b.packages.pop().?.text);
         b.imports.shrinkRetainingCapacity(to.imports);
         b.relations.shrinkRetainingCapacity(to.relations);
     }
@@ -2038,6 +2044,7 @@ const Build = struct {
         b.imports.deinit(gpa);
         b.options.deinit(gpa);
         b.given.deinit(gpa);
+        b.depends.deinit(gpa);
         b.arena.deinit();
         gpa.destroy(b);
     }
@@ -2046,13 +2053,20 @@ const Build = struct {
 // What the compiler is run with for a program, or for those that import a package: `-lraylib`
 const Flag = struct { target: i64, text: [:0]u8 };
 
+// Files that can be imported by name, as the compiler is given them: `name=root`. `dir` is of the project
+// whose build made it.
+const Package = struct { text: [:0]u8, dir: []const u8 };
+
+// What the project in `dir` calls the one in `on`
+const Depends = struct { dir: []const u8, name: []const u8, on: []const u8 };
+
 // A program or a package, and a package it can import
 const Import = struct { into: i64, package: i64 };
 
 // A target is the node that compiles a program, or a package: -1 is the first, -2 the second
 fn package_at(b: *Build, target: i64) ?[:0]const u8 {
     if (target >= 0) return null;
-    return b.packages.items[@intCast(-1 - target)];
+    return b.packages.items[@intCast(-1 - target)].text;
 }
 
 fn check_target(b: *Build, target: i64) void {
@@ -2157,6 +2171,7 @@ export fn quill_build_goal(b: *Build, name: [*]const u8, len: usize, node: usize
 }
 
 export fn quill_build_flag(b: *Build, target: i64, kind: u8, value: [*]const u8, len: usize) void {
+    if (target == no_package) return;
     check_target(b, target);
     b.grow();
     const given = path_in(if (kind == 'l') "" else b.dir, value[0..len]);
@@ -2170,16 +2185,17 @@ export fn quill_build_package(b: *Build, name: [*]const u8, len: usize, root: [*
     const path = path_in(b.dir, root[0..root_len]);
     defer gpa.free(path);
     const text = std.fmt.allocPrintSentinel(gpa, "{s}={s}", .{ name[0..len], path }, 0) catch out_of_memory();
-    for (b.packages.items, 0..) |p, i| if (std.mem.eql(u8, p, text)) {
+    for (b.packages.items, 0..) |p, i| if (std.mem.eql(u8, p.text, text) and std.mem.eql(u8, p.dir, b.dir)) {
         gpa.free(text);
         return -1 - @as(i64, @intCast(i));
     };
     b.grow();
-    b.packages.append(gpa, text) catch out_of_memory();
+    b.packages.append(gpa, .{ .text = text, .dir = b.dir }) catch out_of_memory();
     return -@as(i64, @intCast(b.packages.items.len));
 }
 
 export fn quill_build_import(b: *Build, into: i64, package: i64) void {
+    if (into == no_package or package == no_package) return;
     check_target(b, into);
     check_target(b, package);
     for (b.imports.items) |i| if (i.into == into and i.package == package) return;
@@ -2187,13 +2203,48 @@ export fn quill_build_import(b: *Build, into: i64, package: i64) void {
     b.imports.append(gpa, .{ .into = into, .package = package }) catch out_of_memory();
 }
 
-// The project whose `build` runs, for when it fails
-var describing: ?[]const u8 = null;
-
 // What's said of the build from here on is what the project in `dir` says
 export fn quill_build_project(b: *Build, dir: [*]const u8, len: usize) void {
     b.dir = dir[0..len];
     describing = b.dir;
+}
+
+// The project calls the one in `on` `name`, as its `build.qu.ill` says
+export fn quill_build_depends(b: *Build, name: [*]const u8, len: usize, on: [*]const u8, on_len: usize) void {
+    b.depends.append(gpa, .{ .dir = b.dir, .name = name[0..len], .on = on[0..on_len] }) catch out_of_memory();
+}
+
+// Where it is in `depends`, or -1 when it's not there
+export fn quill_build_dependency(b: *Build, name: [*]const u8, len: usize) i64 {
+    var known: std.ArrayList(u8) = .empty;
+    defer known.deinit(gpa);
+    for (b.depends.items, 0..) |d, i| {
+        if (!std.mem.eql(u8, d.dir, b.dir)) continue;
+        if (std.mem.eql(u8, d.name, name[0..len])) return @intCast(i);
+        known.print(gpa, "{s}`{s}`", .{ if (known.items.len > 0) ", " else ": it has ", d.name }) catch out_of_memory();
+    }
+    const file = path_in(b.dir, "build.qu.ill");
+    defer gpa.free(file);
+    say("error: `{s}` has no dependency `{s}`{s}\n", .{ file, name[0..len], known.items });
+    b.missing = true;
+    return -1;
+}
+
+// The package that the dependency's build made with this name
+export fn quill_build_dependency_package(b: *Build, dependency: i64, name: [*]const u8, len: usize) i64 {
+    if (dependency < 0) return no_package;
+    const d = b.depends.items[@intCast(dependency)];
+    var known: std.ArrayList(u8) = .empty;
+    defer known.deinit(gpa);
+    for (b.packages.items, 0..) |p, i| {
+        if (!std.mem.eql(u8, p.dir, d.on)) continue;
+        const called = p.text[0..std.mem.findScalar(u8, p.text, '=').?];
+        if (std.mem.eql(u8, called, name[0..len])) return -1 - @as(i64, @intCast(i));
+        known.print(gpa, "{s}`{s}`", .{ if (known.items.len > 0) ", " else ": it has ", called }) catch out_of_memory();
+    }
+    say("error: the dependency `{s}` has no package `{s}`{s}\n", .{ d.name, name[0..len], known.items });
+    b.missing = true;
+    return no_package;
 }
 
 export fn quill_build_give(b: *Build, option: [*]const u8, len: usize) void {
@@ -2372,6 +2423,7 @@ fn options_fit(b: *Build) bool {
 }
 
 fn plan(b: *Build, goal: []const u8) bool {
+    if (b.missing) return false;
     _ = b.arena.reset(.free_all);
     b.order = &.{};
     var p: graph.Plan = .{

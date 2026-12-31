@@ -43,7 +43,7 @@ pub fn read_source(arena: Allocator, io: Io, dir: []const u8, src: []const u8) !
 }
 
 // Part of a build: `name` is what its `build.qu` is imported by, and `dir` where it is
-pub const Project = struct { name: []const u8, dir: []const u8, options: []const Option = &.{} };
+pub const Project = struct { name: []const u8, dir: []const u8, dependencies: []const Dependency, options: []const Option = &.{} };
 
 pub const Projects = union(enum) {
     projects: []const Project,
@@ -117,7 +117,7 @@ const Walk = struct {
         var n: usize = 2;
         while (w.names.contains(unique)) : (n += 1) unique = try std.fmt.allocPrint(w.arena, "{s}{d}", .{ name, n });
         try w.names.put(w.arena, unique, {});
-        try w.found.append(w.arena, .{ .name = unique, .dir = dir });
+        try w.found.append(w.arena, .{ .name = unique, .dir = dir, .dependencies = dependencies });
     }
 };
 

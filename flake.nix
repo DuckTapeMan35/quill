@@ -22,6 +22,15 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f system nixpkgs.legacyPackages.${system});
       grammarVersion =
         (builtins.fromJSON (builtins.readFile ./tree_sitter_quill/tree-sitter.json)).metadata.version;
+      # Fixes a crash on optional pointers. Remove once zls has its own fix.
+      patchedZls =
+        system:
+        zls.packages.${system}.zls.overrideAttrs (old: {
+          postPatch = (old.postPatch or "") + ''
+            sed -i '/maybe_dest_ptr_ty != .none and/{n;s/dest_ty, src_ty/maybe_dest_ptr_ty, maybe_src_ptr_ty/}' src/analyser/InternPool.zig
+            grep -q 'arena, maybe_dest_ptr_ty, maybe_src_ptr_ty' src/analyser/InternPool.zig
+          '';
+        });
       # headers and library quill links against
       libraries = pkgs: [
         pkgs.llvmPackages_22.llvm.dev
@@ -77,7 +86,7 @@
           default = pkgs.mkShell {
             packages = [
               pkgs.zig_0_17
-              zls.packages.${system}.zls
+              (patchedZls system)
               pkgs.tree-sitter
               pkgs.nodejs
               pkgs.raylib

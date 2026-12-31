@@ -48,6 +48,9 @@ fn build_main(alloc: std.mem.Allocator, io: Io, path: []const u8, projects: []co
         };
         const dir = if (last) "" else p.dir;
         try builds.print(alloc, "    b.project(\"{f}\");\n", .{std.zig.fmtString(dir)});
+        for (p.dependencies) |d| {
+            try builds.print(alloc, "    b.depends(\"{s}\", \"{f}\");\n", .{ d.name, std.zig.fmtString(d.path) });
+        }
         for (p.options) |o| {
             try builds.print(alloc, "    b.give(\"-D{s}={f}\");\n", .{ o.name, std.zig.fmtString(o.value) });
         }

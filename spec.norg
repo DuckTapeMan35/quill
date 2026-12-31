@@ -1421,6 +1421,8 @@
     `quill fmt` formats it too. Each dependency's `build` runs before those that need it, on the same
     build, with its paths from its own directory. Its goals and the nodes that nothing else needs are left
     out. A project can't depend on itself, even through others.
+  - `b.dependency("taylib").package("taylib")` is the package that taylib's `build` made by that name,
+    with all it was given there: `b.import(game, b.dependency("taylib").package("taylib"))`.
   - `.taylib = .{ .path = "../taylib", .options = .{ .gui = false } }` gives a dependency the options its
     `build` asks for, which can be `true`, `false`, numbers and strings. `-D` is only for the project
     being built. Projects that give the same dependency different values for one are refused, unless the
@@ -1443,7 +1445,7 @@
     imports, the C headers they include and the libraries it's linked with, besides the compiler and what
     it's told. One that's compiled with warnings is compiled each time, so that they're seen. The program
     that `build.qu` becomes is kept in the same way.
-  - Not built yet: testing programs as nodes, and using what a dependency's `build.qu` makes.
+  - Not built yet: testing programs as nodes.
 
 * Examples
   `examples/raylib` draws bouncing balls with raylib. A window there is owned, a frame has states so it
