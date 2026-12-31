@@ -3,6 +3,7 @@ const ts = @import("tree-sitter");
 const syntax = @import("syntax.zig");
 const modules = @import("modules.zig");
 
+const Diagnostic = @import("report.zig").Diagnostic;
 const Allocator = std.mem.Allocator;
 const Effect = syntax.Effect;
 const Param = syntax.Param;
@@ -19,19 +20,6 @@ const Case = syntax.OnError.Case;
 const io_type = "std.io.Io";
 const build_type = "std.Build.Build";
 const future_type = "std.io.Future";
-
-pub const Diagnostic = struct {
-    path: []const u8,
-    line: u32,
-    column: u32,
-    message: []const u8,
-    warning: bool = false,
-
-    pub fn format(d: Diagnostic, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        try w.print("{s}:{d}:{d}: {s}", .{ d.path, d.line, d.column, if (d.warning) "warning: " else "" });
-        try syntax.write_shown(w, d.message);
-    }
-};
 
 pub const Program = struct {
     structs: []const StructDecl,
@@ -366,13 +354,12 @@ const Lowerer = struct {
     }
 
     fn report(l: *Lowerer, node: ts.Node, message: []const u8) Allocator.Error!void {
-        const p = node.startPoint();
-        const d: Diagnostic = .{ .path = l.modules.of(node).path, .line = p.row + 1, .column = p.column + 1, .message = message };
+        const place = l.modules.place(node);
         // The types system's view of an expression is made more than once
         for (l.diagnostics.items) |old| {
-            if (old.line == d.line and old.column == d.column and eql(old.path, d.path) and eql(old.message, d.message)) return;
+            if (old.place.start == place.start and eql(old.place.path, place.path) and eql(old.message, message)) return;
         }
-        try l.diagnostics.append(l.arena, d);
+        try l.diagnostics.append(l.arena, .{ .message = message, .place = place });
     }
 
     // Without brackets, `-> T out<self>` would look like it returns two things
@@ -3159,14 +3146,7 @@ const Lowerer = struct {
     }
 
     fn warn(l: *Lowerer, node: ts.Node, message: []const u8) Allocator.Error!void {
-        const p = node.startPoint();
-        try l.warnings.append(l.arena, .{
-            .path = l.modules.of(node).path,
-            .line = p.row + 1,
-            .column = p.column + 1,
-            .message = message,
-            .warning = true,
-        });
+        try l.warnings.append(l.arena, .{ .level = .warning, .message = message, .place = l.modules.place(node) });
     }
 
     // `f: ~std.io.Future(g) = io.async(g, ...);` with `f` awaited by the next statement: a plain call says

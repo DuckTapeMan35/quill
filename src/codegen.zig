@@ -6,11 +6,11 @@ const modules = @import("modules.zig");
 const defined_calls = @import("calls.zig");
 
 const Mode = @import("backend.zig").Mode;
+const Diagnostic = @import("report.zig").Diagnostic;
 const Allocator = std.mem.Allocator;
 const Effect = syntax.Effect;
 const FnDecl = syntax.FnDecl;
 const StructDecl = syntax.StructDecl;
-const Diagnostic = lower.Diagnostic;
 
 // `coroutines`: some function suspends, so LLVM has state machines to make
 pub const Output = struct { ir: []const u8, diagnostics: []const Diagnostic, coroutines: bool };
@@ -473,13 +473,7 @@ const Gen = struct {
     }
 
     fn report(g: *Gen, node: ts.Node, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
-        const p = node.startPoint();
-        try g.diagnostics.append(g.arena, .{
-            .path = g.modules.of(node).path,
-            .line = p.row + 1,
-            .column = p.column + 1,
-            .message = try g.print(fmt, args),
-        });
+        try g.diagnostics.append(g.arena, .{ .message = try g.print(fmt, args), .place = g.modules.place(node) });
     }
 
     fn unsupported(g: *Gen, node: ts.Node, what: []const u8) Allocator.Error!void {

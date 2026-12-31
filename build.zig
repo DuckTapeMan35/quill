@@ -155,7 +155,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     }) });
     test_step.dependOn(&b.addRunArtifact(runtime_tests).step);
-    for ([_][]const u8{ "states", "syntax", "parse", "lower", "manifest", "programs", "run" }) |name| {
+    for ([_][]const u8{ "states", "syntax", "parse", "report", "lower", "manifest", "programs", "run" }) |name| {
         const tests = b.addTest(.{ .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("tests/{s}_test.zig", .{name})),
             .target = target,

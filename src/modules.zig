@@ -1,9 +1,11 @@
 const std = @import("std");
-const Allocator = std.mem.Allocator;
-const Io = std.Io;
 const ts = @import("tree-sitter");
 const parse = @import("parse.zig");
 const cimport = @import("cimport.zig");
+
+const Place = @import("report.zig").Place;
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
 
 pub const Module = struct {
     id: []const u8,
@@ -106,6 +108,11 @@ pub const Modules = struct {
             if (m.tree == node.tree) return m;
         }
         unreachable;
+    }
+
+    pub fn place(ms: *const Modules, node: ts.Node) Place {
+        const m = ms.of(node);
+        return .of(m.path, m.src, node);
     }
 
     pub fn text(ms: *const Modules, node: ts.Node) []const u8 {

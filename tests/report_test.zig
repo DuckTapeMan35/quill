@@ -1,0 +1,58 @@
+const std = @import("std");
+const quill = @import("quill");
+
+const Place = quill.report.Place;
+
+fn place(src: []const u8, what: []const u8) Place {
+    const start: u32 = @intCast(std.mem.find(u8, src, what).?);
+    return .{ .path = "a.qu", .src = src, .start = start, .end = start + @as(u32, @intCast(what.len)) };
+}
+
+test "an error shows its line, with what it's about underlined" {
+    const src = "fn main() -> void {\n    if (a != b) {\n    }\n}\n";
+    try std.testing.expectFmt(
+        \\error: `!=` compares numbers
+        \\ --> a.qu:2:9
+        \\  |
+        \\2 |     if (a != b) {
+        \\  |         ^^^^^^
+        \\  |
+        \\  = help: compare what's inside one by one
+        \\
+    , "{f}", .{quill.report.Diagnostic{
+        .message = "`!=` compares numbers",
+        .place = place(src, "a != b"),
+        .help = "compare what's inside one by one",
+    }});
+}
+
+test "what's on more than one line is underlined on its first" {
+    const src = "\n\n\n\n\n\n\n\n\nfn main() -> void {\n}\n";
+    try std.testing.expectFmt(
+        \\warning: `main` does nothing
+        \\  --> a.qu:10:1
+        \\   |
+        \\10 | fn main() -> void {
+        \\   | ^^^^^^^^^^^^^^^^^^^
+        \\
+    , "{f}", .{quill.report.Diagnostic{
+        .level = .warning,
+        .message = "`main` does nothing",
+        .place = place(src, "fn main() -> void {\n}"),
+    }});
+}
+
+test "tabs and letters of more than one byte don't move the line under it" {
+    try std.testing.expectFmt(
+        "error: no\n --> a.qu:1:8\n  |\n1 | \t\"é\" + b;\n  | \t      ^\n",
+        "{f}",
+        .{quill.report.Diagnostic{ .message = "no", .place = place("\t\"é\" + b;\n", "b") }},
+    );
+    // Where something is missing at the end of a file
+    const src = "fn";
+    try std.testing.expectFmt(
+        "error: no\n --> a.qu:1:3\n  |\n1 | fn\n  |   ^\n",
+        "{f}",
+        .{quill.report.Diagnostic{ .message = "no", .place = .{ .path = "a.qu", .src = src, .start = 2, .end = 2 } }},
+    );
+}
