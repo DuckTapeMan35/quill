@@ -10,6 +10,7 @@ const assigned = @import("assigned.zig");
 const variants = @import("variants.zig");
 const defined_calls = @import("calls.zig");
 
+pub const Diagnostic = @import("report.zig").Diagnostic;
 const Allocator = std.mem.Allocator;
 const Effect = syntax.Effect;
 const Param = syntax.Param;
@@ -34,22 +35,6 @@ fn future_field(x: []const u8) ?[]const u8 {
     }
     return null;
 }
-
-pub const Diagnostic = struct {
-    where: []const u8, // "fn caller", "struct Bar"
-    message: []const u8,
-    help: ?[]const u8 = null,
-
-    pub fn format(d: Diagnostic, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        try w.writeAll("error: ");
-        try syntax.write_shown(w, d.message);
-        try w.print("\n  --> in {s}", .{d.where});
-        if (d.help) |help| {
-            try w.writeAll("\n  = help: ");
-            try syntax.write_shown(w, help);
-        }
-    }
-};
 
 const Env = struct {
     states: States = .empty,
@@ -280,7 +265,19 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, machines: []
     try defined_calls.check(arena, structs, fns, &diagnostics);
     try assigned.check(arena, fns, &diagnostics);
     try variants.check(arena, structs, fns, &diagnostics);
+    for (diagnostics.items) |*d| if (d.place == null) {
+        d.place = place_of(d.where, structs, machines, fns);
+    };
     return diagnostics.items;
+}
+
+// Where what's called `fn main`, `struct Bar` or `states Conn` is declared
+fn place_of(where: []const u8, structs: []const StructDecl, machines: []const syntax.Machine, fns: []const FnDecl) ?syntax.Place {
+    const kind, const name = std.mem.cutScalar(u8, where, ' ') orelse return null;
+    if (std.mem.eql(u8, kind, "fn")) for (fns) |f| if (std.mem.eql(u8, f.name, name)) return f.place;
+    if (std.mem.eql(u8, kind, "struct")) for (structs) |st| if (std.mem.eql(u8, st.name, name)) return st.place;
+    if (std.mem.eql(u8, kind, "states")) for (machines) |m| if (std.mem.eql(u8, m.name, name)) return m.place;
+    return null;
 }
 
 const Checker = struct {

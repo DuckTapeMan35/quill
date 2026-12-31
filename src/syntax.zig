@@ -1,5 +1,7 @@
 const std = @import("std");
 
+pub const Place = @import("report.zig").Place;
+
 pub const Effect = struct {
     name: []const u8,
     args: []const []const u8 = &.{},
@@ -196,6 +198,7 @@ pub const StructField = struct {
 pub const Machine = struct {
     name: []const u8,
     states: []const State,
+    place: ?Place = null,
 
     pub const State = struct { name: []const u8, effects: []const Effect }; // `[start, end]`, `u8`
 };
@@ -207,6 +210,7 @@ pub const StructDecl = struct {
     fields: []const StructField = &.{},
     effects: []const Effect = &.{}, // `File = struct: own { ... }`: on every value of it
     module: []const u8 = "", // the file that declares it, as `std.io`
+    place: ?Place = null, // its name, unless the compiler made it
     kind: Kind = .structure,
     tag: ?Int = null, // what an enum, or a tagged union, holds which variant in
     variants: []const Variant = &.{}, // an enum's
@@ -344,6 +348,7 @@ pub const FnDecl = struct {
     futures: bool = false, // it's given or gives a `std.io.Future`, or something that can hold one
     recurses: bool = false, // it suspends, and what it calls can call it again
     module: []const u8 = "", // the file that declares it, as `std.io`
+    place: ?Place = null, // its name, unless the compiler made it
 
     // `of`: null for a range
     pub const Captured = struct { name: []const u8, kind: Arg.Kind = .value, of: ?Expr = null, unwraps: bool = false };

@@ -56,3 +56,18 @@ test "tabs and letters of more than one byte don't move the line under it" {
         .{quill.report.Diagnostic{ .message = "no", .place = .{ .path = "a.qu", .src = src, .start = 2, .end = 2 } }},
     );
 }
+
+test "an error in what's made for each type says which" {
+    const src = "fn same(T: type) -> bool {}\n";
+    try std.testing.expectFmt(
+        \\error: no
+        \\ --> a.qu:1:4
+        \\  |
+        \\1 | fn same(T: type) -> bool {}
+        \\  |    ^^^^
+        \\  |
+        \\  = note: in fn same<Q>
+        \\  = help: yes
+        \\
+    , "{f}", .{quill.report.Diagnostic{ .message = "no", .place = place(src, "same"), .where = "fn same<Q>", .help = "yes" }});
+}

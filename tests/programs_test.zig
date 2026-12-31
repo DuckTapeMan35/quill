@@ -61,6 +61,8 @@ fn messages(alloc: std.mem.Allocator, path: []const u8) ![]const []const u8 {
     for (program.diagnostics) |d| try out.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
     if (out.items.len > 0) return out.items;
     for (try quill.checker.check_program(alloc, program.structs, program.machines, program.fns)) |d| {
+        // What the compiler makes for a type, like `Allocator.alloc(&mut Node)`, is in no file
+        try std.testing.expect(d.place != null or std.mem.findScalar(u8, d.where, '(') != null);
         const text = if (d.help) |help| try std.fmt.allocPrint(alloc, "{s}\n    {s}", .{ d.message, help }) else d.message;
         try out.append(alloc, try shown(alloc, text));
     }

@@ -4,6 +4,7 @@ const syntax = @import("syntax.zig");
 const modules = @import("modules.zig");
 
 const Diagnostic = @import("report.zig").Diagnostic;
+const Place = @import("report.zig").Place;
 const Allocator = std.mem.Allocator;
 const Effect = syntax.Effect;
 const Param = syntax.Param;
@@ -144,6 +145,7 @@ fn lower_file(
             .extern_function => {
                 var f = try l.signature(item);
                 f.name = try l.global(item);
+                f.place = l.declared_at(item);
                 // Linked by the name C knows it by, whatever file declares it
                 f.link_name = l.text(item.childByFieldName("name").?);
                 try fns.append(arena, f);
@@ -176,6 +178,7 @@ fn lower_file(
                     .fields = fields.items,
                     .effects = try l.field_effects(item, "effects"),
                     .module = l.modules.of(item).id,
+                    .place = l.declared_at(item),
                 });
             },
             .enum_declaration, .union_declaration => {
@@ -203,7 +206,11 @@ fn lower_file(
                         .effects = try l.field_effects(member, "effects"),
                     });
                 }
-                try machines.append(arena, .{ .name = try l.global(item), .states = states.items });
+                try machines.append(arena, .{
+                    .name = try l.global(item),
+                    .states = states.items,
+                    .place = l.declared_at(item),
+                });
             },
             else => {},
         }
@@ -360,6 +367,11 @@ const Lowerer = struct {
             if (old.place.?.start == place.start and eql(old.place.?.path, place.path) and eql(old.message, message)) return;
         }
         try l.diagnostics.append(l.arena, .{ .message = message, .place = place });
+    }
+
+    // Where a declaration is, by its name when it has one
+    fn declared_at(l: *Lowerer, node: ts.Node) Place {
+        return l.modules.place(node.childByFieldName("name") orelse node);
     }
 
     // Without brackets, `-> T out<self>` would look like it returns two things
@@ -867,6 +879,7 @@ const Lowerer = struct {
     fn function(l: *Lowerer, node: ts.Node, owner: ?[]const u8) Allocator.Error!FnDecl {
         var f = try l.signature(node);
         f.module = l.modules.of(node).id;
+        f.place = l.declared_at(node);
         f.name = l.naming orelse if (owner) |o| try l.qualified(o, f.name) else try l.global(node);
         // A copy is given its types where it's named, so it takes none
         if (l.naming != null) f.params = try l.without_types(f.params);

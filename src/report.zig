@@ -63,6 +63,7 @@ pub const Diagnostic = struct {
     level: enum { @"error", warning } = .@"error",
     message: []const u8,
     place: ?Place = null, // when it's about more than what a file says
+    where: []const u8 = "", // what it's in: `fn main`, `struct Bar`
     help: ?[]const u8 = null,
 
     // As `rustc` shows them, with an empty line after
@@ -70,14 +71,21 @@ pub const Diagnostic = struct {
         try w.print("{t}: ", .{d.level});
         try syntax.write_shown(w, d.message);
         try w.writeByte('\n');
-        if (d.place) |p| try p.write(w);
-        const help = d.help orelse return;
+        if (d.place) |p| try p.write(w) else if (d.where.len > 0) try w.print(" --> in {s}\n", .{d.where});
+        // One place in the source is many functions, when it's in what's made for each type
+        const made = d.place != null and std.mem.findAny(u8, d.where, "(<") != null;
+        if (!made and d.help == null) return;
         const gutter = if (d.place) |p| std.fmt.count("{d}", .{p.line()}) else 1;
         try w.splatByteAll(' ', gutter);
         try w.writeAll(" |\n");
+        if (made) try note(w, gutter, "note: in ", d.where);
+        if (d.help) |help| try note(w, gutter, "help: ", help);
+    }
+
+    fn note(w: *Writer, gutter: usize, kind: []const u8, text: []const u8) Writer.Error!void {
         try w.splatByteAll(' ', gutter);
-        try w.writeAll(" = help: ");
-        try syntax.write_shown(w, help);
+        try w.print(" = {s}", .{kind});
+        try syntax.write_shown(w, text);
         try w.writeByte('\n');
     }
 

@@ -23,6 +23,7 @@ fn expect_lowered(src: []const u8, expected: FnDecl) !void {
     // An extern is linked by the name it's declared with
     var want = expected;
     if (want.body == null) want.link_name = want.name;
+    want.place = program.fns[0].place;
     try std.testing.expectEqualDeep(want, program.fns[0]);
 }
 
@@ -572,7 +573,9 @@ test "structs keep their fields, and functions their declarations" {
     try std.testing.expectEqualDeep(syntax.StructDecl{ .name = "Point", .fields = &.{
         .{ .name = "x", .effects = &.{.{ .name = "f64" }}, .has_default = true },
         .{ .name = "owner", .effects = &.{.{ .name = "own", .args = &.{"Bar"} }}, .public = false },
-    } }, program.structs[0]);
+    }, .place = program.structs[0].place }, program.structs[0]);
+    try std.testing.expectEqual(1, program.structs[0].place.?.line());
+    try std.testing.expectEqual(5, program.fns[0].place.?.line());
     try std.testing.expectEqualDeep(&[_]syntax.Local{.{
         .name = "n",
         .effects = &.{.{ .name = "i64" }},
