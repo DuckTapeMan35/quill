@@ -3,6 +3,7 @@ const ts = @import("tree-sitter");
 const parse = @import("parse.zig");
 const syntax = @import("syntax.zig");
 
+const Diagnostic = @import("report.zig").Diagnostic;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -16,7 +17,7 @@ pub const Option = struct { name: []const u8, value: []const u8 };
 
 pub const Manifest = union(enum) {
     dependencies: []const Dependency,
-    rejected: []const []const u8,
+    rejected: []const Diagnostic,
 };
 
 // What the project in `dir` says it needs, which is nothing when it has no `build.qu.ill`
@@ -33,9 +34,9 @@ pub fn read_source(arena: Allocator, io: Io, dir: []const u8, src: []const u8) !
     const path = try std.fs.path.resolve(arena, &.{ dir, file_name });
     const tree = try parse.parse(src);
     defer tree.destroy();
-    if (parse.syntax_error(tree)) |e| {
-        return .{ .rejected = try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "{s}:{f}", .{ path, e })}) };
-    }
+    if (try parse.check(arena, tree, path, src)) |e| return .{
+        .rejected = try arena.dupe(Diagnostic, &.{e}),
+    };
     var r: Reader = .{ .arena = arena, .io = io, .dir = dir, .path = path, .src = src };
     try r.manifest(tree.rootNode());
     if (r.problems.items.len > 0) return .{ .rejected = r.problems.items };
@@ -43,11 +44,16 @@ pub fn read_source(arena: Allocator, io: Io, dir: []const u8, src: []const u8) !
 }
 
 // Part of a build: `name` is what its `build.qu` is imported by, and `dir` where it is
-pub const Project = struct { name: []const u8, dir: []const u8, dependencies: []const Dependency, options: []const Option = &.{} };
+pub const Project = struct {
+    name: []const u8,
+    dir: []const u8,
+    dependencies: []const Dependency,
+    options: []const Option = &.{},
+};
 
 pub const Projects = union(enum) {
     projects: []const Project,
-    rejected: []const []const u8,
+    rejected: []const Diagnostic,
 };
 
 // The project in `dir` and all it depends on, each after its own dependencies
@@ -66,7 +72,11 @@ const Walk = struct {
     within: std.ArrayList([]const u8) = .empty, // the projects this one was reached through
     names: std.StringHashMapUnmanaged(void) = .empty,
     given: std.ArrayList(struct { by: []const u8, to: []const u8, option: Option }) = .empty,
-    problems: std.ArrayList([]const u8) = .empty,
+    problems: std.ArrayList(Diagnostic) = .empty,
+
+    fn problem(w: *Walk, message: []const u8) Allocator.Error!void {
+        try w.problems.append(w.arena, .{ .message = message });
+    }
 
     // What the project in `dir` is given by all that depend on it, which have to agree, unless the one being
     // built says. That's the first in `given`, and the last in `found`.
@@ -82,7 +92,7 @@ const Walk = struct {
                 continue;
             };
             if (std.mem.eql(u8, first.by, built) or std.mem.eql(u8, first.option.value, g.option.value)) continue;
-            try w.problems.append(w.arena, try std.fmt.allocPrint(
+            try w.problem(try std.fmt.allocPrint(
                 w.arena,
                 "`{s}` is given `{s}` as its option `{s}` by `{s}`, and `{s}` by `{s}`: say which in `{s}`",
                 .{ dir, first.option.value, g.option.name, first.by, g.option.value, g.by, file_name },
@@ -96,7 +106,7 @@ const Walk = struct {
         for (w.within.items, 0..) |d, i| if (std.mem.eql(u8, d, dir)) {
             var through: std.ArrayList(u8) = .empty;
             for (w.within.items[i + 1 ..]) |between| try through.print(w.arena, "`{s}`, which needs ", .{between});
-            return w.problems.append(w.arena, try std.fmt.allocPrint(
+            return w.problem(try std.fmt.allocPrint(
                 w.arena,
                 "a project can't depend on itself: `{s}` needs {s}`{s}`",
                 .{ dir, through.items, dir },
@@ -128,7 +138,7 @@ const Reader = struct {
     path: []const u8,
     src: []const u8,
     dependencies: std.ArrayList(Dependency) = .empty,
-    problems: std.ArrayList([]const u8) = .empty,
+    problems: std.ArrayList(Diagnostic) = .empty,
 
     fn manifest(r: *Reader, root: ts.Node) !void {
         var i: u32 = 0;
@@ -218,8 +228,7 @@ const Reader = struct {
     }
 
     fn problem(r: *Reader, node: ts.Node, message: []const u8) Allocator.Error!void {
-        const at = node.startPoint();
-        try r.problems.append(r.arena, try r.print("{s}:{d}:{d}: {s}", .{ r.path, at.row + 1, at.column + 1, message }));
+        try r.problems.append(r.arena, .{ .message = message, .place = .of(r.path, r.src, node) });
     }
 };
 

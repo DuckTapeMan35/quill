@@ -4,6 +4,7 @@ const parse = @import("parse.zig");
 const cimport = @import("cimport.zig");
 
 const Place = @import("report.zig").Place;
+const Diagnostic = @import("report.zig").Diagnostic;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -91,7 +92,7 @@ pub const Modules = struct {
             .tree = tree,
             .package = .{ .name = "", .root = path },
         };
-        var problems: std.ArrayList([]const u8) = .empty;
+        var problems: std.ArrayList(Diagnostic) = .empty;
         try collect_decls(arena, &list[0], &problems);
         var ms: Modules = .{ .list = list };
         try ms.collect_owners(arena);
@@ -272,20 +273,28 @@ fn is_name_char(c: u8) bool {
 
 pub const Loaded = union(enum) {
     modules: Modules,
-    rejected: []const []const u8,
+    rejected: []const Diagnostic,
 };
 
 // Reads `path`, then every file it imports, and every file those import. A file is read once
 // however many import it, and imports can go in circles, as in Zig.
 pub fn load(arena: Allocator, io: Io, path: []const u8, tools: Tools) !Loaded {
     const src = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max_size)) catch {
-        return .{ .rejected = &.{try std.fmt.allocPrint(arena, "{s}: can't be read", .{path})} };
+        return .{ .rejected = try arena.dupe(Diagnostic, &.{.{
+            .message = try std.fmt.allocPrint(
+                arena,
+                "`{s}` can't be read",
+                .{path},
+            ),
+        }}) };
     };
     return load_source(arena, io, path, src, tools);
 }
 
 pub fn load_source(arena: Allocator, io: Io, path: []const u8, src: []const u8, tools: Tools) !Loaded {
-    if (try package_problem(arena, tools.packages)) |p| return .{ .rejected = try arena.dupe([]const u8, &.{p}) };
+    if (try package_problem(arena, tools.packages)) |p| return .{
+        .rejected = try arena.dupe(Diagnostic, &.{.{ .message = p }}),
+    };
     var l: Loader = .{ .arena = arena, .io = io, .tools = tools };
     try l.list.append(arena, .{
         .id = "",
@@ -297,8 +306,8 @@ pub fn load_source(arena: Allocator, io: Io, path: []const u8, src: []const u8, 
     var next: usize = 0;
     while (next < l.list.items.len) : (next += 1) {
         const m = &l.list.items[next];
-        if (parse.syntax_error(m.tree)) |e| {
-            try l.problems.append(arena, try std.fmt.allocPrint(arena, "{s}:{f}", .{ m.path, e }));
+        if (try parse.check(arena, m.tree, m.path, m.src)) |e| {
+            try l.problems.append(arena, e);
             continue;
         }
         try collect_decls(arena, m, &l.problems);
@@ -307,7 +316,7 @@ pub fn load_source(arena: Allocator, io: Io, path: []const u8, src: []const u8, 
         while (root.namedChild(i)) |item| : (i += 1) {
             if (kind_is(item, "struct_literal")) try l.problem(
                 m,
-                item.startPoint(),
+                item,
                 "a value can't be on its own in a `.qu` file, which holds declarations",
             );
             if (kind_is(item, "import_declaration")) try l.import(next, item);
@@ -357,13 +366,13 @@ const Loader = struct {
     io: Io,
     tools: Tools,
     list: std.ArrayList(Module) = .empty,
-    problems: std.ArrayList([]const u8) = .empty,
+    problems: std.ArrayList(Diagnostic) = .empty,
 
     // Importing reads more files onto `list`, so the importing file is known by its index
     fn import(l: *Loader, index: usize, item: ts.Node) !void {
         const m = &l.list.items[index];
         const value = item.childByFieldName("value").?;
-        const where = item.startPoint();
+        const where = item;
         const how = m.text(value.childByFieldName("name").?);
         if (std.mem.eql(u8, how, "@cImport")) return l.c_import(index, item);
         const arg = value.childByFieldName("arguments").?.namedChild(0);
@@ -426,9 +435,15 @@ const Loader = struct {
         const id = (try package.id_of(l.arena, path)).?;
         if (try l.imported(index, item, id)) return;
         const src = Io.Dir.cwd().readFileAlloc(l.io, path, l.arena, .limited(max_size)) catch {
-            return l.problem(&l.list.items[index], item.startPoint(), missing);
+            return l.problem(&l.list.items[index], item, missing);
         };
-        try l.list.append(l.arena, .{ .id = id, .path = path, .src = src, .tree = try parse.parse(src), .package = package });
+        try l.list.append(l.arena, .{
+            .id = id,
+            .path = path,
+            .src = src,
+            .tree = try parse.parse(src),
+            .package = package,
+        });
     }
 
     // `c = @cImport(@cInclude("stdio.h"), @cInclude("stdlib.h"));` is a namespace of what the
@@ -436,7 +451,7 @@ const Loader = struct {
     // headers share it.
     fn c_import(l: *Loader, index: usize, item: ts.Node) !void {
         const m = &l.list.items[index];
-        const where = item.startPoint();
+        const where = item;
         var headers: std.ArrayList([]const u8) = .empty;
         const args = item.childByFieldName("value").?.childByFieldName("arguments").?;
         var i: u32 = 0;
@@ -478,7 +493,7 @@ const Loader = struct {
         return false;
     }
 
-    fn problem(l: *Loader, m: *const Module, at: ts.Point, message: []const u8) Allocator.Error!void {
+    fn problem(l: *Loader, m: *const Module, at: ts.Node, message: []const u8) Allocator.Error!void {
         try problem_at(l.arena, &l.problems, m, at, message);
     }
 };
@@ -494,14 +509,14 @@ fn included(m: *const Module, node: ts.Node) ?[]const u8 {
     return written[1 .. written.len - 1];
 }
 
-fn problem_at(arena: Allocator, problems: *std.ArrayList([]const u8), m: *const Module, at: ts.Point, message: []const u8) Allocator.Error!void {
-    try problems.append(arena, try std.fmt.allocPrint(arena, "{s}:{d}:{d}: {s}", .{ m.path, at.row + 1, at.column + 1, message }));
+fn problem_at(arena: Allocator, problems: *std.ArrayList(Diagnostic), m: *const Module, at: ts.Node, message: []const u8) Allocator.Error!void {
+    try problems.append(arena, .{ .message = message, .place = .of(m.path, m.src, at) });
 }
 
-fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList([]const u8)) Allocator.Error!void {
+fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList(Diagnostic)) Allocator.Error!void {
     const root = m.tree.rootNode();
     var names: std.StringHashMapUnmanaged(void) = .empty;
-    var effects: std.ArrayList(struct { name: []const u8, public: bool, at: ts.Point }) = .empty;
+    var effects: std.ArrayList(struct { name: []const u8, public: bool, at: ts.Node }) = .empty;
     var i: u32 = 0;
     while (root.namedChild(i)) |item| : (i += 1) {
         const public = item.childByFieldName("visibility") != null;
@@ -512,7 +527,7 @@ fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList([]const 
                 arena,
                 problems,
                 m,
-                name_node.startPoint(),
+                name_node,
                 try std.fmt.allocPrint(arena, "`{s}` is declared twice", .{name}),
             );
         }
@@ -522,7 +537,7 @@ fn collect_decls(arena: Allocator, m: *Module, problems: *std.ArrayList([]const 
             if (named_effect(m, item)) |effect| try effects.append(arena, .{
                 .name = effect,
                 .public = public,
-                .at = name_node.startPoint(),
+                .at = name_node,
             });
         } else if (kind_is(item, "struct_declaration") or kind_is(item, "enum_declaration") or kind_is(item, "union_declaration")) {
             try m.decls.put(arena, name, .{ .kind = .structure, .public = public });

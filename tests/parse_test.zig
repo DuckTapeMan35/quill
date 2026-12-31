@@ -13,7 +13,9 @@ fn expect_tree(src: []const u8, expected: []const u8) !void {
 fn expect_syntax_error(src: []const u8, line: u32, column: u32) !void {
     const tree = try parse.parse(src);
     defer tree.destroy();
-    try std.testing.expectEqual(parse.SyntaxError{ .line = line, .column = column }, parse.syntax_error(tree));
+    const at = parse.syntax_error(tree).?.startPoint();
+    try std.testing.expectEqual(line, at.row + 1);
+    try std.testing.expectEqual(column, at.column + 1);
 }
 
 test "an extern function parses" {

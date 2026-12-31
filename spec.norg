@@ -1353,9 +1353,8 @@
 
 * Error messages
   Rust-style: `error:`, a location, the source line with what's wrong underlined, and a `help:` line
-  wherever the compiler can suggest a fix. The checker's only name the function so far, and syntax errors
-  and those about imports have no source line yet. A warning is written the same way, with `warning:`, and
-  doesn't stop the build.
+  wherever the compiler can suggest a fix. The checker's only name the function so far. A warning is
+  written the same way, with `warning:`, and doesn't stop the build.
 
 * Building
   `quill build` runs the build that `build.qu` describes, which is a graph of calls:

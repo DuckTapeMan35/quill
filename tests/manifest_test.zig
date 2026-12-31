@@ -34,7 +34,7 @@ test "a `build.qu.ill` that can't be used says what's wrong and where" {
     for ([_]Refused{
         .{ .src = "", .why = "1:1: a `build.qu.ill` holds `.{ .dependencies = .{ ... } }`" },
         .{ .src = "std = @import(\"std\");\n", .why = "1:1: a `build.qu.ill` holds `.{ .dependencies = .{ ... } }`" },
-        .{ .src = ".{ .dependencies = }", .why = "1:19: syntax error" },
+        .{ .src = ".{ .dependencies = }", .why = "1:19: something is missing here" },
         .{ .src = ".{ .packages = .{} }", .why = "1:4: a `build.qu.ill` has no `.packages`, only `.dependencies`" },
         .{
             .src = ".{ .dependencies = \"../taylib\" }",
@@ -65,7 +65,7 @@ test "a `build.qu.ill` that can't be used says what's wrong and where" {
         const read = try quill.manifest.read_source(arena.allocator(), io, "tests", r.src);
         try std.testing.expectEqual(1, read.rejected.len);
         const why = try std.mem.concat(arena.allocator(), u8, &.{ "tests/build.qu.ill:", r.why });
-        try std.testing.expectEqualStrings(why, read.rejected[0]);
+        try std.testing.expectEqualStrings(why, try read.rejected[0].one_line(arena.allocator()));
     }
 }
 
@@ -107,7 +107,7 @@ test "a build has every project it depends on once, after what each needs" {
         alloc,
         "a project can't depend on itself: `{s}/egg` needs `{s}/chicken`, which needs `{s}/egg`",
         .{ at, at, at },
-    ), circle[0]);
+    ), circle[0].message);
 }
 
 test "options go to the same dependency from all that need it, and the project being built has the last word" {
@@ -146,5 +146,5 @@ test "options go to the same dependency from all that need it, and the project b
         alloc,
         "`{s}/words` is given `1` as its option `x` by `{s}/a`, and `2` by `{s}/b`: say which in `build.qu.ill`",
         .{ at, at, at },
-    ), unsaid[0]);
+    ), unsaid[0].message);
 }

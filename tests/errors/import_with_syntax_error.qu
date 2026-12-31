@@ -1,4 +1,4 @@
-// error: tests/errors/modules/broken.qu:1:15: syntax error
+// error: tests/errors/modules/broken.qu:1:15: expected `)`
 broken = @import("modules/broken.qu");
 
 fn main() -> i64 {

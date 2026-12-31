@@ -62,7 +62,7 @@ fn starts_character(c: u8) bool {
 pub const Diagnostic = struct {
     level: enum { @"error", warning } = .@"error",
     message: []const u8,
-    place: Place,
+    place: ?Place = null, // when it's about more than what a file says
     help: ?[]const u8 = null,
 
     // As `rustc` shows them, with an empty line after
@@ -70,14 +70,20 @@ pub const Diagnostic = struct {
         try w.print("{t}: ", .{d.level});
         try syntax.write_shown(w, d.message);
         try w.writeByte('\n');
-        try d.place.write(w);
+        if (d.place) |p| try p.write(w);
         const help = d.help orelse return;
-        const gutter = std.fmt.count("{d}", .{d.place.line()});
+        const gutter = if (d.place) |p| std.fmt.count("{d}", .{p.line()}) else 1;
         try w.splatByteAll(' ', gutter);
         try w.writeAll(" |\n");
         try w.splatByteAll(' ', gutter);
         try w.writeAll(" = help: ");
         try syntax.write_shown(w, help);
         try w.writeByte('\n');
+    }
+
+    // `path:line:column: message`
+    pub fn one_line(d: Diagnostic, arena: std.mem.Allocator) std.mem.Allocator.Error![]const u8 {
+        const p = d.place orelse return d.message;
+        return std.fmt.allocPrint(arena, "{s}:{d}:{d}: {s}", .{ p.path, p.line(), p.column(), d.message });
     }
 };

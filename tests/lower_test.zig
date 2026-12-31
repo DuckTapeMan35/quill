@@ -78,8 +78,7 @@ fn expect_lowering_error(src: []const u8, expected: []const u8) !void {
     defer arena.deinit();
     const program = try lower_src(arena.allocator(), src);
     try std.testing.expectEqual(1, program.diagnostics.len);
-    const d = program.diagnostics[0];
-    try std.testing.expectFmt(expected, "{s}:{d}:{d}: {s}", .{ d.place.path, d.place.line(), d.place.column(), d.message });
+    try std.testing.expectEqualStrings(expected, try program.diagnostics[0].one_line(arena.allocator()));
 }
 
 test "every expression is evaluated where the body works it out" {

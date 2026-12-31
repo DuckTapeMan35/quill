@@ -142,8 +142,8 @@ fn parse(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
     const src = try Io.Dir.cwd().readFileAlloc(init.io, path, alloc, .limited(16 * 1024 * 1024));
     const tree = try quill.parse.parse(src);
     defer tree.destroy();
-    if (quill.parse.syntax_error(tree)) |e| {
-        std.debug.print("{s}:{f}\n", .{ path, e });
+    if (try quill.parse.check(alloc, tree, path, src)) |d| {
+        std.debug.print("{f}\n", .{d});
         return error.Reported;
     }
     var stdout_buf: [4096]u8 = undefined;
@@ -172,7 +172,7 @@ fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, fla
     )) {
         .modules => |ms| ms,
         .rejected => |problems| {
-            for (problems) |p| std.debug.print("{s}\n", .{p});
+            for (problems) |p| std.debug.print("{f}\n", .{p});
             return error.Reported;
         },
     };

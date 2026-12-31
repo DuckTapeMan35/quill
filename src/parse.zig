@@ -1,16 +1,9 @@
 const std = @import("std");
 const ts = @import("tree-sitter");
 
+const Diagnostic = @import("report.zig").Diagnostic;
+
 extern fn tree_sitter_quill() callconv(.c) *const ts.Language;
-
-pub const SyntaxError = struct {
-    line: u32,
-    column: u32,
-
-    pub fn format(e: SyntaxError, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        try w.print("{d}:{d}: syntax error", .{ e.line, e.column });
-    }
-};
 
 // The caller owns the tree
 pub fn parse(src: []const u8) error{ IncompatibleLanguage, ParseFailed }!*ts.Tree {
@@ -20,10 +13,20 @@ pub fn parse(src: []const u8) error{ IncompatibleLanguage, ParseFailed }!*ts.Tre
     return parser.parseString(src, null) orelse error.ParseFailed;
 }
 
-pub fn syntax_error(tree: *const ts.Tree) ?SyntaxError {
-    const node = first_error(tree.rootNode()) orelse return null;
-    const point = node.startPoint();
-    return .{ .line = point.row + 1, .column = point.column + 1 };
+pub fn syntax_error(tree: *const ts.Tree) ?ts.Node {
+    return first_error(tree.rootNode());
+}
+
+// What's wrong with the syntax of the file at `path`, if anything is
+pub fn check(arena: std.mem.Allocator, tree: *const ts.Tree, path: []const u8, src: []const u8) std.mem.Allocator.Error!?Diagnostic {
+    const node = syntax_error(tree) orelse return null;
+    const message = if (!node.isMissing())
+        "syntax error"
+    else if (node.isNamed())
+        "something is missing here" // which the grammar only guesses at
+    else
+        try std.fmt.allocPrint(arena, "expected `{s}`", .{node.kind()});
+    return .{ .message = message, .place = .of(path, src, node) };
 }
 
 fn first_error(node: ts.Node) ?ts.Node {

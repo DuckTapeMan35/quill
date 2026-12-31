@@ -565,7 +565,15 @@ test "a build runs the builds of its dependencies, but not what only they ask fo
             .stderr = "`../words/build.qu` needs a `pub fn build(b: &mut std.Build) -> void`, which says what the build does\n",
         },
         .{ .sources = &.{.{ "/game/build.qu.ill", ".{}\n" }} },
-        .{ .sources = &.{.{ "/game/build.qu.ill", ".{ .needs = .{} }\n" }}, .stderr = "build.qu.ill:1:4: a `build.qu.ill` has no `.needs`, only `.dependencies`\n" },
+        .{ .sources = &.{.{ "/game/build.qu.ill", ".{ .needs = .{} }\n" }}, .stderr =
+        \\error: a `build.qu.ill` has no `.needs`, only `.dependencies`
+        \\ --> build.qu.ill:1:4
+        \\  |
+        \\1 | .{ .needs = .{} }
+        \\  |    ^^^^^^^^^^^^
+        \\
+        \\
+        },
     }) |step| {
         for (step.sources) |s| {
             try cwd.writeFile(io, .{ .sub_path = try std.mem.concat(

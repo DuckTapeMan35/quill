@@ -10,6 +10,7 @@ const syntax = @import("syntax.zig");
 const libc = @import("libc");
 const manifest = @import("manifest.zig");
 
+const Diagnostic = @import("report.zig").Diagnostic;
 const Io = std.Io;
 
 pub const Result = union(enum) {
@@ -28,6 +29,12 @@ pub const Options = struct {
     inputs: ?[]const u8 = null, // where to list the files the program was made from, when it has no warnings
     describes: bool = false, // `path` is a `build.qu`, whose `build` says what a build does
 };
+
+fn shown(alloc: std.mem.Allocator, diagnostics: []const Diagnostic) ![]const []const u8 {
+    const out = try alloc.alloc([]const u8, diagnostics.len);
+    for (out, diagnostics) |*text, d| text.* = try std.fmt.allocPrint(alloc, "{f}", .{d});
+    return out;
+}
 
 // The program a `build.qu` becomes: it makes the graph that `build` and its dependencies' describe, each
 // from its own directory, and runs the goal it's given. The project at `path` is the last of `projects`.
@@ -119,7 +126,7 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
     const loaded = if (options.describes) described: {
         projects = switch (try manifest.projects(alloc, io, std.fs.path.dirname(path) orelse ".")) {
             .projects => |ps| ps,
-            .rejected => |problems| return .{ .rejected = problems },
+            .rejected => |problems| return .{ .rejected = try shown(alloc, problems) },
         };
         const src = switch (try build_main(alloc, io, path, projects)) {
             .main => |src| src,
@@ -136,7 +143,7 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
     } else try modules.load(alloc, io, path, tools);
     const ms = switch (loaded) {
         .modules => |ms| ms,
-        .rejected => |problems| return .{ .rejected = problems },
+        .rejected => |problems| return .{ .rejected = try shown(alloc, problems) },
     };
     defer ms.deinit();
     const program = try lower.lower(alloc, &ms);

@@ -357,7 +357,7 @@ const Lowerer = struct {
         const place = l.modules.place(node);
         // The types system's view of an expression is made more than once
         for (l.diagnostics.items) |old| {
-            if (old.place.start == place.start and eql(old.place.path, place.path) and eql(old.message, message)) return;
+            if (old.place.?.start == place.start and eql(old.place.?.path, place.path) and eql(old.message, message)) return;
         }
         try l.diagnostics.append(l.arena, .{ .message = message, .place = place });
     }

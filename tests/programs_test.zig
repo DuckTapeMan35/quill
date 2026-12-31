@@ -51,7 +51,10 @@ fn messages(alloc: std.mem.Allocator, path: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     const ms = switch (try quill.modules.load(alloc, io, path, tools)) {
         .modules => |ms| ms,
-        .rejected => |problems| return problems,
+        .rejected => |problems| {
+            for (problems) |d| try out.append(alloc, try d.one_line(alloc));
+            return out.items;
+        },
     };
     defer ms.deinit();
     const program = try quill.lower.lower(alloc, &ms);
@@ -208,7 +211,7 @@ test "a package is refused when its name or its root can't be used" {
         given.packages = r.packages;
         const problems = (try quill.modules.load_source(alloc, io, "game.qu", r.src, given)).rejected;
         try std.testing.expectEqual(1, problems.len);
-        try std.testing.expectEqualStrings(r.why, problems[0]);
+        try std.testing.expectEqualStrings(r.why, try problems[0].one_line(alloc));
     }
 }
 
