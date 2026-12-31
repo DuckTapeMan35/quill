@@ -1,5 +1,5 @@
 // error: divides by zero
-// errors: 2
+// errors: 3
 fn main() -> i64 {
     x: i64 = 7 / 0;
     x /= 0;

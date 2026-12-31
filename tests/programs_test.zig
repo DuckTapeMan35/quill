@@ -167,6 +167,48 @@ test "headers imported alike are translated once" {
     try std.testing.expectEqual(2, ms.list.len);
 }
 
+test "an error about types points at the expression" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const src =
+        \\Q = struct {
+        \\    x: i64,
+        \\};
+        \\
+        \\fn take(n: i64, b: bool) -> i64 {
+        \\    q: Q = .{ .x = n + 1 };
+        \\    if (q == q) {
+        \\        take(q.x, 4);
+        \\    }
+        \\    c: bool = (n);
+        \\    for (0..2) |n| {
+        \\        take(n, 1 + n);
+        \\    }
+        \\    return b;
+        \\}
+        \\
+    ;
+    const ms = (try quill.modules.load_source(alloc, io, "a.qu", src, tools)).modules;
+    defer ms.deinit();
+    const program = try quill.lower.lower(alloc, &ms);
+    const found = try quill.checker.check_program(alloc, program.structs, program.machines, program.fns);
+    const Pointed = struct { line: usize, text: []const u8 };
+    const wanted = [_]Pointed{
+        .{ .line = 10, .text = "n" },
+        .{ .line = 7, .text = "q == q" },
+        .{ .line = 8, .text = "4" },
+        .{ .line = 12, .text = "1 + n" },
+        .{ .line = 14, .text = "b" },
+    };
+    try std.testing.expectEqual(wanted.len, found.len);
+    for (wanted, found) |w, d| {
+        const p = d.place.?;
+        try std.testing.expectEqualStrings(w.text, src[p.start..p.end]);
+        try std.testing.expectEqual(w.line, p.line());
+    }
+}
+
 test "a package is refused when its name or its root can't be used" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

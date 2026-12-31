@@ -120,6 +120,23 @@ pub const Expr = union(enum) {
     choice: *const Choice, // switch (n) { 0 => a, else => b }
     other: []const Expr,
 
+    // What tells it apart from every other, in `Spans`. Null when it holds nothing of its own, like `true`
+    // or `f()`.
+    pub fn key(e: Expr) ?usize {
+        return switch (e) {
+            .name => |x| @intFromPtr(x.ptr),
+            .literal => |l| switch (l) {
+                .integer, .float, .string, .char => |text| @intFromPtr(text.ptr),
+                .tag => |t| @intFromPtr(t.name.ptr),
+                .boolean, .null => null,
+            },
+            .call => |c| if (c.args.len > 0) @intFromPtr(c.args.ptr) else @intFromPtr(c.receiver orelse return null),
+            .struct_literal => |fields| if (fields.len > 0) @intFromPtr(fields.ptr) else null,
+            .array_literal, .other => |items| if (items.len > 0) @intFromPtr(items.ptr) else null,
+            inline .field, .borrow, .binary, .unary, .index, .conversion, .part, .deref, .fallback, .choice => |p| @intFromPtr(p),
+        };
+    }
+
     // As written. `tag`: `.red`, a variant of whichever enum or union is wanted, or `Color.red`, of `Color`.
     pub const Literal = union(enum) { integer: []const u8, float: []const u8, string: []const u8, char: []const u8, boolean: bool, null, tag: Tag };
     pub const Tag = struct { name: []const u8, of: ?[]const u8 = null };
@@ -165,6 +182,10 @@ pub const Expr = union(enum) {
         }
     };
 };
+
+// Where each expression is, by its `key`
+pub const Spans = std.AutoHashMapUnmanaged(usize, Span);
+pub const Span = struct { start: u32, end: u32 };
 
 pub const Use = union(enum) {
     statement: Expr,
@@ -349,6 +370,7 @@ pub const FnDecl = struct {
     recurses: bool = false, // it suspends, and what it calls can call it again
     module: []const u8 = "", // the file that declares it, as `std.io`
     place: ?Place = null, // its name, unless the compiler made it
+    spans: ?*const Spans = null, // where the expressions in it are
 
     // `of`: null for a range
     pub const Captured = struct { name: []const u8, kind: Arg.Kind = .value, of: ?Expr = null, unwraps: bool = false };

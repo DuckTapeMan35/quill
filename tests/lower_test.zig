@@ -24,6 +24,7 @@ fn expect_lowered(src: []const u8, expected: FnDecl) !void {
     var want = expected;
     if (want.body == null) want.link_name = want.name;
     want.place = program.fns[0].place;
+    want.spans = program.fns[0].spans;
     try std.testing.expectEqualDeep(want, program.fns[0]);
 }
 

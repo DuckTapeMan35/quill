@@ -1,7 +1,8 @@
 const std = @import("std");
 const syntax = @import("syntax.zig");
-const Diagnostic = @import("checker.zig").Diagnostic;
 
+const Diagnostic = @import("checker.zig").Diagnostic;
+const Place = syntax.Place;
 const Allocator = std.mem.Allocator;
 const Effect = syntax.Effect;
 const Expr = syntax.Expr;
@@ -13,6 +14,8 @@ const primitives = [_][]const u8{ "f64", "f32", "bool", "void" };
 // Effects the other systems claim. Anything that is neither one of these nor a type is unknown.
 const value_effects = [_][]const u8{ "keeps", "frees", "moves", "nullable", "from", "out", "into", "arena" };
 const call_effects = [_][]const u8{ "fails", "io", "irrevocable", "snapshot", "undo", "staged", "suspends", "effect" };
+
+const unwrap_help = "it may be null: unwrap it with `if (x) |v| { ... }` or `x orelse ...`";
 
 // `name` is "Bar", "*Bar", "i64", or "[4]Bar" and "[]Bar" for arrays and slices; `null` is the type of the
 // `null` literal
@@ -125,6 +128,7 @@ pub fn check(
     for (machines) |m| try s.defined.put(arena, m.name, {});
     for (structs, 0..) |st, i| {
         s.where = try s.print("struct {s}", .{st.name});
+        s.place = st.place;
         for (structs[0..i]) |earlier| {
             if (std.mem.eql(u8, earlier.name, st.name)) try s.report(try s.print("`{s}` is declared twice", .{st.name}), null);
         }
@@ -145,6 +149,7 @@ pub fn check(
     for (fns) |*f| {
         s.where = try s.print("fn {s}", .{f.name});
         s.current = f;
+        s.place = f.place;
         if (f.builtin) |b| switch (b) {
             .node => |name| {
                 s.where = try s.print("fn {s}", .{name});
@@ -196,8 +201,10 @@ pub fn check(
         }
         try s.check_undo_effect(f);
         for (f.locals) |local| {
+            s.place = local_place(f, local);
             const declared = try s.value(try s.print("`{s}`", .{local.name}), local.effects);
             const given = try s.type_of(local.value orelse continue, declared);
+            s.enter(local.value.?);
             const d = declared orelse continue;
             const g = given orelse continue;
             if (d.accepts(g)) continue;
@@ -223,7 +230,11 @@ pub fn check(
     }
 }
 
-const unwrap_help = "it may be null: unwrap it with `if (x) |v| { ... }` or `x orelse ...`";
+fn local_place(f: *const FnDecl, local: syntax.Local) ?Place {
+    const p = f.place orelse return null;
+    const len = std.mem.findScalar(u8, local.name, syntax.renamed_mark) orelse local.name.len;
+    return .{ .path = p.path, .src = p.src, .start = local.at, .end = local.at + @as(u32, @intCast(len)) };
+}
 
 fn contains(names: []const []const u8, name: []const u8) bool {
     for (names) |n| {
@@ -364,6 +375,7 @@ const System = struct {
     fns: []const FnDecl,
     diagnostics: *std.ArrayList(Diagnostic),
     where: []const u8 = "",
+    place: ?Place = null, // the expression being checked, or what holds it
     current: ?*const FnDecl = null,
     changed: std.StringHashMapUnmanaged(void) = .empty, // locals that are assigned or lent with `&mut`
     defined: std.StringHashMapUnmanaged(void) = .empty, // effects and states the program defines, which their systems claim
@@ -375,9 +387,22 @@ const System = struct {
 
     fn report(s: *System, message: []const u8, help: ?[]const u8) Allocator.Error!void {
         for (s.diagnostics.items) |d| {
-            if (std.mem.eql(u8, d.where, s.where) and std.mem.eql(u8, d.message, message)) return;
+            const there = if (d.place) |p| (if (s.place) |q| p.start == q.start else false) else s.place == null;
+            if (there and std.mem.eql(u8, d.where, s.where) and std.mem.eql(u8, d.message, message)) return;
         }
-        try s.diagnostics.append(s.arena, .{ .where = s.where, .message = message, .help = help });
+        try s.diagnostics.append(s.arena, .{
+            .where = s.where,
+            .message = message,
+            .place = s.place,
+            .help = help,
+        });
+    }
+
+    // Checks at `e` from here on, when it's known where that is
+    fn enter(s: *System, e: Expr) void {
+        const f = s.current orelse return;
+        const span = (f.spans orelse return).get(e.key() orelse return) orelse return;
+        s.place = .{ .path = f.place.?.path, .src = f.place.?.src, .start = span.start, .end = span.end };
     }
 
     // A field that isn't `pub` is its struct's own business: what it means is kept by the file that declares it
@@ -769,6 +794,12 @@ const System = struct {
     }
 
     fn check_use(s: *System, use: syntax.Use, returns: ?Type) Allocator.Error!void {
+        s.place = (s.current orelse return).place;
+        switch (use) {
+            .statement, .condition, .unwrap, .ret => |e| s.enter(e),
+            .assign => |a| s.enter(a.value),
+            .walk => {},
+        }
         switch (use) {
             .statement => |e| _ = try s.type_of(e, null),
             .condition => |e| {
@@ -821,6 +852,9 @@ const System = struct {
     }
 
     fn type_of(s: *System, e: Expr, want: ?Type) Allocator.Error!?Type {
+        const outer = s.place;
+        defer s.place = outer;
+        s.enter(e);
         switch (e) {
             .name => |x| return s.type_of_name(x),
             .literal => |l| return switch (l) {
@@ -1299,6 +1333,7 @@ const System = struct {
             };
             const want = s.declared_type(param.effects);
             const got = try s.type_of(a, want) orelse continue;
+            s.enter(a);
             const w = want orelse continue;
             if (node_type(got)) |gives| {
                 if (w.is("std.Build.AnyNode")) continue;
@@ -1497,6 +1532,7 @@ const System = struct {
                 continue;
             }
             const field_type = s.declared_type(field.effects);
+            s.enter(f.value);
             const got = try s.type_of(f.value, field_type) orelse continue;
             const ft = field_type orelse continue;
             if (!ft.accepts(got)) {

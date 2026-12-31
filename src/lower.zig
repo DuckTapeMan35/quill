@@ -55,7 +55,9 @@ pub fn call_key(arena: Allocator, in: []const u8, path: []const u8, at: u32) All
 // Every file's functions and structs, named as they are across the program. Names and effects are
 // slices of the sources, so the trees can be destroyed afterwards.
 pub fn lower(arena: Allocator, ms: *const modules.Modules) Allocator.Error!Program {
-    var l: Lowerer = .{ .arena = arena, .modules = ms };
+    const spans = try arena.create(syntax.Spans);
+    spans.* = .empty;
+    var l: Lowerer = .{ .arena = arena, .modules = ms, .spans = spans };
     try l.types.put(l.arena, syntax.allocator_type, {});
     for (ms.list) |m| try l.check_brackets(m.tree.rootNode());
     for (ms.list) |m| try l.collect_bundles(m.tree.rootNode());
@@ -314,6 +316,7 @@ const Lowerer = struct {
     vars: std.array_hash_map.String(Var) = .empty,
     locals: std.ArrayList(Local) = .empty,
     uses: std.ArrayList(Use) = .empty,
+    spans: *syntax.Spans,
     captures: std.ArrayList(FnDecl.Captured) = .empty,
     loop_depth: u32 = 0,
     builtins: std.array_hash_map.String(FnDecl) = .empty,
@@ -901,6 +904,7 @@ const Lowerer = struct {
         f.body = try l.block(node.childByFieldName("body").?);
         f.locals = l.locals.items;
         f.uses = l.uses.items;
+        f.spans = l.spans;
         f.captures = l.captures.items;
         return f;
     }
@@ -3283,10 +3287,20 @@ const Lowerer = struct {
     }
 
     fn expr(l: *Lowerer, node: ts.Node) Allocator.Error!Expr {
+        const e = try l.expr_of(node);
+        // What's in parentheses, or after a `try`, keeps its own
+        const key = e.key() orelse return e;
+        const at = try l.spans.getOrPut(l.arena, key);
+        if (!at.found_existing) at.value_ptr.* = .{ .start = node.startByte(), .end = node.endByte() };
+        return e;
+    }
+
+    fn expr_of(l: *Lowerer, node: ts.Node) Allocator.Error!Expr {
         switch (kind(node)) {
             .identifier, .self => {
                 _ = try l.check_declared(node);
-                return .{ .name = l.text(node) };
+                // Its own copy, since what tells expressions apart is where they're kept
+                return .{ .name = try l.arena.dupe(u8, l.text(node)) };
             },
             .integer => return .{ .literal = .{ .integer = l.text(node) } },
             .float => return .{ .literal = .{ .float = l.text(node) } },
