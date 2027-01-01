@@ -1110,6 +1110,10 @@
    - `quill build --mode` takes `debug`, which is the default, `safe` or `fast`. The last two are
      optimized and use the runtime without its own checks. Integers that overflow panic in `debug` and
      `safe`, through LLVM's `with.overflow` instructions, and wrap in `fast`.
+   - Programs built in `debug` or `safe` have DWARF line tables, so a debugger can stop at a line, step,
+     and say which calls led there, through inlined and suspending functions too. Variables and types
+     aren't described yet. The functions the compiler makes, like the C `main` that calls a program's, are
+     at the line of the one they're for.
    - LLVM leaves dividing by zero undefined, and the lowest integer by -1 too, so every mode checks for
      the first and works out the second without dividing by -1.
    - `f64` is LLVM's `double`. Literals are written as their bits, since LLVM only takes a decimal that's

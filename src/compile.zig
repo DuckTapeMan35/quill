@@ -157,7 +157,13 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
     if (found.items.len > 0) return .{ .rejected = found.items };
     const wrong = try checker.check_program(alloc, program.structs, program.machines, program.fns);
     if (wrong.len > 0) return .{ .rejected = wrong };
-    const generated = try codegen.generate(alloc, &ms, program, options.mode);
+    const generated = try codegen.generate(
+        alloc,
+        &ms,
+        program,
+        options.mode,
+        try std.process.currentPathAlloc(io, alloc),
+    );
     if (generated.diagnostics.len > 0) return .{ .rejected = generated.diagnostics };
 
     const object_path = try std.fmt.allocPrintSentinel(alloc, "{s}.o", .{out}, 0);

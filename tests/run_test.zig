@@ -193,6 +193,25 @@ test "a program is linked as a position-independent executable, with a table to 
     try std.testing.expect(unwinding);
 }
 
+// LLVM drops debug information that's wrong, rather than refuse it
+test "a program has the lines it's from, unless it's `fast`" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const out = ".zig-cache/quill-run/lines";
+    try std.Io.Dir.cwd().createDirPath(io, ".zig-cache/quill-run");
+    for ([_]quill.compile.Mode{ .debug, .safe, .fast }) |mode| {
+        for ([_][]const u8{ "arrays", "future_given" }) |name| {
+            const path = try std.fmt.allocPrint(alloc, "tests/run/{s}.qu", .{name});
+            const result = try quill.compile.compile(alloc, io, tools, path, out, .{ .mode = mode });
+            try std.testing.expectEqual(.built, std.meta.activeTag(result));
+            const bytes = try std.Io.Dir.cwd().readFileAlloc(io, out, alloc, .limited(1 << 24));
+            try std.testing.expectEqual(mode != .fast, std.mem.indexOf(u8, bytes, ".debug_line\x00") != null);
+        }
+    }
+}
+
 test "a `build.qu` becomes a program that runs the goal it's given" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

@@ -15,11 +15,16 @@ const StructDecl = syntax.StructDecl;
 // `coroutines`: some function suspends, so LLVM has state machines to make
 pub const Output = struct { ir: []const u8, diagnostics: []const Diagnostic, coroutines: bool };
 
-pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Program, mode: Mode) Allocator.Error!Output {
+// `dir` is where the program is compiled from, for debuggers to find its files
+pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Program, mode: Mode, dir: []const u8) Allocator.Error!Output {
     // A copy made for type arguments may suspend because of what they bring, which is worked out
     var program = written;
     program.fns = try defined_calls.work_out(arena, written.structs, written.fns);
-    var g: Gen = .{ .arena = arena, .modules = ms, .program = program, .mode = mode };
+    var g: Gen = .{ .arena = arena, .modules = ms, .program = program, .mode = mode, .lines = .{
+        .on = mode != .fast,
+        .dir = dir,
+        .root = ms.list[0].path,
+    } };
     for (program.fns) |f| if (f.spreads()) try g.commuting.put(arena, f.defines().?, f.commutes());
     for (ms.list) |m| try g.collect_struct_nodes(m.tree.rootNode());
     for (program.made_types) |made| try g.struct_nodes.put(arena, made.name, made.node);
@@ -100,6 +105,7 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Pro
     try g.strings.appendSlice(arena, try g.print("@\"quill.errors\" = private unnamed_addr constant {s}\n", .{names}));
     try g.entry_point();
     try g.out.appendSlice(arena, g.strings.items);
+    try g.out.appendSlice(arena, try g.lines.metadata(arena));
     return .{ .ir = g.out.items, .diagnostics = g.diagnostics.items, .coroutines = g.coroutines };
 }
 
@@ -310,6 +316,109 @@ const Member = struct {
     given: []const ts.Node, // the argument for each parameter
 };
 
+// Where each instruction comes from, as the metadata LLVM makes debug information of
+const Lines = struct {
+    on: bool,
+    dir: []const u8,
+    root: []const u8, // the program's file
+    text: std.ArrayList(u8) = .empty,
+    count: u32 = 4, // the first are in `metadata`
+    files: std.StringHashMapUnmanaged(u32) = .empty,
+    known: std.AutoHashMapUnmanaged([3]u32, u32) = .empty, // by function, line and column
+    function: ?ts.Node = null, // the one being compiled
+    scope: u32 = 0,
+    at: ?u32 = null,
+
+    fn add(l: *Lines, arena: Allocator, comptime fmt: []const u8, args: anytype) Allocator.Error!u32 {
+        defer l.count += 1;
+        try l.text.print(arena, "!{d} = " ++ fmt ++ "\n", .{l.count} ++ args);
+        return l.count;
+    }
+
+    fn file(l: *Lines, arena: Allocator, path: []const u8) Allocator.Error!u32 {
+        if (l.files.get(path)) |id| return id;
+        const id = try l.add(arena, "!DIFile(filename: \"{f}\", directory: \"{f}\")", .{ Quoted{ .text = path }, Quoted{ .text = l.dir } });
+        try l.files.put(arena, path, id);
+        return id;
+    }
+
+    fn begin(l: *Lines, arena: Allocator, name: []const u8, path: []const u8, node: ts.Node) Allocator.Error!void {
+        if (!l.on) return;
+        const in = try l.file(arena, path);
+        const line = node.childByFieldName("name").?.startPoint().row + 1;
+        l.function = node;
+        l.scope = try l.add(
+            arena,
+            "distinct !DISubprogram(name: \"{f}\", scope: !{d}, file: !{d}, line: {d}, type: !3, scopeLine: {d}, spFlags: DISPFlagDefinition, unit: !0)",
+            .{ Quoted{ .text = name }, in, in, line, line },
+        );
+    }
+
+    // One the compiler makes, which calls `f`: LLVM forgets where that's from if it's inlined into a
+    // function that's from nowhere
+    fn begin_made(l: *Lines, arena: Allocator, comptime name: []const u8, f: *const FnDecl) Allocator.Error!void {
+        if (!l.on) return;
+        const at = f.place orelse return;
+        const in = try l.file(arena, at.path);
+        const line = at.line();
+        l.scope = try l.add(
+            arena,
+            "distinct !DISubprogram(name: \"" ++ name ++ " {f}\", scope: !{d}, file: !{d}, line: {d}, type: !3, scopeLine: {d}, flags: DIFlagArtificial, spFlags: DISPFlagDefinition, unit: !0)",
+            .{ Quoted{ .text = f.name }, in, in, line, line },
+        );
+        l.at = try l.add(arena, "!DILocation(line: {d}, scope: !{d})", .{ line, l.scope });
+    }
+
+    fn end(l: *Lines) void {
+        l.function = null;
+        l.scope = 0;
+        l.at = null;
+    }
+
+    // What's compiled from here on is from `node`, unless that's outside the function, like the default
+    // of a field
+    fn enter(l: *Lines, arena: Allocator, node: ts.Node) Allocator.Error!void {
+        const f = l.function orelse return;
+        if (node.tree != f.tree or node.startByte() < f.startByte() or node.endByte() > f.endByte()) return;
+        try l.move(arena, node.startPoint());
+    }
+
+    fn move(l: *Lines, arena: Allocator, to: ts.Point) Allocator.Error!void {
+        const found = try l.known.getOrPut(arena, .{ l.scope, to.row, to.column });
+        if (!found.found_existing) found.value_ptr.* = try l.add(
+            arena,
+            "!DILocation(line: {d}, column: {d}, scope: !{d})",
+            .{ to.row + 1, to.column + 1, l.scope },
+        );
+        l.at = found.value_ptr.*;
+    }
+
+    fn metadata(l: *Lines, arena: Allocator) Allocator.Error![]const u8 {
+        if (!l.on) return "";
+        const main = try l.file(arena, l.root);
+        return std.fmt.allocPrint(arena,
+            \\!llvm.dbg.cu = !{{!0}}
+            \\!llvm.module.flags = !{{!1, !2}}
+            \\!0 = distinct !DICompileUnit(language: DW_LANG_C11, file: !{d}, producer: "quill", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)
+            \\!1 = !{{i32 2, !"Debug Info Version", i32 3}}
+            \\!2 = !{{i32 7, !"Dwarf Version", i32 5}}
+            \\!3 = !DISubroutineType(types: !{{null}})
+            \\{s}
+        , .{ main, l.text.items });
+    }
+};
+
+// Inside a string in LLVM's text
+const Quoted = struct {
+    text: []const u8,
+
+    pub fn format(q: Quoted, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        for (q.text) |c| {
+            if (c == '"' or c == '\\' or !std.ascii.isPrint(c)) try w.print("\\{X:0>2}", .{c}) else try w.writeByte(c);
+        }
+    }
+};
+
 // The passes of a loop that can run at the same time are started this many ahead of the oldest
 const passes_at_once = "1024";
 
@@ -436,6 +545,7 @@ const Gen = struct {
     struct_nodes: std.StringArrayHashMapUnmanaged(ts.Node) = .empty,
     errors: std.StringArrayHashMapUnmanaged(u16) = .empty,
     mode: Mode,
+    lines: Lines,
     strings: std.ArrayList(u8) = .empty, // the bytes of each string literal, as constants
     intrinsics: std.StringHashMapUnmanaged(void) = .empty, // the ones that check arithmetic, declared once each
     string_count: u32 = 0,
@@ -490,6 +600,7 @@ const Gen = struct {
         if (g.ended) try g.label(try g.fresh("dead"));
         try g.body.appendSlice(g.arena, "  ");
         try g.body.appendSlice(g.arena, try g.print(fmt, args));
+        if (g.lines.at) |id| try g.body.print(g.arena, ", !dbg !{d}", .{id});
         try g.body.append(g.arena, '\n');
     }
 
@@ -987,6 +1098,12 @@ const Gen = struct {
         g.temp = 0;
         g.block = "%entry";
         g.ended = false;
+        g.lines.end();
+    }
+
+    // What a function's definition says of where it's written
+    fn described(g: *Gen) Allocator.Error![]const u8 {
+        return if (g.lines.scope == 0) "" else g.print(" !dbg !{d}", .{g.lines.scope});
     }
 
     fn builtin_fn(g: *Gen, f: *const FnDecl) Allocator.Error!void {
@@ -1256,6 +1373,7 @@ const Gen = struct {
         // A definition only exists at compile time
         if (f.compile_time()) return;
         g.begin_function(f);
+        try g.lines.begin(g.arena, f.name, g.modules.of(node).path, node);
         const ret = try g.return_llvm(f);
         g.ret_slot = if (eql(ret, "void")) null else "%ret";
         if (g.ret_slot) |r| try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca {s}\n", .{ r, ret }));
@@ -1275,7 +1393,12 @@ const Gen = struct {
         if (try g.ty_of_effects(f.returns) == null and f.returns.len > 0) {
             try g.report(node, "the return type of `{s}` can't be compiled yet", .{qualified});
         }
-        try g.block_stmts(node.childByFieldName("body").?);
+        // Nothing before this is from a line, so a breakpoint on the function stops at its first statement
+        const body = node.childByFieldName("body").?;
+        try g.block_stmts(body);
+        // Like C, it returns from its closing brace
+        const end = body.endPoint();
+        if (g.lines.function != null) try g.lines.move(g.arena, .{ .row = end.row, .column = end.column - 1 });
         if (!g.ended) {
             if (eql(ret, "void")) try g.return_with(null) else if (eql(ret, "i16")) try g.return_with("0") else try g.terminate(
                 "unreachable",
@@ -1297,8 +1420,8 @@ const Gen = struct {
             try g.terminate("ret {s} {s}", .{ ret, v });
         } else try g.terminate("ret void", .{});
 
-        try g.out.appendSlice(g.arena, try g.print("define {s} {s}({s}) {{\nentry:\n{s}{s}}}\n\n", .{
-            ret, try g.symbol(f), try g.param_list(f, true), g.allocas.items, g.body.items,
+        try g.out.appendSlice(g.arena, try g.print("define {s} {s}({s}){s} {{\nentry:\n{s}{s}}}\n\n", .{
+            ret, try g.symbol(f), try g.param_list(f, true), try g.described(), g.allocas.items, g.body.items,
         }));
     }
 
@@ -1363,9 +1486,9 @@ const Gen = struct {
         try g.terminate("ret ptr %coro.frame", .{});
 
         try g.out.appendSlice(g.arena, try g.print(
-            "define ptr {s}({s}{s}ptr %coro.out, ptr %coro.link) presplitcoroutine {{\nentry:\n{s}{s}}}\n\n",
+            "define ptr {s}({s}{s}ptr %coro.out, ptr %coro.link) presplitcoroutine{s} {{\nentry:\n{s}{s}}}\n\n",
             .{
-                symbol_text, params, if (params.len > 0) ", " else "", g.allocas.items, g.body.items,
+                symbol_text, params, if (params.len > 0) ", " else "", try g.described(), g.allocas.items, g.body.items,
             },
         ));
     }
@@ -1507,6 +1630,7 @@ const Gen = struct {
             .body = &.{},
         };
         g.begin_function(w);
+        try g.lines.begin_made(g.arena, "async", f);
         const ret = try g.return_llvm(f);
         g.ret_slot = if (eql(ret, "void")) null else "%ret";
         if (g.ret_slot) |r| try g.allocas.appendSlice(g.arena, try g.print("  {s} = alloca {s}\n", .{ r, ret }));
@@ -1666,7 +1790,10 @@ const Gen = struct {
         const ret = try g.return_llvm(f);
         var code: []const u8 = "0";
         var args: std.ArrayList(u8) = .empty;
-        try g.out.appendSlice(g.arena, "define i32 @main() {\nentry:\n");
+        g.begin_function(null);
+        try g.lines.begin_made(g.arena, "start", f);
+        const from = if (g.lines.at) |id| try g.print(", !dbg !{d}", .{id}) else "";
+        try g.out.appendSlice(g.arena, try g.print("define i32 @main(){s} {{\nentry:\n", .{try g.described()}));
         for (f.params) |p| {
             const pt = try g.param_ty(p) orelse continue;
             if (args.items.len > 0) try args.appendSlice(g.arena, ", ");
@@ -1690,16 +1817,16 @@ const Gen = struct {
             const out = if (eql(ret, "void")) "null" else "%out";
             if (!eql(ret, "void")) try g.out.appendSlice(g.arena, try g.print("  %out = alloca {s}\n", .{ret}));
             try g.out.appendSlice(g.arena, try g.print(
-                "  %frame = call ptr @\"q.main\"({s}{s}ptr {s}, ptr %link)\n  call void @quill_run(ptr %link)\n" ++
+                "  %frame = call ptr @\"q.main\"({s}{s}ptr {s}, ptr %link){s}\n  call void @quill_run(ptr %link)\n" ++
                     "  %done = call i1 @llvm.coro.done(ptr %frame)\n  br i1 %done, label %ended, label %stuck\n" ++
                     "stuck:\n  call void @quill_stuck()\n  unreachable\nended:\n  call void @llvm.coro.destroy(ptr %frame)\n",
-                .{ args.items, if (args.items.len > 0) ", " else "", out },
+                .{ args.items, if (args.items.len > 0) ", " else "", out, from },
             ));
             if (!eql(ret, "void")) try g.out.appendSlice(g.arena, try g.print("  %r = load {s}, ptr %out\n", .{ret}));
         } else if (eql(ret, "void")) {
-            try g.out.appendSlice(g.arena, try g.print("  call void @\"q.main\"({s})\n", .{args.items}));
+            try g.out.appendSlice(g.arena, try g.print("  call void @\"q.main\"({s}){s}\n", .{ args.items, from }));
         } else {
-            try g.out.appendSlice(g.arena, try g.print("  %r = call {s} @\"q.main\"({s})\n", .{ ret, args.items }));
+            try g.out.appendSlice(g.arena, try g.print("  %r = call {s} @\"q.main\"({s}){s}\n", .{ ret, args.items, from }));
         }
         if (t == .int) {
             const v = if (f.can_fail()) "%v" else "%r";
@@ -1900,8 +2027,11 @@ const Gen = struct {
     fn run_calls(g: *Gen, run: []const Member) Allocator.Error!void {
         if (run.len == 0) return;
         if (run.len == 1) return g.statement(run[0].node);
+        const from = g.lines.at;
+        defer g.lines.at = from;
         var started: std.ArrayList(Started) = .empty;
         for (run) |m| {
+            try g.lines.enter(g.arena, m.node);
             const p = try g.prepare(m.call) orelse return;
             const out = try g.result_slot(p.ret);
             const link = try g.link_slot();
@@ -1923,6 +2053,7 @@ const Gen = struct {
             });
         }
         for (started.items, 0..) |st, i| {
+            try g.lines.enter(g.arena, st.m.node);
             const r = try g.await_ended(st.p.f, st.p.ret, st.running);
             var value = r;
             if (st.p.f.can_fail()) {
@@ -1960,6 +2091,9 @@ const Gen = struct {
     }
 
     fn statement(g: *Gen, node: ts.Node) Allocator.Error!void {
+        const from = g.lines.at;
+        defer g.lines.at = from;
+        try g.lines.enter(g.arena, node);
         switch (kind(node)) {
             .declaration => {
                 const name = g.text(node.childByFieldName("name").?);
@@ -2773,6 +2907,9 @@ const Gen = struct {
     // `want` is the type the context expects, which literals need. A value given where one that may be
     // null is wanted is wrapped.
     fn expr(g: *Gen, node: ts.Node, want: ?Ty) Allocator.Error!?Value {
+        const from = g.lines.at;
+        defer g.lines.at = from;
+        try g.lines.enter(g.arena, node);
         const v = try g.value_of(node, want) orelse return null;
         if (want) |w| if (w == .optional and v.ty != .optional) return try g.wrap(v, w);
         return v;
@@ -3898,6 +4035,7 @@ const Gen = struct {
     fn node_call(g: *Gen, runs: *const FnDecl, call_made: NodeCall) Allocator.Error!void {
         const f = call_made.f;
         g.begin_function(runs);
+        try g.lines.begin_made(g.arena, "node", f);
         g.ret_slot = "%ret";
         try g.allocas.appendSlice(g.arena, "  %ret = alloca i16\n");
         if (f.suspends()) try g.begin_coroutine("i16");
@@ -3961,8 +4099,9 @@ const Gen = struct {
         const code = try g.fresh("t");
         try g.emit("{s} = load i16, ptr %ret", .{code});
         try g.terminate("ret i16 {s}", .{code});
-        try g.out.appendSlice(g.arena, try g.print("define i16 {s}({s}) {{\nentry:\n{s}{s}}}\n\n", .{
-            try g.symbol(runs), params, g.allocas.items, g.body.items,
+
+        try g.out.appendSlice(g.arena, try g.print("define i16 {s}({s}){s} {{\nentry:\n{s}{s}}}\n\n", .{
+            try g.symbol(runs), params, try g.described(), g.allocas.items, g.body.items,
         }));
     }
 
@@ -4065,6 +4204,7 @@ const Gen = struct {
     // Calls the undo with what's in a record
     fn undo_runner(g: *Gen, u: *const FnDecl) Allocator.Error!void {
         g.begin_function(null);
+        try g.lines.begin_made(g.arena, "undo", u);
         const record = try g.record_ty(u);
         var args: std.ArrayList(u8) = .empty;
         for (u.params, 0..) |p, i| {
@@ -4078,8 +4218,9 @@ const Gen = struct {
         }
         try g.emit("call void {s}({s})", .{ try g.symbol(u), args.items });
         try g.terminate("ret void", .{});
-        try g.out.appendSlice(g.arena, try g.print("define void @\"run.{s}\"(ptr %record) {{\nentry:\n{s}{s}}}\n\n", .{
-            u.name, g.allocas.items, g.body.items,
+
+        try g.out.appendSlice(g.arena, try g.print("define void @\"run.{s}\"(ptr %record){s} {{\nentry:\n{s}{s}}}\n\n", .{
+            u.name, try g.described(), g.allocas.items, g.body.items,
         }));
     }
 

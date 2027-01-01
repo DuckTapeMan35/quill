@@ -457,3 +457,39 @@ test "the standard library and every test program are formatted" {
     }
     try std.testing.expectEqual(0, failures);
 }
+
+test "a program that isn't `fast` says which line each call is from" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const ms = (try quill.modules.load_source(alloc, io, "a.qu",
+        \\fn one() -> i64 {
+        \\    return 1;
+        \\}
+        \\
+        \\fn main() -> i64 {
+        \\    n: i64 = 2 +
+        \\        one();
+        \\    if (n > 2) {
+        \\        n = one();
+        \\    }
+        \\    return n;
+        \\}
+        \\
+    , tools)).modules;
+    defer ms.deinit();
+    const program = try quill.lower.lower(alloc, &ms);
+    const ir = (try quill.codegen.generate(alloc, &ms, program, .debug, "/src")).ir;
+    try std.testing.expect(std.mem.indexOf(u8, ir, "!DIFile(filename: \"a.qu\", directory: \"/src\")") != null);
+    var lines = std.mem.tokenizeScalar(u8, ir, '\n');
+    for ([_]usize{ 7, 9 }) |line| {
+        const call = while (lines.next()) |l| {
+            if (std.mem.indexOf(u8, l, "call i64 @\"q.one\"()") != null) break l;
+        } else return error.TestUnexpectedResult;
+        const id = call[std.mem.lastIndexOfScalar(u8, call, '!').?..];
+        const from = try std.fmt.allocPrint(alloc, "\n{s} = !DILocation(line: {d}, ", .{ id, line });
+        try std.testing.expect(std.mem.indexOf(u8, ir, from) != null);
+    }
+    const fast = (try quill.codegen.generate(alloc, &ms, program, .fast, "/src")).ir;
+    try std.testing.expect(std.mem.indexOf(u8, fast, "!DI") == null);
+}
