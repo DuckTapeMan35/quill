@@ -1358,7 +1358,7 @@
   found them. What's still there at the end of a function or a loop's body is pointed at where it's
   declared. One in what's made for each type has a `note:` with which it is, like `in fn same<Q>`, and if
   the compiler itself made it, points at what first needed it. A warning is written the same way, with
-  `warning:`, and doesn't stop the build.
+  `warning:`, and doesn't stop the build. In a terminal they're in colour, unless `NO_COLOR` is set.
 
 * Building
   `quill build` runs the build that `build.qu` describes, which is a graph of calls:

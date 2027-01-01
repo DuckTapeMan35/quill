@@ -71,3 +71,23 @@ test "an error in what's made for each type says which" {
         \\
     , "{f}", .{quill.report.Diagnostic{ .message = "no", .place = place(src, "same"), .where = "fn same<Q>", .help = "yes" }});
 }
+
+test "a terminal is shown an error in colour" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    const d: quill.report.Diagnostic = .{ .message = "no", .place = place("a + b\n", "b"), .help = "yes" };
+    try d.write(.{ .writer = &out.writer, .mode = .escape_codes });
+    const blue = "\x1b[1m\x1b[94m";
+    const red = "\x1b[1m\x1b[91m";
+    const bold = "\x1b[1m";
+    const plain = "\x1b[0m";
+    try std.testing.expectEqualStrings(
+        red ++ "error" ++ plain ++ bold ++ ": no" ++ plain ++ "\n" ++
+            " " ++ blue ++ "-->" ++ plain ++ " a.qu:1:5\n" ++
+            " " ++ blue ++ " |\n1 |" ++ plain ++ " a + b\n" ++
+            " " ++ blue ++ " |" ++ plain ++ "     " ++ red ++ "^" ++ plain ++ "\n" ++
+            " " ++ blue ++ " |\n" ++ plain ++
+            " " ++ blue ++ " =" ++ plain ++ bold ++ " help" ++ plain ++ ": yes\n",
+        out.written(),
+    );
+}

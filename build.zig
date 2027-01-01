@@ -167,6 +167,8 @@ pub fn build(b: *std.Build) void {
         }) });
         const run_tests = b.addRunArtifact(tests);
         run_tests.setCwd(b.path("."));
+        // What they compare has no colours, whatever terminal they're run from
+        run_tests.color = .disable;
         // The .qu programs are read at run time, so the cache can't tell when they change
         if (std.mem.eql(u8, name, "programs") or std.mem.eql(u8, name, "run")) run_tests.has_side_effects = true;
         // Builds have the installed compiler compile their programs

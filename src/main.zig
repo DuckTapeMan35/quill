@@ -143,7 +143,7 @@ fn parse(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8) !vo
     const tree = try quill.parse.parse(src);
     defer tree.destroy();
     if (try quill.parse.check(alloc, tree, path, src)) |d| {
-        std.debug.print("{f}\n", .{d});
+        try quill.report.show(init.io, &.{d});
         return error.Reported;
     }
     var stdout_buf: [4096]u8 = undefined;
@@ -172,18 +172,18 @@ fn check(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, fla
     )) {
         .modules => |ms| ms,
         .rejected => |problems| {
-            for (problems) |p| std.debug.print("{f}\n", .{p});
+            try quill.report.show(init.io, problems);
             return error.Reported;
         },
     };
     defer ms.deinit();
     const program = try quill.lower.lower(alloc, &ms);
-    for (program.warnings) |d| std.debug.print("{f}\n", .{d});
-    for (program.diagnostics) |d| std.debug.print("{f}\n", .{d});
+    try quill.report.show(init.io, program.warnings);
+    try quill.report.show(init.io, program.diagnostics);
     // Checking what was only partly lowered gives misleading errors
     if (program.diagnostics.len > 0) return error.Reported;
     const found = try quill.checker.check_program(alloc, program.structs, program.machines, program.fns);
-    for (found) |d| std.debug.print("{f}\n", .{d});
+    try quill.report.show(init.io, found);
     if (found.len > 0) return error.Reported;
 }
 
@@ -275,9 +275,9 @@ fn compile(init: std.process.Init, alloc: std.mem.Allocator, path: []const u8, o
             .describes = describes,
         },
     )) {
-        .built => |warnings| for (warnings) |w| std.debug.print("{s}\n", .{w}),
+        .built => |warnings| try quill.report.show(init.io, warnings),
         .rejected => |found| {
-            for (found) |d| std.debug.print("{s}\n", .{d});
+            try quill.report.show(init.io, found);
             return error.Reported;
         },
         .backend_failed => |message| {

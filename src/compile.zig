@@ -14,8 +14,8 @@ const Diagnostic = @import("report.zig").Diagnostic;
 const Io = std.Io;
 
 pub const Result = union(enum) {
-    built: []const []const u8, // the warnings
-    rejected: []const []const u8,
+    built: []const Diagnostic, // the warnings
+    rejected: []const Diagnostic,
     backend_failed: []const u8, // the IR or the runtime is wrong, not the program
     link_failed: []const u8,
 };
@@ -29,12 +29,6 @@ pub const Options = struct {
     inputs: ?[]const u8 = null, // where to list the files the program was made from, when it has no warnings
     describes: bool = false, // `path` is a `build.qu`, whose `build` says what a build does
 };
-
-fn shown(alloc: std.mem.Allocator, diagnostics: []const Diagnostic) ![]const []const u8 {
-    const out = try alloc.alloc([]const u8, diagnostics.len);
-    for (out, diagnostics) |*text, d| text.* = try std.fmt.allocPrint(alloc, "{f}", .{d});
-    return out;
-}
 
 // The program a `build.qu` becomes: it makes the graph that `build` and its dependencies' describe, each
 // from its own directory, and runs the goal it's given. The project at `path` is the last of `projects`.
@@ -100,37 +94,44 @@ fn build_fails(src: []const u8) !?bool {
 const needs_build = "needs a `pub fn build(b: &mut std.Build) -> void`, which says what the build does";
 
 // `file` is the namespace of the `build.qu` at `path`
-fn check_build(alloc: std.mem.Allocator, path: []const u8, file: []const u8, fns: []const syntax.FnDecl, found: *std.ArrayList([]const u8)) !void {
+fn check_build(alloc: std.mem.Allocator, path: []const u8, file: []const u8, fns: []const syntax.FnDecl, found: *std.ArrayList(Diagnostic)) !void {
     const build = for (fns) |f| {
         if (std.mem.eql(u8, f.name, try std.fmt.allocPrint(alloc, "{s}.build", .{file}))) break f;
     } else return;
     const takes_build = build.params.len == 1 and for (build.params[0].effects) |e| {
         if (std.mem.eql(u8, e.name, "refmut") and std.mem.eql(u8, e.args[0], "std.Build.Build")) break true;
     } else false;
-    if (!takes_build) return found.append(alloc, try std.fmt.allocPrint(alloc, "`{s}` {s}", .{ path, needs_build }));
+    if (!takes_build) return found.append(alloc, .{
+        .message = try std.fmt.allocPrint(alloc, "`{s}` {s}", .{ path, needs_build }),
+        .place = build.place,
+    });
     for (build.effects) |e| {
         for ([_][]const u8{ "fails", "std.heap.allocates" }) |allowed| {
             if (std.mem.eql(u8, e.name, allowed)) break;
-        } else try found.append(alloc, try std.fmt.allocPrint(
-            alloc,
-            "error: `build` only says what the build is, so it can't do `{s}`\n  --> in {s}\n  = help: do it in a function, and add that with `b.add`",
-            .{ if (std.mem.eql(u8, e.name, "irrevocable")) "io" else e.name, path },
-        ));
+        } else try found.append(alloc, .{
+            .message = try std.fmt.allocPrint(
+                alloc,
+                "`build` only says what the build is, so it can't do `{s}`",
+                .{if (std.mem.eql(u8, e.name, "irrevocable")) "io" else e.name},
+            ),
+            .place = build.place,
+            .help = "do it in a function, and add that with `b.add`",
+        });
     }
 }
 
 // Builds `path`, and every file it imports
 pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []const u8, out: []const u8, options: Options) !Result {
-    var found: std.ArrayList([]const u8) = .empty;
+    var found: std.ArrayList(Diagnostic) = .empty;
     var projects: []const manifest.Project = &.{};
     const loaded = if (options.describes) described: {
         projects = switch (try manifest.projects(alloc, io, std.fs.path.dirname(path) orelse ".")) {
             .projects => |ps| ps,
-            .rejected => |problems| return .{ .rejected = try shown(alloc, problems) },
+            .rejected => |problems| return .{ .rejected = problems },
         };
         const src = switch (try build_main(alloc, io, path, projects)) {
             .main => |src| src,
-            .problem => |p| return .{ .rejected = try alloc.dupe([]const u8, &.{p}) },
+            .problem => |p| return .{ .rejected = try alloc.dupe(Diagnostic, &.{.{ .message = p }}) },
         };
         var with_builds = tools;
         const given = try alloc.alloc(modules.Given, projects.len - 1);
@@ -143,7 +144,7 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
     } else try modules.load(alloc, io, path, tools);
     const ms = switch (loaded) {
         .modules => |ms| ms,
-        .rejected => |problems| return .{ .rejected = try shown(alloc, problems) },
+        .rejected => |problems| return .{ .rejected = problems },
     };
     defer ms.deinit();
     const program = try lower.lower(alloc, &ms);
@@ -152,18 +153,12 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
             try check_build(alloc, path, std.fs.path.stem(path), program.fns, &found);
         } else try check_build(alloc, try std.fs.path.join(alloc, &.{ p.dir, "build.qu" }), p.name, program.fns, &found);
     }
-    var warnings: std.ArrayList([]const u8) = .empty;
-    for (program.warnings) |d| try warnings.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
-    for (program.diagnostics) |d| try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
+    try found.appendSlice(alloc, program.diagnostics);
     if (found.items.len > 0) return .{ .rejected = found.items };
-    // These name the function they're in, which says which file
-    for (try checker.check_program(alloc, program.structs, program.machines, program.fns)) |d| {
-        try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
-    }
-    if (found.items.len > 0) return .{ .rejected = found.items };
+    const wrong = try checker.check_program(alloc, program.structs, program.machines, program.fns);
+    if (wrong.len > 0) return .{ .rejected = wrong };
     const generated = try codegen.generate(alloc, &ms, program, options.mode);
-    for (generated.diagnostics) |d| try found.append(alloc, try std.fmt.allocPrint(alloc, "{f}", .{d}));
-    if (found.items.len > 0) return .{ .rejected = found.items };
+    if (generated.diagnostics.len > 0) return .{ .rejected = generated.diagnostics };
 
     const object_path = try std.fmt.allocPrintSentinel(alloc, "{s}.o", .{out}, 0);
     if (try backend.emit_object(
@@ -183,7 +178,7 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
         try alloc.dupeSentinel(u8, out, 0),
         options.libraries,
     )) |message| return .{ .link_failed = message };
-    if (options.inputs) |list| if (warnings.items.len == 0) try write_inputs(
+    if (options.inputs) |list| if (program.warnings.len == 0) try write_inputs(
         alloc,
         io,
         list,
@@ -191,7 +186,7 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
         projects,
         options.libraries,
     );
-    return .{ .built = warnings.items };
+    return .{ .built = program.warnings };
 }
 
 // One path on each line. A library is listed everywhere it's looked for, since it may appear there later.

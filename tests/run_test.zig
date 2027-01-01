@@ -111,7 +111,7 @@ test "each run program exits as its first line says" {
                 .built => {},
                 .rejected => |found| {
                     std.debug.print("FAIL run/{s}: rejected\n", .{name});
-                    for (found) |m| std.debug.print("    {s}\n", .{m});
+                    for (found) |d| std.debug.print("{f}\n", .{d});
                     failures += 1;
                     break;
                 },
@@ -239,8 +239,10 @@ test "a `build.qu` that isn't one is refused" {
     for (refused) |r| {
         const path = try std.fmt.allocPrint(alloc, "tests/build/{s}.qu", .{r[0]});
         const result = try quill.compile.compile(alloc, io, tools, path, ".zig-cache/quill-run/refused", .{ .describes = true });
-        const said = try std.mem.join(alloc, "\n", result.rejected);
-        try std.testing.expect(std.mem.indexOf(u8, said, r[1]) != null);
+        const said = for (result.rejected) |d| {
+            if (std.mem.indexOf(u8, d.message, r[1]) != null) break true;
+        } else false;
+        try std.testing.expect(said);
     }
 }
 
@@ -562,7 +564,7 @@ test "a build runs the builds of its dependencies, but not what only they ask fo
         } },
         .{
             .sources = &.{.{ "/words/build.qu", without }},
-            .stderr = "`../words/build.qu` needs a `pub fn build(b: &mut std.Build) -> void`, which says what the build does\n",
+            .stderr = "error: `../words/build.qu` needs a `pub fn build(b: &mut std.Build) -> void`, which says what the build does\n\n",
         },
         .{ .sources = &.{.{ "/game/build.qu.ill", ".{}\n" }} },
         .{ .sources = &.{.{ "/game/build.qu.ill", ".{ .needs = .{} }\n" }}, .stderr =
