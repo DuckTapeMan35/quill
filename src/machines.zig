@@ -534,6 +534,8 @@ const System = struct {
             try starts.append(s.arena, try s.at(from));
         } else for (0..t.machine.states.len) |i| try starts.append(s.arena, try s.at(.{ .index = i }));
         const end = try s.walk(body, starts.items);
+        s.place = s.self.declared(t.name);
+        defer s.place = null;
         try s.returning(end, true);
     }
 

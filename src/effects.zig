@@ -248,6 +248,8 @@ const System = struct {
         };
         @memset(@constCast(start.steps), 0);
         const end = try s.walk(s.self.body.?, &.{try s.settled(start)});
+        s.place = s.self.declared(tracked.name);
+        defer s.place = null;
         try s.check_paths(end);
     }
 

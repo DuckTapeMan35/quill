@@ -206,7 +206,7 @@ test "an error about ownership points at the statement" {
         \\}
         \\
     , &.{
-        .{ .line = 5, .text = "f" },
+        .{ .line = 6, .text = "q" },
         .{ .line = 9, .text = "p.x = 3;" },
         .{ .line = 14, .text = "gpa.destroy(q);" },
     });
@@ -312,6 +312,36 @@ test "an error about effects or states points at the statement" {
         .{ .line = 33, .text = "put(65);" },
         .{ .line = 37, .text = "lock(&mut m);" },
         .{ .line = 39, .text = "return y;" },
+    });
+}
+
+test "an error in what the compiler makes points at what needed it" {
+    try expect_pointed(
+        \\std = @import("std");
+        \\List = std.list.List;
+        \\
+        \\Node = struct {
+        \\    value: i64 = 0,
+        \\};
+        \\
+        \\fn f(gpa: Allocator, xs: [~[]&mut Node, frees]) -> !void: [std.heap.allocates] {
+        \\    gpa.free(xs);
+        \\    if (true) {
+        \\        l: List(i64) = try List(i64).init(gpa);
+        \\    }
+        \\}
+        \\
+        \\fn g(gpa: Allocator) -> !void: [std.heap.allocates] {
+        \\    l: List(&mut Node) = try List(&mut Node).init(gpa);
+        \\    l.deinit(gpa);
+        \\}
+        \\
+    , &.{
+        .{ .line = 8, .text = "f" },
+        .{ .line = 9, .text = "gpa.free(xs);" },
+        .{ .line = 11, .text = "l" },
+        .{ .line = 16, .text = "List(&mut Node)" },
+        .{ .line = 16, .text = "List(&mut Node)" },
     });
 }
 

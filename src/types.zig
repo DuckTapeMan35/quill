@@ -153,7 +153,9 @@ pub fn check(
         if (f.builtin) |b| switch (b) {
             .node => |name| {
                 s.where = try s.print("fn {s}", .{name});
-                try s.check_node(s.find_fn(name).?, machines);
+                const called = s.find_fn(name).?;
+                s.place = called.place;
+                try s.check_node(called, machines);
                 continue;
             },
             .resource => |name| {
@@ -201,7 +203,7 @@ pub fn check(
         }
         try s.check_undo_effect(f);
         for (f.locals) |local| {
-            s.place = local_place(f, local);
+            s.place = f.place_of(local);
             const declared = try s.value(try s.print("`{s}`", .{local.name}), local.effects);
             const given = try s.type_of(local.value orelse continue, declared);
             s.enter(local.value.?);
@@ -231,12 +233,6 @@ pub fn check(
             }
         }
     }
-}
-
-fn local_place(f: *const FnDecl, local: syntax.Local) ?Place {
-    const p = f.place orelse return null;
-    const len = std.mem.findScalar(u8, local.name, syntax.renamed_mark) orelse local.name.len;
-    return .{ .path = p.path, .src = p.src, .start = local.at, .end = local.at + @as(u32, @intCast(len)) };
 }
 
 fn contains(names: []const []const u8, name: []const u8) bool {

@@ -232,7 +232,7 @@ pub const StructDecl = struct {
     fields: []const StructField = &.{},
     effects: []const Effect = &.{}, // `File = struct: own { ... }`: on every value of it
     module: []const u8 = "", // the file that declares it, as `std.io`
-    place: ?Place = null, // its name, unless the compiler made it
+    place: ?Place = null, // its name, or for one made for some types, what first named it
     kind: Kind = .structure,
     tag: ?Int = null, // what an enum, or a tagged union, holds which variant in
     variants: []const Variant = &.{}, // an enum's
@@ -371,11 +371,23 @@ pub const FnDecl = struct {
     futures: bool = false, // it's given or gives a `std.io.Future`, or something that can hold one
     recurses: bool = false, // it suspends, and what it calls can call it again
     module: []const u8 = "", // the file that declares it, as `std.io`
-    place: ?Place = null, // its name, unless the compiler made it
+    place: ?Place = null, // its name, or for one the compiler made, what first needed it
     spans: ?*const Spans = null, // where the expressions in it are
 
     // `of`: null for a range
     pub const Captured = struct { name: []const u8, kind: Arg.Kind = .value, of: ?Expr = null, unwraps: bool = false };
+
+    // Where `local` is declared: its name
+    pub fn place_of(f: FnDecl, local: Local) ?Place {
+        const p = f.place orelse return null;
+        const len = std.mem.findScalar(u8, local.name, renamed_mark) orelse local.name.len;
+        return .{ .path = p.path, .src = p.src, .start = local.at, .end = local.at + @as(u32, @intCast(len)) };
+    }
+
+    pub fn declared(f: FnDecl, name: []const u8) ?Place {
+        for (f.locals) |local| if (std.mem.eql(u8, local.name, name)) return f.place_of(local);
+        return null;
+    }
 
     pub fn has_call_effect(f: FnDecl, name: []const u8) bool {
         for (f.effects) |e| {

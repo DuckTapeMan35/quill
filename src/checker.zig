@@ -311,6 +311,10 @@ const Checker = struct {
     }
 
     fn report(c: *Checker, message: []const u8, help: ?[]const u8) Allocator.Error!void {
+        try c.report_at(c.place, message, help);
+    }
+
+    fn report_at(c: *Checker, place: ?syntax.Place, message: []const u8, help: ?[]const u8) Allocator.Error!void {
         if (c.muted) return;
         const where = try c.print("fn {s}", .{c.self.name});
         for (c.diagnostics.items) |d| {
@@ -318,7 +322,7 @@ const Checker = struct {
         }
         try c.diagnostics.append(c.arena, .{
             .where = where,
-            .place = c.place,
+            .place = place,
             .message = message,
             .help = help,
         });
@@ -1307,7 +1311,8 @@ const Checker = struct {
                 continue;
             } else if (e.value_ptr.set.contains(.live)) {
                 try reported.appendSlice(c.arena, try c.group(left, x));
-                try c.report(
+                try c.report_at(
+                    c.self.declared(root(x)) orelse c.place,
                     try c.print("`{s}` is created in the loop but may still be Live at the end of a pass, so it leaks", .{x}),
                     try c.print("free `{s}` before the end of the loop body", .{x}),
                 );
@@ -2367,7 +2372,8 @@ const Checker = struct {
                 if (std.mem.indexOfAny(u8, m, "( {") == null) break m;
             } else x;
             if ((try c.group_state(env, x)).set.contains(.live)) {
-                try c.report(
+                try c.report_at(
+                    c.place orelse c.self.declared(root(shown)),
                     try c.print("`{s}` may still be Live at exit, so it leaks", .{shown}),
                     try c.print("free `{s}` on every path", .{shown}),
                 );

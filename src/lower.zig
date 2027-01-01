@@ -35,12 +35,11 @@ pub const Program = struct {
     made_names: std.array_hash_map.String([]const u8) = .empty,
 };
 
-// The struct a function that makes types made for some types: `List(i64)`, from
-// `fn List(T: type) -> type { return struct { ... }; }`. `node` is the `struct { ... }`.
-pub const MadeType = struct { name: []const u8, node: ts.Node, bindings: []const Binding };
+// `place` is what first named it, in the program rather than in another copy.
+pub const MadeType = struct { name: []const u8, node: ts.Node, bindings: []const Binding, place: Place };
 
 // A generic function compiled for some types: `max<Point>`, from `fn max(T: [type, Ordered], ...)`
-pub const Instance = struct { name: []const u8, node: ts.Node, bindings: []const Binding };
+pub const Instance = struct { name: []const u8, node: ts.Node, bindings: []const Binding, place: Place };
 pub const Binding = struct { param: []const u8, type: []const u8 };
 
 // A call to a copy of a generic function: which copy, and which arguments were the types
@@ -89,6 +88,7 @@ pub fn lower_with(arena: Allocator, ms: *const modules.Modules, places: bool) Al
             l.subst.clearRetainingCapacity();
             for (instance.bindings) |b| try l.subst.put(arena, b.param, b.type);
             l.naming = instance.name;
+            l.needed_by = instance.place;
             var copy = try l.function(instance.node, null);
             copy.made = true;
             try fns.append(arena, copy);
@@ -100,6 +100,7 @@ pub fn lower_with(arena: Allocator, ms: *const modules.Modules, places: bool) Al
             next_made += 1;
             l.subst.clearRetainingCapacity();
             for (made.bindings) |b| try l.subst.put(arena, b.param, b.type);
+            l.needed_by = made.place;
             var fields: std.ArrayList(syntax.StructField) = .empty;
             var j: u32 = 0;
             while (made.node.namedChild(j)) |member| : (j += 1) {
@@ -110,6 +111,7 @@ pub fn lower_with(arena: Allocator, ms: *const modules.Modules, places: bool) Al
                 .fields = fields.items,
                 .effects = try l.field_effects(made.node, "effects"),
                 .module = l.modules.of(made.node).id,
+                .place = made.place,
             });
             continue;
         }
@@ -118,6 +120,7 @@ pub fn lower_with(arena: Allocator, ms: *const modules.Modules, places: bool) Al
         const made = l.made_types.items[method.made];
         l.subst.clearRetainingCapacity();
         for (made.bindings) |b| try l.subst.put(arena, b.param, b.type);
+        l.needed_by = made.place;
         var copy = try l.function(method.node, made.name);
         copy.made = true;
         try fns.append(arena, copy);
@@ -330,6 +333,7 @@ const Lowerer = struct {
     spans: *syntax.Spans,
     places: bool,
     place: ?Place = null, // the statement being lowered
+    needed_by: ?Place = null, // what in the program first needed the copy being lowered
     captures: std.ArrayList(FnDecl.Captured) = .empty,
     loop_depth: u32 = 0,
     builtins: std.array_hash_map.String(FnDecl) = .empty,
@@ -639,7 +643,12 @@ const Lowerer = struct {
         }
         try l.fields.put(l.arena, made_name, fields.items);
         if (defaulted) try l.defaulted.put(l.arena, made_name, {});
-        try l.made_types.append(l.arena, .{ .name = made_name, .node = made_struct, .bindings = bindings.items });
+        try l.made_types.append(l.arena, .{
+            .name = made_name,
+            .node = made_struct,
+            .bindings = bindings.items,
+            .place = l.needed_by orelse l.modules.place(node),
+        });
         return made_name;
     }
 
@@ -1013,7 +1022,12 @@ const Lowerer = struct {
             .{ generic, try std.mem.join(l.arena, ", ", shown.items) },
         );
         if (!l.instances.contains(name)) {
-            try l.instances.put(l.arena, name, .{ .name = name, .node = decl, .bindings = bindings.items });
+            try l.instances.put(l.arena, name, .{
+                .name = name,
+                .node = decl,
+                .bindings = bindings.items,
+                .place = l.needed_by orelse l.modules.place(node),
+            });
             try l.pending.append(l.arena, name);
         }
         const made: InstanceCall = .{ .name = name, .types = types.items };
@@ -3225,6 +3239,7 @@ const Lowerer = struct {
         if (l.builtins.contains(f.name)) return;
         var extern_fn = f;
         extern_fn.body = null;
+        extern_fn.place = l.needed_by orelse l.place;
         try l.builtins.put(l.arena, f.name, extern_fn);
     }
 
