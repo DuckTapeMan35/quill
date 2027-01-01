@@ -169,7 +169,7 @@ test "headers imported alike are translated once" {
 
 const Pointed = struct { line: usize, text: []const u8 };
 
-// What each error in `src` points at, in the order they're found
+// What each error in src points at, in order
 fn expect_pointed(src: []const u8, wanted: []const Pointed) !void {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -206,9 +206,9 @@ test "an error about ownership points at the statement" {
         \\}
         \\
     , &.{
+        .{ .line = 5, .text = "f" },
         .{ .line = 9, .text = "p.x = 3;" },
         .{ .line = 14, .text = "gpa.destroy(q);" },
-        .{ .line = 5, .text = "f" },
     });
 }
 
@@ -258,8 +258,60 @@ test "an error about `io`, a variant, a `switch` on errors or a local with no va
         .{ .line = 17, .text = "while (try more(i)) : (i += 1) {\n        put(65);\n    }" },
         .{ .line = 24, .text = "put(65);" },
         .{ .line = 30, .text = "more(1) catch |e| switch (e) {\n            error.Late => {},\n            else => {},\n        };" },
-        .{ .line = 38, .text = "return n;" },
         .{ .line = 37, .text = "s = .{ .b = 1 };" },
+        .{ .line = 38, .text = "return n;" },
+    });
+}
+
+test "an error about effects or states points at the statement" {
+    try expect_pointed(
+        \\fn times(x: symbol<i64>, n: i64) -> void: effect<mul> {
+        \\    x * n;
+        \\}
+        \\
+        \\extern fn put(c: i64) -> void: [io];
+        \\
+        \\fn putting(c: symbol<i64>) -> void: effect<spreads<prints>> {
+        \\    put(c);
+        \\}
+        \\
+        \\Lock = states {
+        \\    unlocked: [start, end],
+        \\    locked,
+        \\};
+        \\
+        \\Mutex = struct {
+        \\    held: bool = false,
+        \\};
+        \\
+        \\fn locking(m: symbol<&mut Mutex>) -> void: Lock<unlocked -> locked> {
+        \\    m.held = true;
+        \\}
+        \\
+        \\fn lock(m: [&mut Mutex, Lock<unlocked -> locked>]) -> void {
+        \\    m.held = true;
+        \\}
+        \\
+        \\fn f(y: [i64, mul<2>], b: bool) -> i64: [io] {
+        \\    if (b) {
+        \\        return 0;
+        \\    }
+        \\    y = 5;
+        \\    put(65);
+        \\    m: [Mutex, Lock] = .{};
+        \\    lock(&mut m);
+        \\    if (y > 1) {
+        \\        lock(&mut m);
+        \\    }
+        \\    return y;
+        \\}
+        \\
+    , &.{
+        .{ .line = 30, .text = "return 0;" },
+        .{ .line = 32, .text = "y = 5;" },
+        .{ .line = 33, .text = "put(65);" },
+        .{ .line = 37, .text = "lock(&mut m);" },
+        .{ .line = 39, .text = "return y;" },
     });
 }
 
@@ -285,9 +337,9 @@ test "an error about types points at the expression" {
         \\}
         \\
     , &.{
-        .{ .line = 10, .text = "n" },
         .{ .line = 7, .text = "q == q" },
         .{ .line = 8, .text = "4" },
+        .{ .line = 10, .text = "n" },
         .{ .line = 12, .text = "1 + n" },
         .{ .line = 15, .text = "return true;" },
         .{ .line = 17, .text = "b" },

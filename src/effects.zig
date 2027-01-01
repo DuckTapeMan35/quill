@@ -78,6 +78,7 @@ const Tracked = struct { name: []const u8, effect: Effect, local: bool };
 const Progress = struct {
     status: enum { absent, active, lost, done },
     steps: []const u16,
+    lost_at: ?syntax.Place = null, // the statement that gave it a new value
 
     fn eql(a: Progress, b: Progress) bool {
         return a.status == b.status and std.mem.eql(u16, a.steps, b.steps);
@@ -95,6 +96,7 @@ const System = struct {
     definitions: std.StringArrayHashMapUnmanaged(std.ArrayList(*const FnDecl)) = .empty,
     self: *const FnDecl = undefined,
     where: []const u8 = "",
+    place: ?syntax.Place = null, // the statement being checked
     // While a function is checked against one tracked value
     tracked: Tracked = undefined,
     requirements: []const Requirement = &.{},
@@ -108,7 +110,12 @@ const System = struct {
         for (s.diagnostics.items) |d| {
             if (std.mem.eql(u8, d.where, s.where) and std.mem.eql(u8, d.message, message)) return;
         }
-        try s.diagnostics.append(s.arena, .{ .where = s.where, .message = message, .help = help });
+        try s.diagnostics.append(s.arena, .{
+            .where = s.where,
+            .place = s.place,
+            .message = message,
+            .help = help,
+        });
     }
 
     fn only_on_values(s: *System, effects: []const Effect) Allocator.Error!void {
@@ -154,7 +161,10 @@ const System = struct {
 
     // A definition only exists at compile time
     fn check_calls(s: *System, stmts: []const Stmt) Allocator.Error!void {
+        const place = s.place;
+        defer s.place = place;
         for (stmts) |stmt| switch (stmt) {
+            .at => |p| s.place = p,
             .evaluate => |e| {
                 var parts: std.ArrayList(Expr) = .empty;
                 try collect(s.arena, &parts, e.value);
@@ -249,10 +259,15 @@ const System = struct {
                 try s.print("`{s}` says `{s}` is `{f}`, but it can return without doing it", .{ s.self.name, t.name, fmt_effect(t.effect) }),
                 try s.needed(),
             ),
-            .lost => try s.report(
-                try s.print("`{s}` is given a new value before `{f}` is done to it", .{ t.name, fmt_effect(t.effect) }),
-                try s.needed(),
-            ),
+            .lost => {
+                const place = s.place;
+                defer s.place = place;
+                s.place = p.lost_at;
+                try s.report(
+                    try s.print("`{s}` is given a new value before `{f}` is done to it", .{ t.name, fmt_effect(t.effect) }),
+                    try s.needed(),
+                );
+            },
         };
     }
 
@@ -276,10 +291,13 @@ const System = struct {
     }
 
     fn walk(s: *System, stmts: []const Stmt, start: Paths) Allocator.Error!Paths {
+        const place = s.place;
+        defer s.place = place;
         var paths = start;
         for (stmts) |stmt| {
             if (paths.len == 0) break;
             switch (stmt) {
+                .at => |p| s.place = p,
                 .evaluate => |e| {
                     var next: std.ArrayList(Progress) = .empty;
                     for (paths) |p| try add(s.arena, &next, try s.evaluate(p, e));
@@ -371,7 +389,8 @@ const System = struct {
             @memset(fresh, 0);
             return s.settled(.{ .status = .active, .steps = fresh });
         }
-        return if (now.status == .active) .{ .status = .lost, .steps = now.steps } else now;
+        if (now.status != .active) return now;
+        return .{ .status = .lost, .steps = now.steps, .lost_at = s.place };
     }
 
     // `g(y)`, where `g`'s parameter has the same effect with the same values, promises to do it

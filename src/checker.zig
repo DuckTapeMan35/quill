@@ -268,7 +268,19 @@ pub fn check_program(arena: Allocator, structs: []const StructDecl, machines: []
     for (diagnostics.items) |*d| if (d.place == null) {
         d.place = place_of(d.where, structs, machines, fns);
     };
+    std.mem.sort(Diagnostic, diagnostics.items, {}, comes_before);
     return diagnostics.items;
+}
+
+// By file and then position, whichever system found it
+fn comes_before(_: void, a: Diagnostic, b: Diagnostic) bool {
+    const x = a.place orelse return false;
+    const y = b.place orelse return true;
+    return switch (std.mem.order(u8, x.path, y.path)) {
+        .lt => true,
+        .gt => false,
+        .eq => x.start < y.start,
+    };
 }
 
 // Where what's called `fn main`, `struct Bar` or `states Conn` is declared

@@ -218,9 +218,11 @@ const System = struct {
     allocating: std.StringHashMapUnmanaged(void) = .empty, // "Bump.alloc": what the runtime calls
     promised: std.StringArrayHashMapUnmanaged(std.ArrayList(*const FnDecl)) = .empty,
     where: []const u8 = "",
+    place: ?syntax.Place = null,
     // While one body is walked for one definition
     definition: Definition = undefined,
     completed: bool = false,
+    completed_at: ?syntax.Place = null,
     loops: std.ArrayList(LoopExits) = .empty,
     self: *const FnDecl = undefined,
     // While one body is walked for one promise
@@ -237,7 +239,12 @@ const System = struct {
         for (s.diagnostics.items) |d| {
             if (std.mem.eql(u8, d.where, s.where) and std.mem.eql(u8, d.message, message)) return;
         }
-        try s.diagnostics.append(s.arena, .{ .where = s.where, .message = message, .help = help });
+        try s.diagnostics.append(s.arena, .{
+            .where = s.where,
+            .place = s.place,
+            .message = message,
+            .help = help,
+        });
     }
 
     fn link_externs(s: *System) Allocator.Error!void {
@@ -329,10 +336,13 @@ const System = struct {
     }
 
     fn keep(s: *System, stmts: []const Stmt, start: []const Keeping) Allocator.Error![]const Keeping {
+        const place = s.place;
+        defer s.place = place;
         var paths = start;
         for (stmts) |stmt| {
             if (paths.len == 0) break;
             switch (stmt) {
+                .at => |p| s.place = p,
                 .evaluate => |e| {
                     var next: std.ArrayList(Keeping) = .empty;
                     for (paths) |p| try add_keeping(s.arena, &next, try s.keeping(p, e));
@@ -476,6 +486,7 @@ const System = struct {
     }
 
     fn check_undeclared(s: *System, f: *const FnDecl, name: []const u8, definitions: []const Definition, body: []const Stmt) Allocator.Error!void {
+        defer s.place = null;
         const help = try s.print("say so after the type it returns, like `-> void: [{s}]`", .{name});
         if (s.callee_with(body, name)) |callee| return s.report(
             try s.print("`{s}` can do `{s}`: it calls `{s}`, which can", .{ f.name, name, callee }),
@@ -487,7 +498,7 @@ const System = struct {
         );
     }
 
-    // The definition the body does, in order, on one path
+    // The definition the body does, in order, on one path. `place` is left where it's done.
     fn done_by(s: *System, body: []const Stmt, definitions: []const Definition) Allocator.Error!?Definition {
         for (definitions) |d| {
             s.definition = d;
@@ -495,14 +506,18 @@ const System = struct {
             const bound = try s.arena.alloc(?Expr, d.any.len);
             @memset(bound, null);
             _ = try s.walk(body, &.{.{ .step = 0, .bound = bound }});
-            if (s.completed) return d;
+            if (s.completed) {
+                s.place = s.completed_at;
+                return d;
+            }
         }
         return null;
     }
 
-    // A call the body makes, caught or not, to a function that says it can do `name`
+    // A call the body makes, caught or not, to a function that says it can do `name`. `place` is left at it.
     fn callee_with(s: *System, stmts: []const Stmt, name: []const u8) ?[]const u8 {
         for (stmts) |stmt| {
+            if (stmt == .at) s.place = stmt.at;
             const found: ?[]const u8 = switch (stmt) {
                 .evaluate => |e| s.calls_with(e.value, name),
                 .if_else => |b| s.callee_with(b.then_body, name) orelse s.callee_with(b.else_body, name),
@@ -629,10 +644,13 @@ const System = struct {
     }
 
     fn walk(s: *System, stmts: []const Stmt, start: Paths) Allocator.Error!Paths {
+        const place = s.place;
+        defer s.place = place;
         var paths = start;
         for (stmts) |stmt| {
             if (paths.len == 0) break;
             switch (stmt) {
+                .at => |p| s.place = p,
                 .evaluate => |e| paths = try s.evaluate(paths, e),
                 .if_else => |b| paths = try merge(
                     s.arena,
@@ -703,7 +721,10 @@ const System = struct {
                 if (p.step == d.ops.len) continue;
                 const bound = try s.arena.dupe(?Expr, p.bound);
                 if (!matches(&s.links, d.ops[p.step], part, d.any, bound)) continue;
-                if (p.step + 1 == d.ops.len) s.completed = true;
+                if (p.step + 1 == d.ops.len and !s.completed) {
+                    s.completed = true;
+                    s.completed_at = s.place;
+                }
                 try add(s.arena, &next, .{ .step = p.step + 1, .bound = bound });
             }
             paths = next.items;

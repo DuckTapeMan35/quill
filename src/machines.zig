@@ -147,6 +147,7 @@ const System = struct {
     machines: std.StringArrayHashMapUnmanaged(Info) = .empty,
     effect_names: std.StringHashMapUnmanaged(void) = .empty,
     where: []const u8 = "",
+    place: ?syntax.Place = null,
     quiet: bool = false, // reading a callee's signature, whose own check reports what's wrong with it
     self: *const FnDecl = undefined,
     tracked_here: []const Tracked = &.{},
@@ -165,7 +166,12 @@ const System = struct {
         for (s.diagnostics.items) |d| {
             if (eql(d.where, s.where) and eql(d.message, message)) return;
         }
-        try s.diagnostics.append(s.arena, .{ .where = s.where, .message = message, .help = help });
+        try s.diagnostics.append(s.arena, .{
+            .where = s.where,
+            .place = s.place,
+            .message = message,
+            .help = help,
+        });
     }
 
     fn only_on_values(s: *System, list: []const Effect) Allocator.Error!void {
@@ -452,7 +458,10 @@ const System = struct {
     // A definition only exists at compile time, and a value a parameter needs in a state must be one
     // whose state is known
     fn check_calls(s: *System, stmts: []const Stmt) Allocator.Error!void {
+        const place = s.place;
+        defer s.place = place;
         for (stmts) |stmt| switch (stmt) {
+            .at => |p| s.place = p,
             .evaluate => |e| {
                 var parts: std.ArrayList(Expr) = .empty;
                 try effects.collect(s.arena, &parts, e.value);
@@ -551,7 +560,8 @@ const System = struct {
                 continue;
             }
             if (run.ops.items.len == 0) {
-                const where = s.where;
+                const where, const place = .{ s.where, s.place };
+                s.place = null;
                 s.where = try s.print("fn {s}", .{tr.definition.name});
                 try s.report(
                     try s.print(
@@ -561,6 +571,7 @@ const System = struct {
                     null,
                 );
                 s.where = where;
+                s.place = place;
                 continue;
             }
             const to = try target(s.arena, t.machine, tr.to, &run.env) orelse continue;
@@ -571,11 +582,14 @@ const System = struct {
     }
 
     fn walk(s: *System, stmts: []const Stmt, start: Paths) Allocator.Error!Paths {
+        const place = s.place;
+        defer s.place = place;
         const t = s.tracked;
         var paths = start;
         for (stmts) |stmt| {
             if (paths.len == 0) break;
             switch (stmt) {
+                .at => |p| s.place = p,
                 .evaluate => |e| {
                     s.before = paths;
                     var next: std.ArrayList(Now) = .empty;
