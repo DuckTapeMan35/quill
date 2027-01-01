@@ -32,6 +32,7 @@ const System = struct {
     fns: []const FnDecl,
     diagnostics: *std.ArrayList(Diagnostic),
     self: ?*const FnDecl = null,
+    place: ?syntax.Place = null, // the statement being checked
     sets: std.array_hash_map.String(Set) = .empty,
 
     fn print(s: *System, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
@@ -41,6 +42,7 @@ const System = struct {
     fn report(s: *System, message: []const u8, help: ?[]const u8) Allocator.Error!void {
         try s.diagnostics.append(s.arena, .{
             .where = try s.print("fn {s}", .{s.self.?.name}),
+            .place = s.place,
             .message = message,
             .help = help,
         });
@@ -130,7 +132,10 @@ const System = struct {
     }
 
     fn check_block(s: *System, stmts: []const Stmt) Allocator.Error!void {
+        const place = s.place;
+        defer s.place = place;
         for (stmts) |st| switch (st) {
+            .at => |p| s.place = p,
             .call => |c| try s.check_call(c),
             .let_call => |let| try s.check_call(let.call),
             .if_else => |b| {

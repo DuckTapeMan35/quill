@@ -212,6 +212,57 @@ test "an error about ownership points at the statement" {
     });
 }
 
+test "an error about `io`, a variant, a `switch` on errors or a local with no value points at the statement" {
+    try expect_pointed(
+        \\extern fn put(c: i64) -> void: [io];
+        \\
+        \\S = union(enum) {
+        \\    a: i64,
+        \\    b: i64,
+        \\};
+        \\
+        \\fn more(n: i64) -> !bool {
+        \\    if (n > 3) {
+        \\        return error.Done;
+        \\    }
+        \\    return true;
+        \\}
+        \\
+        \\fn f() -> !void: [io] {
+        \\    i: i64 = 0;
+        \\    while (try more(i)) : (i += 1) {
+        \\        put(65);
+        \\    }
+        \\}
+        \\
+        \\fn g() -> void {
+        \\    if (true) {
+        \\        put(65);
+        \\    }
+        \\}
+        \\
+        \\fn h() -> i64 {
+        \\    if (true) {
+        \\        more(1) catch |e| switch (e) {
+        \\            error.Late => {},
+        \\            else => {},
+        \\        };
+        \\    }
+        \\    n: i64;
+        \\    s: S<a> = .{ .a = 1 };
+        \\    s = .{ .b = 1 };
+        \\    return n;
+        \\}
+        \\
+    , &.{
+        .{ .line = 17, .text = "while (try more(i)) : (i += 1) {\n        put(65);\n    }" },
+        .{ .line = 24, .text = "put(65);" },
+        .{ .line = 30, .text = "more(1) catch |e| switch (e) {\n            error.Late => {},\n            else => {},\n        };" },
+        .{ .line = 38, .text = "return n;" },
+        .{ .line = 37, .text = "s = .{ .b = 1 };" },
+    });
+}
+
 test "an error about types points at the expression" {
     try expect_pointed(
         \\Q = struct {

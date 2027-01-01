@@ -1353,10 +1353,10 @@
 
 * Error messages
   Rust-style: `error:`, a location, the source line with what's wrong underlined, and a `help:` line
-  wherever the compiler can suggest a fix. Those about types point at the expression, those about
-  ownership and borrowing at the statement, and the rest only at the function so far. One in what's made
-  for each type has a `note:` with which it is, like `in fn same<Q>`. A warning is written the same way,
-  with `warning:`, and doesn't stop the build.
+    wherever the compiler can suggest a fix. Those about types point at the expression and the others at
+  the statement, except those about effects and states, which only point at the function so far. One in
+  what's made for each type has a `note:` with which it is, like `in fn same<Q>`. A warning is written
+  the same way, with `warning:`, and doesn't stop the build.
 
 * Building
   `quill build` runs the build that `build.qu` describes, which is a graph of calls:

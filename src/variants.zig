@@ -13,7 +13,10 @@ pub fn check(arena: Allocator, structs: []const StructDecl, fns: []const FnDecl,
     var s: System = .{ .arena = arena, .structs = structs, .fns = fns, .diagnostics = diagnostics };
     for (structs) |st| for (st.fields) |field| if (s.annotation(field.effects)) |a| {
         s.where = try s.print("struct {s}", .{st.name});
-        try s.report(try s.print("`{s}` says which variant of `{s}` it holds, which a field can't yet", .{ field.name, a.union_decl.name }), null);
+        try s.report(
+            try s.print("`{s}` says which variant of `{s}` it holds, which a field can't yet", .{ field.name, a.union_decl.name }),
+            null,
+        );
     };
     for (fns) |*f| {
         s.where = try s.print("fn {s}", .{f.name});
@@ -58,6 +61,7 @@ const System = struct {
     fns: []const FnDecl,
     diagnostics: *std.ArrayList(Diagnostic),
     where: []const u8 = "",
+    place: ?syntax.Place = null, // the statement being checked
     self: *const FnDecl = undefined,
     quiet: bool = false, // reading a callee's signature, whose own check reports what's wrong with it
     loops: std.ArrayList(LoopExits) = .empty,
@@ -73,7 +77,12 @@ const System = struct {
         for (s.diagnostics.items) |d| {
             if (eql(d.where, s.where) and eql(d.message, message)) return;
         }
-        try s.diagnostics.append(s.arena, .{ .where = s.where, .message = message, .help = help });
+        try s.diagnostics.append(s.arena, .{
+            .where = s.where,
+            .place = s.place,
+            .message = message,
+            .help = help,
+        });
     }
 
     fn find_struct(s: *System, name: []const u8) ?StructDecl {
@@ -297,8 +306,11 @@ const System = struct {
     }
 
     fn walk(s: *System, stmts: []const Stmt, start: Masks) Allocator.Error!?Masks {
+        const place = s.place;
+        defer s.place = place;
         var masks = try start.clone(s.arena);
         for (stmts) |stmt| switch (stmt) {
+            .at => |p| s.place = p,
             .evaluate => |e| try s.evaluate(&masks, e),
             .if_else => |b| {
                 var then_start = try masks.clone(s.arena);

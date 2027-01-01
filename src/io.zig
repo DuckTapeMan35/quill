@@ -12,18 +12,8 @@ const FnDecl = syntax.FnDecl;
 // fail after `io` that nothing undoes has happened must be `irrevocable`.
 pub fn check(arena: Allocator, fns: []const FnDecl, f: *const FnDecl, diagnostics: *std.ArrayList(Diagnostic)) Allocator.Error!void {
     var s: System = .{ .arena = arena, .fns = fns, .self = f, .diagnostics = diagnostics };
-    if (s.first_io(f.body.?, FnDecl.does_io)) |callee| if (!f.does_io()) {
-        try s.report(
-            try s.print("`{s}` calls `{s}`, which does `io`, so `{s}` does `io` too", .{ f.name, callee, f.name }),
-            "add `io` to its call effects, e.g. `-> void: [io]`",
-        );
-    };
-    if (s.first_io(f.body.?, FnDecl.suspends)) |callee| if (!f.suspends()) {
-        try s.report(
-            try s.print("`{s}` calls `{s}`, which suspends, so `{s}` suspends too", .{ f.name, callee, f.name }),
-            "add `suspends` to its call effects, e.g. `-> void: [suspends]`",
-        );
-    };
+    try s.does_too(FnDecl.does_io, "does `io`", "io");
+    try s.does_too(FnDecl.suspends, "suspends", "suspends");
     if (f.undo() != null and !f.does_io()) try s.report(
         try s.print("`{s}` doesn't do `io`, and the memory it changes is put back already, so it needs no undo", .{f.name}),
         null,
@@ -89,6 +79,7 @@ const System = struct {
     self: *const FnDecl,
     diagnostics: *std.ArrayList(Diagnostic),
     reported: bool = false,
+    place: ?syntax.Place = null, // the statement being checked
 
     fn print(s: *System, comptime fmt: []const u8, args: anytype) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(s.arena, fmt, args);
@@ -97,9 +88,22 @@ const System = struct {
     fn report(s: *System, message: []const u8, help: ?[]const u8) Allocator.Error!void {
         try s.diagnostics.append(s.arena, .{
             .where = try s.print("fn {s}", .{s.self.name}),
+            .place = s.place,
             .message = message,
             .help = help,
         });
+    }
+
+    // A function does what a call in it does, and must say so
+    fn does_too(s: *System, comptime does: fn (FnDecl) bool, what: []const u8, effect: []const u8) Allocator.Error!void {
+        const f = s.self;
+        if (does(f.*)) return;
+        defer s.place = null;
+        const callee = s.first_io(f.body.?, does) orelse return;
+        try s.report(
+            try s.print("`{s}` calls `{s}`, which {s}, so `{s}` {s} too", .{ f.name, callee, what, f.name, what }),
+            try s.print("add `{s}` to its call effects, e.g. `-> void: [{s}]`", .{ effect, effect }),
+        );
     }
 
     fn find_fn(s: *System, name: []const u8) ?*const FnDecl {
@@ -111,6 +115,8 @@ const System = struct {
 
     // Null when every path has left the function or the loop
     fn block(s: *System, stmts: []const Stmt, start: Path) Allocator.Error!?Path {
+        const place = s.place;
+        defer s.place = place;
         var path = start;
         for (stmts) |st| {
             path = try s.stmt(st, path) orelse return null;
@@ -120,11 +126,16 @@ const System = struct {
 
     fn stmt(s: *System, st: Stmt, path: Path) Allocator.Error!?Path {
         switch (st) {
+            .at => |p| {
+                s.place = p;
+                return path;
+            },
             .call => |c| return try s.call(c, path),
             .let_call => |let| return try s.call(let.call, path),
             .if_else => |b| return merge(try s.block(b.then_body, path), try s.block(b.else_body, path)),
             // Every pass but the first may run after `io` done by the one before
             .loop => |l| {
+                const place = s.place;
                 const lasting = s.lasting_in(l.condition, s.fns.len) or s.lasting_in(l.body, s.fns.len);
                 const inside: Path = .{
                     .done = path.done orelse if (lasting)
@@ -145,6 +156,7 @@ const System = struct {
                         leaves_running,
                     ),
                 };
+                s.place = place; // which `first_io` moved
                 if (try s.block(l.condition, inside)) |tested| _ = try s.block(l.body, tested);
                 return inside;
             },
@@ -153,7 +165,7 @@ const System = struct {
                 return null;
             },
             .ret, .ret_value, .ret_computed, .loop_break, .loop_continue => return null,
-            .at, .read, .write, .borrow, .share, .build, .reassign, .capture, .unwrap, .none, .fill, .evaluate, .choose, .undefined, .variant => return path,
+            .read, .write, .borrow, .share, .build, .reassign, .capture, .unwrap, .none, .fill, .evaluate, .choose, .undefined, .variant => return path,
         }
     }
 
@@ -258,9 +270,10 @@ const System = struct {
         };
     }
 
-    // The first function called that `does` what's asked: `io`, or suspending
+    // The first function called that `does` what's asked: `io`, or suspending. `place` is left at that call.
     fn first_io(s: *System, stmts: []const Stmt, comptime does: fn (FnDecl) bool) ?[]const u8 {
         for (stmts) |st| {
+            if (st == .at) s.place = st.at;
             const found = switch (st) {
                 .call => |c| s.call_io(c, does),
                 .let_call => |let| s.call_io(let.call, does),

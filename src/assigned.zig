@@ -31,20 +31,29 @@ const System = struct {
     arena: Allocator,
     diagnostics: *std.ArrayList(Diagnostic),
     where: []const u8,
+    place: ?syntax.Place = null, // the statement being checked
     loops: std.ArrayList(LoopExits) = .empty,
 
     fn report(s: *System, message: []const u8, help: []const u8) Allocator.Error!void {
         for (s.diagnostics.items) |d| {
             if (std.mem.eql(u8, d.where, s.where) and std.mem.eql(u8, d.message, message)) return;
         }
-        try s.diagnostics.append(s.arena, .{ .where = s.where, .message = message, .help = help });
+        try s.diagnostics.append(s.arena, .{
+            .where = s.where,
+            .place = s.place,
+            .message = message,
+            .help = help,
+        });
     }
 
     fn walk(s: *System, stmts: []const Stmt, start: Unset) Allocator.Error!Unset {
+        const place = s.place;
+        defer s.place = place;
         var unset = start;
         for (stmts) |stmt| {
             const now = unset orelse break;
             switch (stmt) {
+                .at => |p| s.place = p,
                 .undefined => |x| unset = try with(s.arena, now, x),
                 .evaluate => |e| {
                     var names: std.ArrayList([]const u8) = .empty;
