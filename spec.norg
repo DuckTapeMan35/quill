@@ -1115,6 +1115,9 @@
      and say which calls led there, through inlined and suspending functions too. Variables and types
      aren't described yet. The functions the compiler makes, like the C `main` that calls a program's, are
      at the line of the one they're for.
+   - A panic in those modes also says which calls led to it, the last first, each with its line. The
+     program reads that from its own executable, with a small reader linked into it, and keeps frame
+     pointers to walk the stack by. In a function that suspends, it only says that function so far.
    - LLVM leaves dividing by zero undefined, and the lowest integer by -1 too, so every mode checks for
      the first and works out the second without dividing by -1.
    - `f64` is LLVM's `double`. Literals are written as their bits, since LLVM only takes a decimal that's

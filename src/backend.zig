@@ -41,6 +41,8 @@ pub fn emit_object(alloc: std.mem.Allocator, ir: []const u8, path: [:0]const u8,
     if (llvm.LLVMLinkModules2(program, runtime) != 0) return diagnostics.errors.items;
     internalize(program);
 
+    if (mode.has_lines()) keep_calls(context, program);
+
     var target: ?*llvm.Target = null;
     var message: ?[*:0]u8 = null;
     if (llvm.LLVMGetTargetFromTriple(llvm.LLVMGetTarget(program), &target, &message) != 0) return try take(alloc, message.?);
@@ -83,6 +85,23 @@ fn internalize(module: *llvm.Module) void {
     while (global) |g| : (global = llvm.LLVMGetNextGlobal(g)) hide(g);
     var alias = llvm.LLVMGetFirstGlobalAlias(module);
     while (alias) |a| : (alias = llvm.LLVMGetNextGlobalAlias(a)) hide(a);
+}
+
+// Keeps what a panic says its calls from: frame pointers, to walk from each function to its caller, and
+// a call for each check that can fail, which LLVM would make one call of, from no line
+fn keep_calls(context: *llvm.Context, module: *llvm.Module) void {
+    const on_function = std.math.maxInt(c_uint);
+    const frames = llvm.LLVMCreateStringAttribute(context, "frame-pointer", "frame-pointer".len, "all", "all".len);
+    const noreturn_kind = llvm.LLVMGetEnumAttributeKindForName("noreturn", "noreturn".len);
+    const apart = llvm.LLVMCreateEnumAttribute(context, llvm.LLVMGetEnumAttributeKindForName("nomerge", "nomerge".len), 0);
+    var function = llvm.LLVMGetFirstFunction(module);
+    while (function) |f| : (function = llvm.LLVMGetNextFunction(f)) {
+        if (llvm.LLVMIsDeclaration(f) != 0) continue;
+        llvm.LLVMAddAttributeAtIndex(f, on_function, frames);
+        if (llvm.LLVMGetEnumAttributeAtIndex(f, on_function, noreturn_kind) != null) {
+            llvm.LLVMAddAttributeAtIndex(f, on_function, apart);
+        }
+    }
 }
 
 fn hide(value: *llvm.Value) void {

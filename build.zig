@@ -110,6 +110,21 @@ pub fn build(b: *std.Build) void {
     compiler_rt.bundle_compiler_rt = true;
     mod.addAnonymousImport("compiler_rt.a", .{ .root_source_file = compiler_rt.getEmittedBin() });
 
+    // What says which calls led to a panic, linked into the programs that have lines
+    const trace = b.addLibrary(.{
+        .name = "trace",
+        .linkage = .static,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/trace.zig"),
+            .target = runtime_target,
+            .optimize = .small,
+            .strip = true,
+            .pic = true,
+            .omit_frame_pointer = false,
+        }),
+    });
+    mod.addAnonymousImport("trace.a", .{ .root_source_file = trace.getEmittedBin() });
+
     const exe = b.addExecutable(.{
         .name = "quill",
         .root_module = b.createModule(.{

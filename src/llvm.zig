@@ -2,6 +2,7 @@ const builtin = @import("builtin");
 
 pub const Bool = c_int;
 pub const Context = opaque {};
+pub const Attribute = opaque {};
 pub const Module = opaque {};
 pub const MemoryBuffer = opaque {};
 pub const Target = opaque {};
@@ -42,6 +43,11 @@ pub extern fn LLVMSetDataLayout(*Module, layout: [*:0]const u8) void;
 pub extern fn LLVMLinkModules2(dest: *Module, src: *Module) Bool;
 
 pub extern fn LLVMGetFirstFunction(*Module) ?*Value;
+pub extern fn LLVMCreateStringAttribute(*Context, key: [*]const u8, c_uint, text: [*]const u8, c_uint) *Attribute;
+pub extern fn LLVMGetEnumAttributeKindForName(name: [*]const u8, usize) c_uint;
+pub extern fn LLVMCreateEnumAttribute(*Context, kind: c_uint, value: u64) *Attribute;
+pub extern fn LLVMGetEnumAttributeAtIndex(function: *Value, index: c_uint, kind: c_uint) ?*Attribute;
+pub extern fn LLVMAddAttributeAtIndex(function: *Value, index: c_uint, *Attribute) void;
 pub extern fn LLVMGetNextFunction(*Value) ?*Value;
 pub extern fn LLVMGetFirstGlobal(*Module) ?*Value;
 pub extern fn LLVMGetNextGlobal(*Value) ?*Value;

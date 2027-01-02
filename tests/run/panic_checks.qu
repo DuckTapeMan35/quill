@@ -1,0 +1,16 @@
+// panic: integer overflow
+// modes: debug, safe
+// stderr: quill: integer overflow\ntests/run/panic_checks.qu:7:12: in mix\n    return y * 3;\n           ^\ntests/run/panic_checks.qu:13:18: in main\n        total += mix(total, i, 1);\n                 ^\n
+fn mix(a: i64, b: i64, c: i64) -> i64 {
+    x: i64 = a + b;
+    y: i64 = x - c;
+    return y * 3;
+}
+
+fn main() -> i64 {
+    total: i64 = 0;
+    for (0..70) |i| {
+        total += mix(total, i, 1);
+    }
+    return total;
+}

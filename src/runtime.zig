@@ -12,11 +12,15 @@ var describing: ?[]const u8 = null;
 // Zig's default handler would bring stack traces, the debug-info reader and its I/O into every program
 pub const panic = std.debug.FullPanic(fail);
 
+// What says which calls led here, in a program that has lines
+extern const quill_tracer: ?*const fn () callconv(.c) void;
+
 fn fail(message: []const u8, _: ?usize) noreturn {
     @branchHint(.cold);
     for ([_][]const u8{ "quill: ", message, "\n" }) |part| {
         _ = std.posix.system.write(std.posix.STDERR_FILENO, part.ptr, part.len);
     }
+    if (quill_tracer) |trace| trace();
     std.process.abort();
 }
 

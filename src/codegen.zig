@@ -104,6 +104,10 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Pro
     const names = try g.constant_texts(g.errors.keys());
     try g.strings.appendSlice(arena, try g.print("@\"quill.errors\" = private unnamed_addr constant {s}\n", .{names}));
     try g.entry_point();
+    try g.out.appendSlice(arena, if (mode.has_lines())
+        "declare void @quill_trace()\n@quill_tracer = constant ptr @quill_trace\n"
+    else
+        "@quill_tracer = constant ptr null\n");
     try g.out.appendSlice(arena, g.strings.items);
     try g.out.appendSlice(arena, try g.lines.metadata(arena));
     return .{ .ir = g.out.items, .diagnostics = g.diagnostics.items, .coroutines = g.coroutines };

@@ -1,0 +1,28 @@
+// panic: integer overflow
+// modes: debug, safe
+// stderr: quill: integer overflow\ntests/run/panic_calls.qu:8:18: in Count.add\n        self.n = self.n +\n                 ^\ntests/run/panic_calls.qu:15:5: in add_to<u8>\n    c.add(x);\n    ^\ntests/run/panic_calls.qu:22:9: in again\n        add_to(u8, 100, 200);\n        ^\ntests/run/panic_calls.qu:20:9: in again\n        again(times - 1);\n        ^\ntests/run/panic_calls.qu:27:5: in main\n    again(1);\n    ^\n
+Count = struct {
+    n: u8 = 0,
+
+    fn add(self: &mut Count, by: u8) -> void {
+        self.n = self.n +
+            by;
+    }
+};
+
+fn add_to(T: type, first: T, x: T) -> void {
+    c: Count = .{ .n = first };
+    c.add(x);
+}
+
+fn again(times: i64) -> void {
+    if (times > 0) {
+        again(times - 1);
+    } else {
+        add_to(u8, 100, 200);
+    }
+}
+
+fn main() -> void {
+    again(1);
+}
