@@ -183,6 +183,7 @@ pub fn compile(alloc: std.mem.Allocator, io: Io, tools: modules.Tools, path: []c
         object_path,
         try alloc.dupeSentinel(u8, out, 0),
         options.libraries,
+        options.mode == .release,
     )) |message| return .{ .link_failed = message };
     if (options.inputs) |list| if (program.warnings.len == 0) try write_inputs(
         alloc,

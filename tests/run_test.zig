@@ -68,7 +68,7 @@ fn runs_in(src: []const u8, mode: quill.compile.Mode) bool {
         if (!std.mem.startsWith(u8, line, "// modes: ")) continue;
         return std.mem.find(u8, line, @tagName(mode)) != null;
     }
-    return mode != .safe;
+    return mode == .debug or mode == .fast;
 }
 
 test "each run program exits as its first line says" {
@@ -194,20 +194,21 @@ test "a program is linked as a position-independent executable, with a table to 
 }
 
 // LLVM drops debug information that's wrong, rather than refuse it
-test "a program has the lines it's from, unless it's `fast`" {
+test "a program has the lines it's from, unless it's `release` or `fast`" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
 
     const out = ".zig-cache/quill-run/lines";
     try std.Io.Dir.cwd().createDirPath(io, ".zig-cache/quill-run");
-    for ([_]quill.compile.Mode{ .debug, .safe, .fast }) |mode| {
+    for (std.enums.values(quill.compile.Mode)) |mode| {
         for ([_][]const u8{ "arrays", "future_given" }) |name| {
             const path = try std.fmt.allocPrint(alloc, "tests/run/{s}.qu", .{name});
             const result = try quill.compile.compile(alloc, io, tools, path, out, .{ .mode = mode });
             try std.testing.expectEqual(.built, std.meta.activeTag(result));
             const bytes = try std.Io.Dir.cwd().readFileAlloc(io, out, alloc, .limited(1 << 24));
-            try std.testing.expectEqual(mode != .fast, std.mem.indexOf(u8, bytes, ".debug_line\x00") != null);
+            try std.testing.expectEqual(mode.has_lines(), std.mem.indexOf(u8, bytes, ".debug_line\x00") != null);
+            try std.testing.expectEqual(mode != .release, std.mem.indexOf(u8, bytes, ".symtab\x00") != null);
         }
     }
 }

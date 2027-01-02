@@ -8,8 +8,8 @@ extern fn quill_link(args: [*]const [*:0]const u8, count: usize, message: [*]u8,
 pub const Libraries = struct { dirs: []const []const u8 = &.{}, names: []const []const u8 = &.{} };
 
 // Links a program's object into an executable with LLD, in this process, against the C library found
-// when quill was built. Null when it's linked; otherwise what LLD said.
-pub fn link(arena: std.mem.Allocator, io: std.Io, object: [:0]const u8, out: [:0]const u8, libraries: Libraries) !?[]const u8 {
+// when quill was built. `stripped` leaves out its functions' names. Null when it's linked; otherwise what LLD said.
+pub fn link(arena: std.mem.Allocator, io: std.Io, object: [:0]const u8, out: [:0]const u8, libraries: Libraries, stripped: bool) !?[]const u8 {
     const crt = struct {
         fn path(a: std.mem.Allocator, name: []const u8) std.mem.Allocator.Error![:0]const u8 {
             return std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ libc.crt_dir, name }, 0);
@@ -31,6 +31,7 @@ pub fn link(arena: std.mem.Allocator, io: std.Io, object: [:0]const u8, out: [:0
         try crt.path(arena, "crti.o"),
         object,
     });
+    if (stripped) try args.append(arena, "--strip-all");
     for (libraries.dirs) |d| {
         try args.append(arena, try std.fmt.allocPrintSentinel(arena, "-L{s}", .{d}, 0));
         try args.append(arena, try std.fmt.allocPrintSentinel(arena, "-rpath={s}", .{d}, 0));

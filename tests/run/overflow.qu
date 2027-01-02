@@ -1,5 +1,5 @@
 // panic: integer overflow
-// modes: debug, safe
+// modes: debug, safe, release
 fn next(n: u8) -> u8 {
     return n + 1;
 }

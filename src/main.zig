@@ -3,9 +3,9 @@ const Io = std.Io;
 const quill = @import("quill");
 
 const usage =
-    \\usage: quill <command> <file> [--mode debug|safe|fast] [-o file] [-I dir] [-L dir] [-l library]
+    \\usage: quill <command> <file> [--mode debug|safe|release|fast] [-o file] [-I dir] [-L dir] [-l library]
     \\             [--package [into:]name=file]
-    \\       quill build [goal] [--mode debug|safe|fast] [-Dname=value]
+    \\       quill build [goal] [--mode debug|safe|release|fast] [-Dname=value]
     \\       quill fmt [--check] <file>...
     \\
     \\  parse  print the syntax tree
@@ -14,17 +14,18 @@ const usage =
     \\  build  compile the program to an executable beside it. Without a file, run a goal of the build
     \\         that `build.qu` describes, or without a goal, all of it that can be undone.
     \\
-    \\  --mode debug  not optimized, and panics when an integer overflows: what's built if none is given
-    \\         safe   optimized, and still panics
-    \\         fast   optimized, and integers that overflow wrap
-    \\  --inputs      list the files the program is made from in this file, when it has no warnings
-    \\  --package     have `@import("name")` be the package whose root is this file, in the program or in
-    \\                the package `into`
-    \\  -o            where to put the executable
-    \\  -D            give the build an option, which `build.qu` asks for
-    \\  -I            look for `@cInclude`d headers in this directory too
-    \\  -L            look for libraries in this directory, when linking and when the program runs
-    \\  -l            link this C library: `-l raylib` is `libraylib`
+    \\  --mode debug    not optimized, and panics when an integer overflows: what's built if none is given
+    \\         safe     optimized, and still panics
+    \\         release  `safe` without what debuggers need: lines and the functions' names
+    \\         fast     optimized, without lines, and integers that overflow wrap
+    \\  --inputs        list the files the program is made from in this file, when it has no warnings
+    \\  --package       have `@import("name")` be the package whose root is this file, in the program or in
+    \\                  the package `into`
+    \\  -o              where to put the executable
+    \\  -D              give the build an option, which `build.qu` asks for
+    \\  -I              look for `@cInclude`d headers in this directory too
+    \\  -L              look for libraries in this directory, when linking and when the program runs
+    \\  -l              link this C library: `-l raylib` is `libraylib`
     \\
 ;
 

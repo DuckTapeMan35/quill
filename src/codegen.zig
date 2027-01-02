@@ -21,7 +21,7 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Pro
     var program = written;
     program.fns = try defined_calls.work_out(arena, written.structs, written.fns);
     var g: Gen = .{ .arena = arena, .modules = ms, .program = program, .mode = mode, .lines = .{
-        .on = mode != .fast,
+        .on = mode.has_lines(),
         .dir = dir,
         .root = ms.list[0].path,
     } };

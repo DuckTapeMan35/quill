@@ -6,7 +6,17 @@ const runtime_debug = @embedFile("runtime_debug.bc");
 const runtime_fast = @embedFile("runtime_fast.bc");
 
 // `debug` isn't optimized, and only `fast` lets integers wrap when they overflow
-pub const Mode = enum { debug, safe, fast };
+pub const Mode = enum {
+    debug,
+    safe,
+    release,
+    fast,
+
+    // Whether a program says which lines it's from
+    pub fn has_lines(mode: Mode) bool {
+        return mode == .debug or mode == .safe;
+    }
+};
 
 // The program and the runtime become one module, so the runtime can be inlined into the program
 pub fn emit_object(alloc: std.mem.Allocator, ir: []const u8, path: [:0]const u8, mode: Mode, coroutines: bool) !?[]const u8 {
