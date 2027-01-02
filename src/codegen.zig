@@ -105,7 +105,7 @@ pub fn generate(arena: Allocator, ms: *const modules.Modules, written: lower.Pro
     try g.strings.appendSlice(arena, try g.print("@\"quill.errors\" = private unnamed_addr constant {s}\n", .{names}));
     try g.entry_point();
     try g.out.appendSlice(arena, if (mode.has_lines())
-        "declare void @quill_trace()\n@quill_tracer = constant ptr @quill_trace\n"
+        "declare void @quill_trace(ptr)\n@quill_tracer = constant ptr @quill_trace\n"
     else
         "@quill_tracer = constant ptr null\n");
     try g.out.appendSlice(arena, g.strings.items);
@@ -162,6 +162,7 @@ const runtime_decls =
     \\declare token @llvm.coro.save(ptr)
     \\declare void @quill_finished(ptr)
     \\declare void @quill_link(ptr)
+    \\declare void @quill_calling(ptr, ptr)
     \\declare void @quill_start_task(ptr)
     \\declare void @quill_back(ptr)
     \\declare i1 @quill_wait(ptr, ptr)
@@ -331,7 +332,9 @@ const Lines = struct {
     known: std.AutoHashMapUnmanaged([3]u32, u32) = .empty, // by function, line and column
     function: ?ts.Node = null, // the one being compiled
     scope: u32 = 0,
-    at: ?u32 = null,
+    at: ?At = null,
+
+    const At = struct { id: u32, line: u32, column: u32 };
 
     fn add(l: *Lines, arena: Allocator, comptime fmt: []const u8, args: anytype) Allocator.Error!u32 {
         defer l.count += 1;
@@ -370,7 +373,11 @@ const Lines = struct {
             "distinct !DISubprogram(name: \"" ++ name ++ " {f}\", scope: !{d}, file: !{d}, line: {d}, type: !3, scopeLine: {d}, flags: DIFlagArtificial, spFlags: DISPFlagDefinition, unit: !0)",
             .{ Quoted{ .text = f.name }, in, in, line, line },
         );
-        l.at = try l.add(arena, "!DILocation(line: {d}, scope: !{d})", .{ line, l.scope });
+        l.at = .{
+            .id = try l.add(arena, "!DILocation(line: {d}, scope: !{d})", .{ line, l.scope }),
+            .line = @intCast(line),
+            .column = 0,
+        };
     }
 
     fn end(l: *Lines) void {
@@ -394,7 +401,7 @@ const Lines = struct {
             "!DILocation(line: {d}, column: {d}, scope: !{d})",
             .{ to.row + 1, to.column + 1, l.scope },
         );
-        l.at = found.value_ptr.*;
+        l.at = .{ .id = found.value_ptr.*, .line = to.row + 1, .column = to.column + 1 };
     }
 
     fn metadata(l: *Lines, arena: Allocator) Allocator.Error![]const u8 {
@@ -604,7 +611,7 @@ const Gen = struct {
         if (g.ended) try g.label(try g.fresh("dead"));
         try g.body.appendSlice(g.arena, "  ");
         try g.body.appendSlice(g.arena, try g.print(fmt, args));
-        if (g.lines.at) |id| try g.body.print(g.arena, ", !dbg !{d}", .{id});
+        if (g.lines.at) |at| try g.body.print(g.arena, ", !dbg !{d}", .{at.id});
         try g.body.append(g.arena, '\n');
     }
 
@@ -1537,6 +1544,7 @@ const Gen = struct {
         const out = try g.fresh("t");
         try g.emit("{s} = getelementptr i8, ptr {s}, i64 {d}", .{ out, future, future_out });
         try g.emit("call void @quill_start_task(ptr {s})", .{future});
+        try g.calling(true);
         const frame = try g.fresh("frame");
         try g.emit("{s} = call ptr @\"quill.async.{s}\"(ptr {s}{s}, ptr {s}, ptr {s})", .{ frame, runs.name, runtime, args.items, out, future });
         try g.emit("call void @quill_back(ptr {s})", .{future});
@@ -1731,11 +1739,31 @@ const Gen = struct {
         return g.awaited_call(f, ret, args);
     }
 
+    // Where the suspending call that comes next is made, for a panic in it to say
+    fn calling(g: *Gen, started: bool) Allocator.Error!void {
+        if (!g.lines.on) return;
+        const caller = if (started) "null" else "%coro.frame";
+        const node = g.lines.function orelse return g.emit("call void @quill_calling(ptr null, ptr {s})", .{caller});
+        const at = g.lines.at.?;
+        const name = try g.constant_text(g.self.?.name);
+        const path = try g.constant_text(g.modules.of(node).path);
+        const dir = try g.constant_text(g.lines.dir);
+        g.string_count += 1;
+        const site = try g.print("@site.{d}", .{g.string_count});
+        const site_ty = "{ " ++ text_ty ++ ", " ++ text_ty ++ ", " ++ text_ty ++ ", i32, i32, i1 }";
+        try g.strings.appendSlice(g.arena, try g.print(
+            "{s} = private unnamed_addr constant {s} {{ {s}, {s}, {s}, i32 {d}, i32 {d}, i1 {} }}\n",
+            .{ site, site_ty, name, path, dir, at.line, at.column, started },
+        ));
+        try g.emit("call void @quill_calling(ptr {s}, ptr {s})", .{ site, caller });
+    }
+
     // Calls a suspending function that has a body, and waits for it to end
     fn awaited_call(g: *Gen, f: *const FnDecl, ret: []const u8, args: []const u8) Allocator.Error!?[]const u8 {
         const out = try g.result_slot(ret);
         const link = try g.link_slot();
         try g.emit("call void @quill_link(ptr {s})", .{link});
+        try g.calling(false);
         const frame = try g.fresh("frame");
         try g.emit("{s} = call ptr {s}({s}{s}ptr {s}, ptr {s})", .{ frame, try g.symbol(f), args, if (args.len > 0) ", " else "", out, link });
         return g.await_ended(f, ret, .{ .out = out, .link = link, .frame = frame });
@@ -1796,7 +1824,7 @@ const Gen = struct {
         var args: std.ArrayList(u8) = .empty;
         g.begin_function(null);
         try g.lines.begin_made(g.arena, "start", f);
-        const from = if (g.lines.at) |id| try g.print(", !dbg !{d}", .{id}) else "";
+        const from = if (g.lines.at) |at| try g.print(", !dbg !{d}", .{at.id}) else "";
         try g.out.appendSlice(g.arena, try g.print("define i32 @main(){s} {{\nentry:\n", .{try g.described()}));
         for (f.params) |p| {
             const pt = try g.param_ty(p) orelse continue;
@@ -2035,11 +2063,12 @@ const Gen = struct {
         defer g.lines.at = from;
         var started: std.ArrayList(Started) = .empty;
         for (run) |m| {
-            try g.lines.enter(g.arena, m.node);
+            try g.lines.enter(g.arena, m.call);
             const p = try g.prepare(m.call) orelse return;
             const out = try g.result_slot(p.ret);
             const link = try g.link_slot();
             try g.emit("call void @quill_start_task(ptr {s})", .{link});
+            try g.calling(false);
             const frame = try g.fresh("frame");
             try g.emit(
                 "{s} = call ptr {s}({s}{s}ptr {s}, ptr {s})",
@@ -2433,9 +2462,12 @@ const Gen = struct {
         try g.terminate("br i1 {s}, label {s}, label {s}", .{ starts, start_one, next });
         try g.label(start_one);
         for (sources, captures) |source, capture| try g.bind(capture, source, at);
+        const from = g.lines.at;
+        try g.lines.enter(g.arena, m.call);
         const p = try g.prepare(m.call) orelse return;
         const begins = try g.pass_at(slots, slot_ty, ret, at, window);
         try g.emit("call void @quill_start_task(ptr {s})", .{begins.link});
+        try g.calling(false);
         const frame = try g.fresh("frame");
         try g.emit(
             "{s} = call ptr {s}({s}{s}ptr {s}, ptr {s})",
@@ -2445,6 +2477,7 @@ const Gen = struct {
         const frame_at = try g.fresh("t");
         try g.emit("{s} = getelementptr {s}, ptr {s}, i64 0, i32 1", .{ frame_at, slot_ty, begins.link });
         try g.emit("store ptr {s}, ptr {s}", .{ frame, frame_at });
+        g.lines.at = from;
         try g.terminate("br label {s}", .{next});
 
         try g.label(next);

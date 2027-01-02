@@ -1,0 +1,30 @@
+// panic: division by zero
+// modes: debug, safe
+// stderr: quill: division by zero\ntests/run/panic_waiting.qu:9:12: in divide\n    return 10 / n;\n           ^\ntests/run/panic_waiting.qu:15:16: in down\n        return divide(io, n);\n               ^\ntests/run/panic_waiting.qu:17:12: in down\n    return try down(io, n - 1);\n           ^\ntests/run/panic_waiting.qu:22:18: in both\n    b: i64 = try down(io, 1);\n                 ^\ntests/run/panic_waiting.qu:28:18: in main\n        x: i64 = try both(io);\n                 ^\n
+std = @import("std");
+Io = std.io.Io;
+
+fn divide(io: Io, n: i64) -> i64: suspends {
+    std.io.sleep(io, 1_000_000);
+    return 10 / n;
+}
+
+fn down(io: Io, n: i64) -> !i64: suspends {
+    std.io.sleep(io, 1_000_000);
+    if (n == 0) {
+        return divide(io, n);
+    }
+    return try down(io, n - 1);
+}
+
+fn both(io: Io) -> !i64: suspends {
+    a: i64 = divide(io, 1);
+    b: i64 = try down(io, 1);
+    return a + b;
+}
+
+fn main(io: Io) -> !void: suspends {
+    for (0..1) |_| {
+        x: i64 = try both(io);
+    }
+}

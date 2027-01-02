@@ -1,6 +1,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const graph = @import("graph.zig");
+
+const Called = @import("called.zig").Called;
+const Site = @import("called.zig").Site;
 const Allocator = std.mem.Allocator;
 
 const checks = builtin.mode == .debug;
@@ -12,15 +15,20 @@ var describing: ?[]const u8 = null;
 // Zig's default handler would bring stack traces, the debug-info reader and its I/O into every program
 pub const panic = std.debug.FullPanic(fail);
 
-// What says which calls led here, in a program that has lines
-extern const quill_tracer: ?*const fn () callconv(.c) void;
+// What says which calls led here, in a program that has lines: those on the stack, and then the ones
+// that wait for the call that was resumed
+extern const quill_tracer: ?*const fn (resumed: ?*const Called) callconv(.c) void;
+
+fn traces() bool {
+    return !builtin.is_test and quill_tracer != null;
+}
 
 fn fail(message: []const u8, _: ?usize) noreturn {
     @branchHint(.cold);
     for ([_][]const u8{ "quill: ", message, "\n" }) |part| {
         _ = std.posix.system.write(std.posix.STDERR_FILENO, part.ptr, part.len);
     }
-    if (quill_tracer) |trace| trace();
+    if (traces()) quill_tracer.?(if (resumed) |frame| called_of(frame) else null);
     std.process.abort();
 }
 
@@ -1028,6 +1036,11 @@ var idle: usize = 0;
 
 const frame_header = 16;
 
+// What the thread took to run
+threadlocal var resumed: ?Frame = null;
+// Who makes the suspending call that's about to start
+threadlocal var calling: Called = .{};
+
 // Where the thread's stack was when it took what it's running
 threadlocal var stack_start: usize = 0;
 const stack_use = 1 << 20;
@@ -1074,7 +1087,9 @@ export fn quill_run(link: *Link) void {
 fn take(w: Waiting) void {
     switch_to(w.log);
     stack_start = @frameAddress();
+    resumed = w.frame;
     resume_frame.?(w.frame);
+    resumed = null;
 }
 
 // Waits until something is ready, or `stop` has ended. What's been woken is read first: `stop` ends
@@ -1134,8 +1149,22 @@ fn let_go() void {
     switch_to(&scratch);
 }
 
-// What's kept before a frame, for freeing it
+// What's kept before a frame, for freeing it. Before that is a `Called`, in a program that has lines.
 const Header = extern struct { size: usize align(frame_header), recurses: bool };
+
+fn before_frame() usize {
+    return if (traces()) 2 * frame_header else frame_header;
+}
+
+fn called_of(frame: Frame) *Called {
+    return @ptrFromInt(@intFromPtr(frame) - 2 * frame_header);
+}
+
+// Comes before each suspending call, in a program that has lines. `caller` is none for a call that's
+// started on its own.
+export fn quill_calling(site: ?*const Site, caller: ?Frame) void {
+    calling = .{ .site = site, .by = if (caller) |frame| called_of(frame) else null };
+}
 
 // How deep a cycle of calls goes isn't known, so what its frames can take is limited: going on for ever
 // ends with an error, not with the machine out of memory
@@ -1144,25 +1173,31 @@ var recursive_bytes: usize = 0;
 
 // None when a call on a cycle can't have one, which is an error it can fail with
 export fn quill_frame(size: usize, recurses: bool) ?[*]u8 {
+    const from = calling;
+    calling = .{};
     if (recurses and @atomicRmw(usize, &recursive_bytes, .Add, size, .monotonic) + size > recursive_limit) {
         _ = @atomicRmw(usize, &recursive_bytes, .Sub, size, .monotonic);
         return null;
     }
-    const memory = gpa.alignedAlloc(u8, .fromByteUnits(frame_header), frame_header + size) catch {
+    const before = before_frame();
+    const memory = gpa.alignedAlloc(u8, .fromByteUnits(frame_header), before + size) catch {
         if (!recurses) @panic("out of memory for a suspending call");
         _ = @atomicRmw(usize, &recursive_bytes, .Sub, size, .monotonic);
         return null;
     };
-    @as(*Header, @ptrCast(memory.ptr)).* = .{ .size = size, .recurses = recurses };
+    const frame: [*]align(frame_header) u8 = @alignCast(memory.ptr + before);
+    @as(*Header, @ptrCast(frame - frame_header)).* = .{ .size = size, .recurses = recurses };
+    if (traces()) called_of(frame).* = from;
     if (checks) tally(&frames, .up);
-    return memory[frame_header..].ptr;
+    return frame;
 }
 
 export fn quill_unframe(memory: [*]u8) void {
-    const start: [*]align(frame_header) u8 = @alignCast(memory - frame_header);
-    const header = @as(*Header, @ptrCast(start)).*;
+    const before = before_frame();
+    const start: [*]align(frame_header) u8 = @alignCast(memory - before);
+    const header = @as(*Header, @ptrCast(@alignCast(memory - frame_header))).*;
     if (header.recurses) _ = @atomicRmw(usize, &recursive_bytes, .Sub, header.size, .monotonic);
-    gpa.free(start[0 .. frame_header + header.size]);
+    gpa.free(start[0 .. before + header.size]);
     if (checks) tally(&frames, .down);
 }
 

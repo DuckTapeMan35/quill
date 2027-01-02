@@ -1117,7 +1117,9 @@
      at the line of the one they're for.
    - A panic in those modes also says which calls led to it, the last first, each with its line. The
      program reads that from its own executable, with a small reader linked into it, and keeps frame
-     pointers to walk the stack by. In a function that suspends, it only says that function so far.
+     pointers to walk the stack by. A call that has waited isn't on top of its caller's stack any more, so
+     each suspending call also keeps where it was made, and the trace goes on from there, up to `main` or
+     to where the call was `started in`, with `io.async`.
    - LLVM leaves dividing by zero undefined, and the lowest integer by -1 too, so every mode checks for
      the first and works out the second without dividing by -1.
    - `f64` is LLVM's `double`. Literals are written as their bits, since LLVM only takes a decimal that's

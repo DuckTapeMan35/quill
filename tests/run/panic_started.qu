@@ -1,0 +1,20 @@
+// panic: division by zero
+// modes: debug, safe
+// stderr: quill: division by zero\ntests/run/panic_started.qu:9:12: in divide\n    return 10 / n;\n           ^\ntests/run/panic_started.qu:13:12: in halved\n    return divide(io, n) / 2;\n           ^\ntests/run/panic_started.qu:17:33: started in main\n    f: ~std.io.Future(halved) = io.async(halved, io, 0);\n                                ^\n
+std = @import("std");
+Io = std.io.Io;
+
+fn divide(io: Io, n: i64) -> i64: suspends {
+    std.io.sleep(io, 1_000_000);
+    return 10 / n;
+}
+
+fn halved(io: Io, n: i64) -> i64: suspends {
+    return divide(io, n) / 2;
+}
+
+fn main(io: Io) -> i64: suspends {
+    f: ~std.io.Future(halved) = io.async(halved, io, 0);
+    a: i64 = halved(io, 5);
+    return a + f.await();
+}

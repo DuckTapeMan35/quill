@@ -1,4 +1,6 @@
 const std = @import("std");
+
+const Called = @import("called.zig").Called;
 const linux = std.os.linux;
 const AT = std.dwarf.AT;
 const FORM = std.dwarf.FORM;
@@ -13,7 +15,7 @@ const most_shown = 48;
 extern const __ehdr_start: u8;
 extern const etext: u8;
 
-export fn quill_trace() void {
+export fn quill_trace(resumed: ?*const Called) void {
     const exe = map("/proc/self/exe") orelse return;
     const sections: Sections = .find(exe);
     var left: usize = most_shown;
@@ -27,6 +29,33 @@ export fn quill_trace() void {
         if (left == 0) return say("...\n", .{});
         frame = @ptrFromInt(frame[0]);
     }
+    var next = resumed;
+    while (next) |c| : (next = c.by) {
+        const s = c.site orelse continue;
+        if (left == 0) return say("...\n", .{});
+        show_call(s.dir.slice(), s.file.slice(), s.line, s.column, if (s.started) "started in" else "in", s.function.slice());
+        left -= 1;
+    }
+}
+
+fn show_call(dir: []const u8, file: []const u8, line: u64, column: u64, how: []const u8, function: []const u8) void {
+    // LLVM made one instruction of what was on many lines
+    if (line == 0) return say("{s}: {s} {s}\n", .{ file, how, function });
+    say("{s}:{d}:{d}: {s} {s}\n", .{ file, line, column, how, function });
+    var buffer: [4096]u8 = undefined;
+    const path = if (file.len > 0 and file[0] == '/')
+        std.fmt.bufPrintSentinel(&buffer, "{s}", .{file}, 0)
+    else
+        std.fmt.bufPrintSentinel(&buffer, "{s}/{s}", .{ dir, file }, 0);
+    const src = map(path catch return) orelse return;
+    defer _ = linux.munmap(src.ptr, src.len);
+    var lines = std.mem.splitScalar(u8, src, '\n');
+    for (1..line) |_| _ = lines.next() orelse return;
+    const text = lines.next() orelse return;
+    say("{s}\n", .{text});
+    if (column == 0 or column > text.len) return;
+    for (text[0 .. column - 1]) |byte| say("{c}", .{@as(u8, if (byte == '\t') '\t' else ' ')});
+    say("^\n", .{});
 }
 
 fn say(comptime fmt: []const u8, args: anytype) void {
@@ -448,22 +477,6 @@ const Lines = struct {
 
     fn show(l: Lines, at: Location, function: []const u8) void {
         const f = l.file(at.file);
-        // LLVM made one instruction of what was on many lines
-        if (at.line == 0) return say("{s}: in {s}\n", .{ f.name, function });
-        say("{s}:{d}:{d}: in {s}\n", .{ f.name, at.line, at.column, function });
-        var buffer: [4096]u8 = undefined;
-        const path = if (f.name.len > 0 and f.name[0] == '/')
-            std.fmt.bufPrintSentinel(&buffer, "{s}", .{f.name}, 0)
-        else
-            std.fmt.bufPrintSentinel(&buffer, "{s}/{s}", .{ f.dir, f.name }, 0);
-        const src = map(path catch return) orelse return;
-        defer _ = linux.munmap(src.ptr, src.len);
-        var lines = std.mem.splitScalar(u8, src, '\n');
-        for (1..at.line) |_| _ = lines.next() orelse return;
-        const line = lines.next() orelse return;
-        say("{s}\n", .{line});
-        if (at.column == 0 or at.column > line.len) return;
-        for (line[0 .. at.column - 1]) |byte| say("{c}", .{@as(u8, if (byte == '\t') '\t' else ' ')});
-        say("^\n", .{});
+        show_call(f.dir, f.name, at.line, at.column, "in", function);
     }
 };
